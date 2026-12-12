@@ -28,10 +28,12 @@ fn main() -> eframe::Result {
         .expect("embedded icon")
         .thumbnail(128, 128)
         .into_rgba8();
+    let smoke = smoke::Smoke::from_args();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280., 784.])
         .with_min_inner_size([860., 560.])
-        .with_drag_and_drop(true)
+        .with_active(smoke.is_none())
+        .with_drag_and_drop(smoke.is_none())
         .with_decorations(!cfg!(windows))
         .with_icon(egui::IconData {
             width: icon.width(),
@@ -46,7 +48,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "HopTerm",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, smoke)))),
     )
 }
 
@@ -80,8 +82,7 @@ struct App {
     linux: linux_drag::Desktop,
 }
 impl App {
-    fn new(ctx: &Context) -> Self {
-        let smoke = smoke::Smoke::from_args();
+    fn new(ctx: &Context, smoke: Option<smoke::Smoke>) -> Self {
         let dir = smoke.as_ref().map(|s| s.path().to_owned()).or_else(|| {
             directories::ProjectDirs::from("org", "HopTerm", "HopTerm")
                 .map(|d| d.config_dir().to_owned())
@@ -573,9 +574,13 @@ impl App {
     }
 }
 impl eframe::App for App {
-    #[cfg(target_os = "linux")]
-    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
-        self.linux.input(ctx, input);
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        if self.smoke.is_some() {
+            smoke::isolate_input(input);
+        } else {
+            #[cfg(target_os = "linux")]
+            self.linux.input(_ctx, input);
+        }
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if let Some(reason) = self.fatal.clone() {
@@ -589,7 +594,9 @@ impl eframe::App for App {
             return;
         }
         #[cfg(target_os = "linux")]
-        if let Some(msg) = self.linux.update(ctx, frame) {
+        if self.smoke.is_none()
+            && let Some(msg) = self.linux.update(ctx, frame)
+        {
             self.tell(msg);
         }
         self.poll(ctx);

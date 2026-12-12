@@ -42,6 +42,18 @@ pub struct Smoke {
     frames: u8,
 }
 
+/// A scripted window must not send desktop keystrokes, clipboard contents
+/// or dropped files to its local shells or change the tab under test.
+/// Preserve viewport close requests, focus notifications and GPU readback.
+pub fn isolate_input(input: &mut egui::RawInput) {
+    input
+        .events
+        .retain(|event| matches!(event, Event::Screenshot { .. } | Event::WindowFocused(_)));
+    input.modifiers = egui::Modifiers::NONE;
+    input.hovered_files.clear();
+    input.dropped_files.clear();
+}
+
 impl Smoke {
     pub fn from_args() -> Option<Self> {
         let mut args = env::args_os().skip(1);
@@ -427,4 +439,60 @@ fn screenshot(dir: &Path, name: &str, image: &egui::ColorImage) {
             ExtendedColorType::Rgba8,
         )
         .expect("Write smoke screenshot");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Modifiers, PointerButton, RawInput, ViewportEvent, ViewportId, pos2};
+
+    #[test]
+    fn smoke_input_keeps_window_events_and_discards_unrelated_desktop_input() {
+        let mut input = RawInput {
+            modifiers: Modifiers::CTRL,
+            events: vec![
+                Event::WindowFocused(true),
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                },
+                Event::PointerButton {
+                    pos: pos2(800., 200.),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Paste("test".into()),
+                Event::Text("test".into()),
+                Event::Screenshot {
+                    viewport_id: ViewportId::ROOT,
+                    user_data: Default::default(),
+                    image: std::sync::Arc::new(egui::ColorImage::filled(
+                        [1, 1],
+                        egui::Color32::BLACK,
+                    )),
+                },
+            ],
+            hovered_files: vec![Default::default()],
+            dropped_files: vec![Default::default()],
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(ViewportEvent::Close);
+        isolate_input(&mut input);
+        assert!(input.viewport().close_requested());
+        assert!(matches!(
+            input.events.as_slice(),
+            [Event::WindowFocused(true), Event::Screenshot { .. }]
+        ));
+        assert!(input.modifiers.is_none());
+        assert!(input.hovered_files.is_empty() && input.dropped_files.is_empty());
+    }
 }
