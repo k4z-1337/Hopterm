@@ -179,6 +179,37 @@ fn failed_workspace_write_cannot_accept_a_new_host_or_switch_theme() {
 }
 
 #[test]
+fn duplicating_or_reconnecting_an_old_tab_cannot_overwrite_an_edited_profile() {
+    let mut h = Harness::new();
+    let p = h.app.tabs[0].profile.as_mut().unwrap();
+    p.address.method = Method::Password;
+    p.credential = Some(Credential {
+        id: uuid::Uuid::new_v4(),
+        fingerprint: format!("SHA256:{}", "A".repeat(43)),
+        sealed: None,
+    });
+    let old_id = p.id;
+    let mut edited = p.clone();
+    edited.address.host = "new.invalid".into();
+    edited.credential = None;
+    h.app.work.hosts.push(edited);
+    h.app.run(actions::CommandId::Duplicate, &h.ctx);
+    let Some(Dialog::Editor(e)) = h.app.dialog.take() else {
+        panic!("missing editor")
+    };
+    assert!(!e.save && e.profile.credential.is_none() && e.profile.id != old_id);
+    assert_eq!(h.app.work.hosts[0].address.host, "new.invalid");
+    h.app.work.hosts.clear();
+    h.app.tabs[0].state = State::Closed;
+    h.app.reconnect(0, &h.ctx);
+    let Some(Dialog::Editor(e)) = h.app.dialog.take() else {
+        panic!("missing editor")
+    };
+    assert!(!e.save && e.profile.credential.is_none() && e.profile.id != old_id);
+    assert!(h.app.work.hosts.is_empty());
+}
+
+#[test]
 fn resume_idle_and_clock_rollback_discard_secrets_before_input() {
     let mut h = Harness::new();
     let now = SystemTime::now();
@@ -197,4 +228,40 @@ fn resume_idle_and_clock_rollback_discard_secrets_before_input() {
         panic!("editor closed")
     };
     assert!(e.pass.is_empty());
+}
+
+#[test]
+fn a_late_connection_cannot_replace_a_newer_saved_login() {
+    let mut h = Harness::new();
+    let t = &mut h.app.tabs[0];
+    let p = t.profile.as_mut().unwrap();
+    p.address.method = Method::Password;
+    let editor = Editor::new(p.clone());
+    let key = format!("SHA256:{}", "A".repeat(43));
+    h.app.work.trust.insert(p.address.endpoint(), key.clone());
+    let mut newer = p.clone();
+    let current = uuid::Uuid::new_v4();
+    newer.credential = Some(Credential {
+        id: current,
+        fingerprint: key.clone(),
+        sealed: None,
+    });
+    h.app.work.hosts.push(newer);
+    t.key = Some(key);
+    t.pending = Some(PendingPassword {
+        value: Secret::new("sample".into()),
+        save: Remember::Vault,
+        previous: None,
+    });
+    assert!(editor.check_login(&h.app.work).is_err());
+    h.app.authenticated(0);
+    assert!(
+        h.app
+            .notice
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("login or host identity changed")
+    );
+    assert_eq!(h.app.work.hosts[0].credential.as_ref().unwrap().id, current);
 }

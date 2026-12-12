@@ -102,6 +102,10 @@ impl Receipt {
     }
 
     pub fn available(&self, t: &Tab) -> bool {
+        t.pinned_at_connect && self.same_session(t)
+    }
+
+    fn same_session(&self, t: &Tab) -> bool {
         t.state == State::Live
             && t.profile.as_ref().is_some_and(|p| self.matches(p))
             && t.key.as_ref() == Some(&self.fingerprint)
@@ -189,7 +193,7 @@ impl Journal {
         self.0.borrow().items.values().cloned().collect()
     }
 
-    pub fn begin(&self, t: &Tab, local: &Path, remote: &str) -> Result<Option<Uuid>> {
+    pub fn begin(&self, t: &Tab, local: &Path, remote: &str) -> Result<Option<Receipt>> {
         let meta = regular(local)?;
         if meta.is_dir() {
             return Ok(None);
@@ -208,7 +212,7 @@ impl Journal {
             fingerprint: t.key.clone().ok_or(TARGET)?,
             modified: meta.modified().map_err(|_| DIFFERENT)?,
         };
-        if !meta.is_file() || !item.valid() || !item.available(t) {
+        if !meta.is_file() || !item.valid() || !item.same_session(t) {
             return Err("This file cannot be tracked safely. Check its path and server identity.");
         }
         let mut index = self.0.borrow_mut();
@@ -223,12 +227,12 @@ impl Journal {
             );
         }
         // Nothing leaves the computer until the receipt has been committed.
-        index.items.insert(token, item);
+        index.items.insert(token, item.clone());
         if let Err(reason) = index.write() {
             index.items.remove(&token);
             return Err(reason);
         }
-        Ok(Some(token))
+        Ok(Some(item))
     }
 
     pub fn progress(&self, id: Uuid, bytes: u64, force: bool) -> Result<()> {

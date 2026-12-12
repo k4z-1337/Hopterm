@@ -27,7 +27,7 @@ pub enum Dialog {
     Quit,
     Transfers,
     Recover(Option<Uuid>),
-    Upload(files::Review),
+    Upload(files::Review, bool),
     Manage {
         tab: u64,
         path: String,
@@ -49,6 +49,7 @@ pub struct Editor {
     pub remember: Remember,
     pub message: String,
     original: Address,
+    original_login: Option<Uuid>,
     path: String,
 }
 impl Editor {
@@ -57,6 +58,7 @@ impl Editor {
         let path = profile.key.to_string_lossy().into_owned();
         Self {
             original,
+            original_login: profile.credential.as_ref().map(|c| c.id),
             reconnect: None,
             show_recovery: false,
             first: true,
@@ -71,6 +73,20 @@ impl Editor {
     pub fn unchanged(&self) -> bool {
         self.original.target() == self.profile.address.target()
             && self.original.method == self.profile.address.method
+    }
+    pub fn check_login(&self, work: &Workspace) -> Result<()> {
+        let current = work
+            .hosts
+            .iter()
+            .find(|h| h.id == self.profile.id)
+            .and_then(|h| h.credential.as_ref())
+            .map(|c| c.id);
+        if current != self.original_login {
+            return Err(
+                "The saved login changed. Reopen the profile to review its current password choice.",
+            );
+        }
+        Ok(())
     }
 }
 #[derive(Default)]
@@ -198,10 +214,17 @@ impl App {
             Action::Show(d) => Some(d),
             Action::Close => None,
             Action::AcceptUpload => {
-                if let Dialog::Upload(r) = dialog
-                    && let Err(e) = r.submit(&mut self.tabs[self.active])
-                {
-                    self.tell(e)
+                if let Dialog::Upload(r, track) = dialog {
+                    let t = &mut self.tabs[self.active];
+                    if !t.trusted(&self.work) {
+                        self.tell("Host trust changed. Reconnect before uploading.");
+                        return;
+                    }
+                    let previous = std::mem::replace(&mut t.recover_uploads, track);
+                    if let Err(e) = r.submit(t) {
+                        t.recover_uploads = previous;
+                        self.tell(e);
+                    }
                 }
                 None
             }
@@ -268,8 +291,10 @@ impl App {
                 ui.label("Server path");
                 ui.monospace(&j.remote);
                 ui.weak("Copy again from the beginning. If the destination exists, the copy will stop without overwriting it.");
-                if t.files.count() < 64 && primary(ui, "Retry").clicked() {
-                    t.transfer(j.direction, j.local.clone(), j.remote.clone());
+                if !t.trusted(&self.work) {
+                    warn(ui, "Host trust changed. Reconnect before retrying.");
+                } else if t.files.count() < 64 && primary(ui, "Retry").clicked() {
+                    t.retry(j.id);
                     return Action::Close;
                 }
                 if cancel(ui) {
@@ -457,7 +482,7 @@ impl App {
                 }
                 Action::Stay
             }
-            Dialog::Upload(r) => {
+            Dialog::Upload(r, track) => {
                 ui.heading("Upload to server?");
                 let d = r.pending.destination();
                 ui.strong(format!(
@@ -477,11 +502,8 @@ impl App {
                 ui.weak("Existing names are skipped with an error. No files will be overwritten.");
                 let tab = &mut self.tabs[self.active];
                 if tab.journal.is_some() {
-                    ui.checkbox(
-                        &mut tab.recover_uploads,
-                        "Offer to resume interrupted file uploads",
-                    );
-                    if tab.recover_uploads {
+                    ui.checkbox(track, "Offer to resume interrupted file uploads");
+                    if *track {
                         ui.weak("Keeps paths and progress on this computer and a hidden partial on the server. Folders restart from the beginning.");
                     }
                 } else {
@@ -639,7 +661,10 @@ impl App {
             }
             if e.save && ui.button("Save only").clicked() {
                 let mut p = e.profile.clone();
-                match p.address.normalize() {
+                match e
+                    .check_login(&self.work)
+                    .and_then(|()| p.address.normalize())
+                {
                     Ok(()) => {
                         if !e.unchanged() {
                             p.credential = None
@@ -931,6 +956,9 @@ impl App {
                         ui.colored_label(accent(ui), "Complete");
                     }
                 });
+                if let Some(message) = j.recovery_warning {
+                    warn(ui, message);
+                }
             }
             if let Some(id) = cancel_id {
                 t.send(Command::Cancel(id));

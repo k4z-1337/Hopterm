@@ -35,7 +35,15 @@ const INTERRUPTED: &str = "Transfer interrupted. Check the destination before re
 enum Operation {
     Upload,
     Download,
-    Resumable { token: uuid::Uuid, resume: bool },
+    Resumable(ApprovedUpload),
+}
+
+#[derive(Clone, Copy)]
+struct ApprovedUpload {
+    token: uuid::Uuid,
+    resume: bool,
+    expected_size: u64,
+    expected_modified: std::time::SystemTime,
 }
 
 #[derive(Default)]
@@ -237,7 +245,19 @@ impl Manager {
                 remote,
                 token,
                 resume,
-            } => (id, Operation::Resumable { token, resume }, local, remote),
+                expected_size,
+                expected_modified,
+            } => (
+                id,
+                Operation::Resumable(ApprovedUpload {
+                    token,
+                    resume,
+                    expected_size,
+                    expected_modified,
+                }),
+                local,
+                remote,
+            ),
             _ => return,
         };
         if self.pending.contains_key(&id) {
@@ -343,15 +363,16 @@ impl Progress {
         if !copy::valid_local_path(&local) {
             return Err(INVALID);
         }
-        if matches!(operation, Operation::Resumable { resume: true, .. }) && !shared.pinned {
+        if matches!(operation, Operation::Resumable(approved) if approved.resume) && !shared.pinned
+        {
             return Err("Resume requires the previously verified SSH fingerprint");
         }
         shared
             .with_sftp(async |sftp| {
                 verify_parent(sftp, parent_for_change(&remote)?).await?;
                 match operation {
-                    Operation::Resumable { token, resume } => {
-                        copy::resumable(sftp, self, &local, &remote, token, resume).await
+                    Operation::Resumable(approved) => {
+                        copy::resumable(sftp, self, &local, &remote, approved).await
                     }
                     other => {
                         copy::tree(

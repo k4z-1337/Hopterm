@@ -282,6 +282,32 @@ impl App {
             self.dialog = Some(Dialog::Editor(Box::new(edit)));
         }
     }
+    fn reopen_session(&mut self, mut original: Profile, reconnect: Option<u64>) {
+        let saved = self
+            .work
+            .hosts
+            .iter()
+            .find(|h| h.id == original.id && h.address.target() == original.address.target());
+        let mut editor = if let Some(p) = saved {
+            Editor::new(p.clone())
+        } else {
+            // The open tab can outlive an edit or removal. Never save its
+            // cached identity over another endpoint or reuse a retired login.
+            original.id = uuid::Uuid::new_v4();
+            original.credential = None;
+            let mut edit = Editor::new(original);
+            edit.save = false;
+            edit
+        };
+        editor.reconnect = reconnect;
+        if editor.save {
+            match self.connect(&mut editor) {
+                Ok(()) => return,
+                Err(msg) => editor.message = msg.into(),
+            }
+        }
+        self.dialog = Some(Dialog::Editor(Box::new(editor)));
+    }
     fn reconnect(&mut self, index: usize, ctx: &Context) {
         if self.tabs[index].state != State::Closed {
             return;
@@ -292,22 +318,10 @@ impl App {
             self.select(index);
             return;
         };
-        let saved = self
-            .work
-            .hosts
-            .iter()
-            .find(|h| h.id == p.id && h.address.target() == p.address.target())
-            .cloned();
-        let persist = saved.is_some();
-        let mut editor = Editor::new(saved.unwrap_or(p));
-        editor.save = persist;
-        editor.reconnect = Some(self.tabs[index].id);
-        if let Err(msg) = self.connect(&mut editor) {
-            editor.message = msg.into();
-            self.dialog = Some(Dialog::Editor(Box::new(editor)));
-        }
+        self.reopen_session(p, Some(self.tabs[index].id));
     }
     fn connect(&mut self, e: &mut Editor) -> Result<()> {
+        e.check_login(&self.work)?;
         let mut p = e.profile.clone();
         p.address.normalize()?;
         let a = &p.address;
@@ -343,6 +357,7 @@ impl App {
                         pending = Some(PendingPassword {
                             value: e.pass.clone(),
                             save: e.remember,
+                            previous: None,
                         });
                     }
                     p.credential = None;
@@ -362,6 +377,9 @@ impl App {
             if e.unchanged() && p.address.method == Method::Password {
                 updated.credential = e.profile.credential.clone();
             }
+            if let Some(secret) = &mut pending {
+                secret.previous = updated.credential.as_ref().map(|c| c.id);
+            }
             self.save_profile(updated)?;
         }
         let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending);
@@ -376,6 +394,7 @@ impl App {
             // A new terminal and session id invalidate all old input and gestures.
             fresh.files.recover(&mut self.tabs[i].files);
             self.attach_journal(&mut fresh);
+            fresh.recover_uploads &= self.tabs[i].recover_uploads;
             self.serial = fresh.id;
             self.tabs[i] = fresh;
             self.select(i);
@@ -436,7 +455,10 @@ impl App {
         };
         if existing.address.target() != p.address.target()
             || existing.address.method != Method::Password
+            || existing.credential.as_ref().map(|c| c.id) != secret.previous
+            || self.work.trust.get(&p.address.endpoint()) != Some(&key)
         {
+            self.tell("Connected. The saved login or host identity changed, so the password was not saved.");
             return;
         }
         p = existing.clone();

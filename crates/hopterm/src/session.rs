@@ -26,6 +26,7 @@ pub enum Remember {
 pub struct PendingPassword {
     pub value: Secret,
     pub save: Remember,
+    pub previous: Option<Uuid>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Listing {
@@ -43,8 +44,10 @@ pub enum Direction {
 pub struct Job {
     pub id: u64,
     pub token: Option<Uuid>,
+    pub recovery_requested: bool,
     pub cancelling: bool,
     pub checking_partial: bool,
+    pub recovery_warning: Option<&'static str>,
     pub direction: Direction,
     pub remote: String,
     pub local: PathBuf,
@@ -118,6 +121,7 @@ pub struct Tab {
     pub terminal: Terminal,
     pub state: State,
     pub key: Option<String>,
+    pub pinned_at_connect: bool,
     pub challenge: Option<(String, String)>,
     pub pending: Option<PendingPassword>,
     pub connected_now: bool,
@@ -148,6 +152,7 @@ impl Tab {
             terminal: Terminal::new(100, 32),
             state: State::Connecting,
             key: None,
+            pinned_at_connect: false,
             challenge: None,
             pending: None,
             connected_now: false,
@@ -199,6 +204,7 @@ impl Tab {
             shell_integration: a.bash,
         }));
         t.profile = Some(profile);
+        t.pinned_at_connect = key.is_some();
         t.key = key;
         t.pending = pending;
         t
@@ -296,28 +302,59 @@ impl Tab {
         f.error = None;
     }
     pub fn transfer(&mut self, direction: Direction, local: PathBuf, remote: String) -> u64 {
-        self.queue(direction, local, remote, None)
+        self.queue(direction, local, remote, None, self.recover_uploads)
+    }
+    pub fn trusted(&self, work: &crate::model::Workspace) -> bool {
+        let (Some(p), Some(key)) = (&self.profile, &self.key) else {
+            return false;
+        };
+        self.state == State::Live && work.trust.get(&p.address.endpoint()) == Some(key)
+    }
+    pub fn retry(&mut self, id: u64) {
+        let Some(j) = self
+            .files
+            .jobs
+            .iter()
+            .find(|j| j.id == id && j.done && j.error.is_some() && j.token.is_none())
+        else {
+            return;
+        };
+        self.queue(
+            j.direction,
+            j.local.clone(),
+            j.remote.clone(),
+            None,
+            j.recovery_requested,
+        );
     }
     pub fn resume(&mut self, item: Receipt) {
-        self.queue(Direction::Upload, item.local, item.remote, Some(item.token));
+        self.queue(
+            Direction::Upload,
+            item.local.clone(),
+            item.remote.clone(),
+            Some(item),
+            true,
+        );
     }
     fn queue(
         &mut self,
         direction: Direction,
         local: PathBuf,
         remote: String,
-        resume: Option<Uuid>,
+        resume: Option<Receipt>,
+        track: bool,
     ) -> u64 {
-        let mut token = resume;
+        let checking_partial = resume.is_some();
+        let mut receipt = resume;
         let mut failure = None;
-        if direction == Direction::Upload && self.recover_uploads && resume.is_none() {
+        if direction == Direction::Upload && track && !checking_partial {
             match self
                 .journal
                 .as_ref()
                 .ok_or("Recovery unavailable. Check pending-uploads.json.")
                 .and_then(|journal| journal.begin(self, &local, &remote))
             {
-                Ok(record) => token = record,
+                Ok(record) => receipt = record,
                 Err(msg) => failure = Some(msg.to_owned()),
             }
         }
@@ -326,9 +363,11 @@ impl Tab {
         let id = f.next_job;
         f.jobs.push(Job {
             id,
-            token,
+            token: receipt.as_ref().map(|item| item.token),
+            recovery_requested: track && direction == Direction::Upload,
             cancelling: false,
-            checking_partial: resume.is_some(),
+            checking_partial,
+            recovery_warning: None,
             direction,
             remote: remote.clone(),
             local: local.clone(),
@@ -340,13 +379,15 @@ impl Tab {
             f.error = failure;
             return id;
         }
-        self.send(if let Some(token) = token {
+        self.send(if let Some(item) = receipt {
             Command::UploadResumable {
                 id,
                 local,
                 remote,
-                token,
-                resume: resume.is_some(),
+                token: item.token,
+                resume: checking_partial,
+                expected_size: item.total,
+                expected_modified: item.modified,
             }
         } else if direction == Direction::Upload {
             Command::Upload { id, local, remote }
@@ -467,7 +508,8 @@ impl Tab {
                     j.done = done || error.is_some();
                     j.error = error;
                     if let (Some(token), Some(journal)) = (j.token, &self.journal) {
-                        let result = if j.done && (j.error.is_none() || j.cancelling) {
+                        let removed = j.error.as_deref() == Some(ssh::PARTIAL_REMOVED);
+                        let result = if j.done && (j.error.is_none() || removed) {
                             journal.forget(token)
                         } else if j.checking_partial {
                             // A refusal during verification isn't a zero-byte upload.
@@ -475,8 +517,16 @@ impl Tab {
                         } else {
                             journal.progress(token, j.bytes, j.done || first_ack)
                         };
-                        if let Err(reason) = result {
-                            self.files.error = Some(reason.to_owned());
+                        // Intermediate updates can be coalesced in memory. Only
+                        // final persistence can clear an earlier disk warning.
+                        if j.done || result.is_err() {
+                            j.recovery_warning = result.err().map(|reason| {
+                                if j.done && (j.error.is_none() || removed) {
+                                    "Recovery record could not be cleared. Inspect the server before forgetting the entry."
+                                } else {
+                                    reason
+                                }
+                            });
                         }
                     }
                     if j.done && j.direction == Direction::Upload {

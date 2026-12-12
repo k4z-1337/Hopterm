@@ -174,12 +174,15 @@ fn completed(session: &Session, id: u64) -> Result<u64, String> {
 }
 
 fn upload(id: u64, source: &Path, dest: &str, token: Uuid, resume: bool) -> Command {
+    let meta = fs::metadata(source).unwrap();
     Command::UploadResumable {
         id,
         local: source.into(),
         remote: dest.into(),
         token,
         resume,
+        expected_size: meta.len(),
+        expected_modified: meta.modified().unwrap(),
     }
 }
 
@@ -197,8 +200,46 @@ fn first_bytes(session: &Session, id: u64) -> u64 {
     bytes
 }
 
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn tracked_upload_checks_approved_metadata_before_creating_any_stage() {
+    let server = Server::start();
+    let session = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("changed");
+    let remote = "/srv/app/changed";
+    let token = Uuid::new_v4();
+    let part = format!(".hopterm-{token}.part");
+    for (id, resume, change_size) in [
+        (1, false, true),
+        (2, true, true),
+        (3, false, false),
+        (4, true, false),
+    ] {
+        fs::write(&source, b"approved").unwrap();
+        let command = upload(id, &source, remote, token, resume);
+        let approved_stamp = fs::metadata(&source).unwrap().modified().unwrap();
+        // Change only one approved field between queuing and opening.
+        let file = fs::OpenOptions::new().write(true).open(&source).unwrap();
+        if change_size {
+            file.set_len(2).unwrap();
+            file.set_modified(approved_stamp).unwrap();
+        } else {
+            file.set_modified(approved_stamp - Duration::from_secs(120))
+                .unwrap();
+        }
+        drop(file);
+        session.tx.send(command).unwrap();
+        assert!(completed(&session, id).unwrap_err().contains("approval"));
+        let files = list(&session, "/srv/app");
+        assert!(!files.contains(&part) && !files.iter().any(|name| name == "changed"));
+    }
+    session.tx.send(Command::Close).unwrap();
+}
+
 fn interrupted(session: &Session, id: u64, close: bool) {
     let start = Instant::now();
+    let mut started = false;
     let mut progress = false;
     let mut failed = false;
     loop {
@@ -218,7 +259,9 @@ fn interrupted(session: &Session, id: u64, close: bool) {
                 if done {
                     assert!(error.is_some(), "interrupted transfer reported success");
                     failed = true;
-                } else if bytes > 0 && !progress {
+                } else if bytes == 0 {
+                    started = true;
+                } else if !progress {
                     progress = true;
                     if close {
                         // Allow multiple chunks through before closing.
@@ -232,10 +275,11 @@ fn interrupted(session: &Session, id: u64, close: bool) {
         }
         assert!(start.elapsed() < Duration::from_secs(6), "unbounded close");
     }
-    assert!(
-        progress && failed,
-        "missing progress or completion before Closed"
-    );
+    // An abrupt TCP abort can discard the first acknowledgements even when
+    // the server has written several blocks. Require a nonzero receipt only
+    // for an intentional close, which the test sends after observing one.
+    assert!(started && failed, "missing start or failure before Closed");
+    assert!(!close || progress, "missing progress before manual close");
     assert!(session.rx.recv_timeout(Duration::from_secs(2)).is_err());
 }
 
@@ -363,13 +407,28 @@ fn clean_close_preserves_partial_cancel_removes_it_and_missing_partial_restarts(
     interrupted(&sender, 1, true);
     let session = server.pinned(false);
     assert!(list(&session, "/srv/app").contains(&part));
+    // An early cancellation cannot delete an unverified prefix or tell the UI
+    // to forget it. The same job must still be recoverable afterward.
+    session
+        .tx
+        .send(upload(6, &source, remote, token, true))
+        .unwrap();
+    session.tx.send(Command::Cancel(6)).unwrap();
+    assert_ne!(
+        completed(&session, 6).unwrap_err(),
+        hopterm_ssh::PARTIAL_REMOVED
+    );
+    assert!(list(&session, "/srv/app").contains(&part));
     session
         .tx
         .send(upload(2, &source, remote, token, true))
         .unwrap();
     assert!(first_bytes(&session, 2) >= 32768);
     session.tx.send(Command::Cancel(2)).unwrap();
-    assert!(completed(&session, 2).unwrap_err().contains("cancel"));
+    assert_eq!(
+        completed(&session, 2).unwrap_err(),
+        hopterm_ssh::PARTIAL_REMOVED
+    );
     let files = list(&session, "/srv/app");
     assert!(!files.contains(&part) && !files.iter().any(|f| f == "media.bin"));
 

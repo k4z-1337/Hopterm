@@ -289,14 +289,7 @@ impl App {
     }
     fn duplicate(&mut self, index: usize, ctx: &Context) {
         if let Some(p) = self.tabs[index].profile.clone() {
-            self.open_profile(
-                self.work
-                    .hosts
-                    .iter()
-                    .find(|item| item.id == p.id && item.address.target() == p.address.target())
-                    .cloned()
-                    .unwrap_or(p),
-            );
+            self.reopen_session(p, None);
         } else {
             self.local(ctx)
         }

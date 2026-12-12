@@ -40,6 +40,9 @@ fn opening_a_workspace_does_not_reconnect_or_send_unfinished_uploads() {
     assert_eq!(item.bytes, 3);
     assert!(app.resume_upload(&item).is_err());
     app.add(test_tab());
+    // A tab that accepted a new key in-session must reconnect with the pin.
+    assert!(app.resume_upload(&item).is_err());
+    app.tabs[1].pinned_at_connect = true;
     app.tabs[1].profile.as_mut().unwrap().address.user = "different".into();
     assert!(app.resume_upload(&item).is_err());
     app.tabs[1].profile.as_mut().unwrap().address.user = "sample".into();
@@ -74,7 +77,38 @@ fn corrupt_journal_and_failed_persistence_never_send_a_tracked_upload() {
     app.tabs[0].transfer(Direction::Upload, path, "/x".into());
     let job = &app.tabs[0].files.jobs[0];
     assert!(job.done && job.error.is_some() && job.token.is_none());
+    let id = job.id;
+    app.tabs[0].recover_uploads = false;
+    app.tabs[0].retry(id);
+    let retry = app.tabs[0].files.jobs.last().unwrap();
+    assert!(retry.recovery_requested && retry.error.is_some());
     assert!(app.interrupted().is_empty());
+}
+
+#[test]
+fn disabled_recovery_survives_retry_and_trust_must_be_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::open(&Context::default(), Some(dir.path().to_owned()));
+    app.add(test_tab());
+    let t = &mut app.tabs[0];
+    t.recover_uploads = false;
+    let path = dir.path().join("example");
+    fs::write(&path, b"data").unwrap();
+    let id = t.transfer(Direction::Upload, path, "/example".into());
+    t.files.jobs[0].done = true;
+    t.files.jobs[0].error = Some("Interrupted".into());
+    t.recover_uploads = true;
+    t.retry(id);
+    let j = t.files.jobs.last().unwrap();
+    assert!(!j.recovery_requested && j.token.is_none());
+    assert!(!dir.path().join("pending-uploads.json").exists());
+    assert!(!t.trusted(&app.work));
+    app.work
+        .trust
+        .insert("[test.invalid]:22".into(), t.key.clone().unwrap());
+    assert!(t.trusted(&app.work));
+    app.work.trust.clear();
+    assert!(!t.trusted(&app.work));
 }
 
 // This ignored integration test uses the real desktop state machine across two

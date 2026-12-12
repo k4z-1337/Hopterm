@@ -282,7 +282,9 @@ impl App {
                 match req {
                     files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
                     files::Request::Notice(msg) => self.tell(msg),
-                    files::Request::Upload(review) => self.dialog = Some(Dialog::Upload(review)),
+                    files::Request::Upload(review) => {
+                        self.dialog = Some(Dialog::Upload(review, t.recover_uploads))
+                    }
                     files::Request::Manage(original) => {
                         self.dialog = Some(Dialog::Manage {
                             value: original.clone().unwrap_or_default(),

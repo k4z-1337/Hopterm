@@ -10,6 +10,10 @@ mod monitor;
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::connect;
 
+/// Cancellation receipt for a resumable upload whose verified staging file
+/// was removed or confirmed absent. Other errors keep the recovery record.
+pub const PARTIAL_REMOVED: &str = "Upload cancelled. No partial file remains.";
+
 type Outcome<T> = Result<T, &'static str>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -130,6 +134,8 @@ pub enum Command {
         remote: String,
         token: uuid::Uuid,
         resume: bool,
+        expected_size: u64,
+        expected_modified: std::time::SystemTime,
     },
     Download {
         id: u64,

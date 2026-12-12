@@ -1,7 +1,8 @@
 //! Stage regular files as private siblings. Publish with SFTP v3 RENAME
 //! or persist_noclobber. Keep original files and completed siblings intact.
 use super::{
-    EXISTS, INVALID, MAX_ITEMS, Outcome, Progress, Sftp, directory, safe_name, sftp_error,
+    ApprovedUpload, EXISTS, INVALID, MAX_ITEMS, Outcome, Progress, Sftp, directory, safe_name,
+    sftp_error,
 };
 use russh_sftp::{
     client::error::Error,
@@ -196,10 +197,9 @@ pub(super) async fn resumable(
     job: &mut Progress,
     local: &Path,
     remote: &str,
-    token: Uuid,
-    resume: bool,
+    approved: ApprovedUpload,
 ) -> Outcome<()> {
-    let _lease = resume::Lease::claim(token)?;
+    let _lease = resume::Lease::claim(approved.token)?;
     job.check()?;
     if !local_meta(local).await?.is_file()
         || !local_meta(local.parent().ok_or(INVALID)?).await?.is_dir()
@@ -207,7 +207,19 @@ pub(super) async fn resumable(
         return Err("Only regular files support resume");
     }
     vacant(sftp, remote).await?;
-    upload_file(sftp, job, local, remote, Some((token, resume))).await
+    upload_file(sftp, job, local, remote, Some(approved)).await
+}
+
+impl ApprovedUpload {
+    fn check_handle(&self, meta: &std::fs::Metadata) -> Outcome<()> {
+        if !meta.is_file()
+            || meta.len() != self.expected_size
+            || meta.modified().map_err(local_error)? != self.expected_modified
+        {
+            return Err("The source changed after approval. Review the file and try again.");
+        }
+        Ok(())
+    }
 }
 
 async fn upload_file(
@@ -215,20 +227,23 @@ async fn upload_file(
     job: &mut Progress,
     local: &Path,
     remote: &str,
-    persistent: Option<(Uuid, bool)>,
+    persistent: Option<ApprovedUpload>,
 ) -> Outcome<()> {
     let mut input = fs::File::open(local).await.map_err(local_error)?;
     let before = input.metadata().await.map_err(local_error)?;
     if !before.is_file() {
         return Err(UNSUPPORTED);
     }
-    if persistent.is_some() {
+    if let Some(approved) = persistent {
+        approved.check_handle(&before)?;
         resume::check_source(local, &before).await?;
     }
     let parent = remote.rsplit_once('/').ok_or(INVALID)?.0;
-    let (token, resume) = persistent.unwrap_or_else(|| (Uuid::new_v4(), false));
+    let token = persistent
+        .map(|approved| approved.token)
+        .unwrap_or_else(Uuid::new_v4);
     let staging = format!("{parent}/.hopterm-{token}.part");
-    let saved = if resume {
+    let saved = if persistent.is_some_and(|approved| approved.resume) {
         resume::settled(sftp, job, &staging, before.len()).await?
     } else {
         None
@@ -238,6 +253,11 @@ async fn upload_file(
     } else {
         OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE
     };
+    // Queueing or waiting for a previous writer can outlive UI approval.
+    // Bind both creation and append to the actual opened source handle.
+    if let Some(approved) = persistent {
+        approved.check_handle(&input.metadata().await.map_err(local_error)?)?;
+    }
     job.check()?;
     let h = sftp
         .open(
@@ -255,13 +275,16 @@ async fn upload_file(
     let sent = async {
         let mut offset = if let Some(expected) = saved {
             let verified = resume::verify(sftp, job, &mut input, &h, &staging, &expected).await?;
-            resume::check_source(local, &before).await?;
             owned = true;
             job.count(verified);
             verified
         } else {
             0
         };
+        if let Some(approved) = persistent {
+            approved.check_handle(&input.metadata().await.map_err(local_error)?)?;
+            resume::check_source(local, &before).await?;
+        }
         let mut buf = vec![0u8; CHUNK];
         let mut pending = VecDeque::new();
         loop {
@@ -312,7 +335,7 @@ async fn upload_file(
         } else {
             None
         };
-    let closed = sftp.close(h).await.map_err(sftp_error);
+    let closed = sftp.close(h).await.map(|_| ()).map_err(sftp_error);
     let publish = async {
         sent?;
         closed?;
@@ -336,18 +359,20 @@ async fn upload_file(
         Ok(())
     }
     .await;
-    let remove = if persistent.is_none() {
-        publish.is_err()
-    } else if publish == Err(super::CANCELLED)
-        && let Some(Ok(opened)) = handle_attrs
-        && let Ok(Some(current)) = resume::inspect(sftp, &staging, before.len()).await
-    {
-        resume::check_closed(&current, &opened).is_ok()
-    } else {
-        false
-    };
-    if remove {
+    if persistent.is_none() && publish.is_err() {
         let _ = sftp.remove(&staging[..]).await;
+    } else if publish == Err(super::CANCELLED)
+        && closed.is_ok()
+        && let Some(Ok(opened)) = handle_attrs
+    {
+        match resume::inspect(sftp, &staging, before.len()).await {
+            Ok(None) => return Err(crate::PARTIAL_REMOVED),
+            Ok(Some(current)) if resume::check_closed(&current, &opened).is_ok() => {
+                sftp.remove(&staging[..]).await.map_err(sftp_error)?;
+                return Err(crate::PARTIAL_REMOVED);
+            }
+            _ => (),
+        }
     }
     publish
 }
