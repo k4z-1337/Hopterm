@@ -55,4 +55,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.binary.is_file() or args.output.exists() or not args.output.parent.is_dir():
         parser.error("Specify a native executable and a new directory under an existing parent")
-    asyncio.run(run(args.binary.resolve(), args.output.absolute()))
+    asyncio.run(run(args.binary.resolve(), Path(os.path.abspath(args.output))))

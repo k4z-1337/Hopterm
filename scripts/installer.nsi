@@ -35,7 +35,7 @@ InstallDir "${DESTINATION}"
 !endif
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install HopTerm ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Setup installs HopTerm and hopterm-mcp for your Windows account in:$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nClose both programs before continuing. Existing installations are updated in place. Saved sessions and settings are kept."
+!define MUI_WELCOMEPAGE_TEXT "Setup installs HopTerm and hopterm-mcp for your Windows account in:$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nExplorer gets an Open in HopTerm shortcut for the desktop and folders. You can remove it in Settings.$\r$\n$\r$\nClose both programs before continuing. Existing installations are updated in place. Saved sessions and settings are kept."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -98,6 +98,16 @@ Section "HopTerm"
     WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
     WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
     IfErrors failed
+    ; The app and portable Settings share one per-user registry transaction.
+    ; Menu failure must not discard a working installation.
+    ClearErrors
+    StrCpy $1 1
+    ExecWait '"$INSTDIR\hopterm.exe" --install-context-menu' $1
+    ${If} ${Errors}
+    ${OrIf} $1 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_OK "HopTerm installed, but Windows could not add Open in HopTerm. Check File Explorer in HopTerm Settings." /SD IDOK
+    ${EndIf}
+    ClearErrors
   !endif
   Goto done
 failed:
@@ -123,6 +133,18 @@ FunctionEnd
 
 Section "Uninstall"
   SetOutPath "$TEMP"
+  !ifndef SMOKE
+    ; Never remove verbs owned by a portable copy or a different application.
+    ${If} ${FileExists} "$INSTDIR\hopterm.exe"
+      ClearErrors
+      StrCpy $1 1
+      ExecWait '"$INSTDIR\hopterm.exe" --remove-context-menu' $1
+      ${If} ${Errors}
+      ${OrIf} $1 != 0
+        MessageBox MB_ICONEXCLAMATION|MB_OK "Windows could not remove the Explorer shortcut. HopTerm will still be uninstalled. Reinstall HopTerm to repair the shortcut." /SD IDOK
+      ${EndIf}
+    ${EndIf}
+  !endif
   ClearErrors
   !insertmacro RemovePayload
   ${If} ${Errors}

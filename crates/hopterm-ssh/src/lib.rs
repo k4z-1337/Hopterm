@@ -7,8 +7,10 @@ mod backup;
 mod connection;
 mod files;
 mod monitor;
+mod tunnels;
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::connect;
+pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 
 /// Cancellation receipt for a resumable upload whose verified staging file
 /// was removed or confirmed absent. Other errors keep the recovery record.
@@ -31,9 +33,25 @@ struct Events {
 
 impl Events {
     fn send(&self, event: Event) -> Outcome<()> {
-        // Keep backpressure on the original bounded channel. The callback can
-        // immediately drain it, so publish first and invoke outside the lock.
-        self.tx.send(event).map_err(|_| "Session closed")?;
+        // A peer may trigger repeated per-connection warnings. These are
+        // advisory, so they must never stall the SSH dispatch thread.
+        if matches!(
+            event,
+            Event::Tunnel {
+                state: TunnelState::Warning(_),
+                ..
+            }
+        ) {
+            match self.tx.try_send(event) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => return Ok(()),
+                Err(mpsc::TrySendError::Disconnected(_)) => return Err("Session closed"),
+            }
+        } else {
+            self.tx.send(event).map_err(|_| "Session closed")?;
+        }
+        // The callback can immediately drain the queue, so publish first
+        // and invoke outside the lock.
         let wake = {
             let mut state = self.waker.lock().unwrap();
             let Some(callback) = state.callback.clone() else {
@@ -111,6 +129,12 @@ pub enum Command {
         rows: u32,
     },
     Monitor(bool),
+    /// IDs are scoped to this authenticated tab and must be unique.
+    StartTunnel {
+        id: u64,
+        spec: TunnelSpec,
+    },
+    StopTunnel(u64),
     Backup(BackupRequest),
     List(String),
     /// Create a new remote directory. The parent must already exist.
@@ -154,6 +178,10 @@ pub enum Event {
         algorithm: String,
     },
     Connected,
+    Tunnel {
+        id: u64,
+        state: TunnelState,
+    },
     Directory {
         path: String,
         entries: Vec<Entry>,

@@ -709,6 +709,13 @@ impl App {
                         resp.on_hover_text(t.title()).context_menu(|ui| {
                             ui.set_width(229.);
                             ui.spacing_mut().item_spacing.y = 1.;
+                            if let Some(path) = &t.start_folder
+                                && menu_item(ui, true, "Copy starting folder", "", "folder")
+                                    .clicked()
+                            {
+                                ctx.copy_text(path.to_string_lossy().into_owned());
+                                ui.close();
+                            }
                             if menu_item(ui, true, "Duplicate session", "", "copy").clicked() {
                                 dup = Some(index);
                                 ui.close();
@@ -738,7 +745,7 @@ impl App {
             self.run(Cmd::Open, &ctx)
         }
     }
-    fn status(&self, ui: &Ui) {
+    fn status(&mut self, ui: &Ui) {
         let r = ui.max_rect();
         if ui.visuals().dark_mode {
             silver(ui, r)
@@ -816,6 +823,34 @@ impl App {
             ui.interact(rect, ui.id().with("rtt"), Sense::hover())
                 .on_hover_text("Monitor request and response, including server collection time");
             divider(rect.right() + 15.);
+        }
+        if t.profile.is_some() && t.state == State::Live && r.width() >= 610. {
+            let count = t.tunnels.count();
+            let txt = match count {
+                0 => "SSH tunnels".to_owned(),
+                1 => "1 tunnel".to_owned(),
+                n => format!("{n} tunnels"),
+            };
+            let rect = box_at(r.right_top(), -229., 2., 96., 24.);
+            let response = ui
+                .interact(rect, ui.id().with("tunnels"), Sense::click())
+                .on_hover_text("Manage SSH tunnels on this tab")
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if response.hovered() {
+                p.rect_filled(rect, 2., sunken(ui));
+            }
+            let color = if count > 0 { accent(ui) } else { ink };
+            icon(ui, "host", rect.left_center() + vec2(12., 0.), color);
+            p.text(
+                rect.left_center() + vec2(25., 0.),
+                Align2::LEFT_CENTER,
+                txt,
+                FontId::proportional(12.),
+                color,
+            );
+            if response.clicked() {
+                self.dialog = Some(Dialog::Tunnels(t.id));
+            }
         }
         let shell = match &t.profile {
             Some(p) if p.address.bash => "bash",

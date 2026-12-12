@@ -3,15 +3,21 @@ mod actions;
 mod backup;
 mod chrome;
 mod dialogs;
+#[cfg(windows)]
+mod explorer;
 mod files;
+mod import;
+mod launch;
 #[cfg(target_os = "linux")]
 mod linux_drag;
 mod metrics;
 mod model;
 mod session;
 mod smoke;
+mod startup;
 mod style;
 mod sync;
+mod tunnels;
 mod uploads;
 mod window;
 
@@ -25,11 +31,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 const ICON: &[u8] = include_bytes!("../../../design/hopterm.png");
 fn main() -> eframe::Result {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if let Some(code) = startup::explorer_command(&args) {
+        std::process::exit(code);
+    }
+    let smoke = smoke::Smoke::from_args();
+    let startup = match startup::Startup::prepare(&args, smoke.as_ref()) {
+        Ok(Some(s)) => s,
+        Ok(None) => return Ok(()),
+        Err(reason) => startup::fail(reason),
+    };
     let icon = image::load_from_memory(ICON)
         .expect("embedded icon")
         .thumbnail(128, 128)
         .into_rgba8();
-    let smoke = smoke::Smoke::from_args();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280., 784.])
         .with_min_inner_size([860., 560.])
@@ -49,12 +65,15 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "HopTerm",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, smoke)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, smoke, startup)))),
     )
 }
 
 struct App {
     store: Option<Store>,
+    listener: Option<startup::Listener>,
+    #[cfg(windows)]
+    explorer_status: Option<Result<bool>>,
     journal: Option<uploads::Journal>,
     work: Workspace,
     sync: sync::Controller,
@@ -84,18 +103,20 @@ struct App {
     linux: linux_drag::Desktop,
 }
 impl App {
-    fn new(ctx: &Context, smoke: Option<smoke::Smoke>) -> Self {
-        let dir = smoke.as_ref().map(|s| s.path().to_owned()).or_else(|| {
-            directories::ProjectDirs::from("org", "HopTerm", "HopTerm")
-                .map(|d| d.config_dir().to_owned())
-        });
-        let mut app = Self::open(ctx, dir);
+    fn new(ctx: &Context, smoke: Option<smoke::Smoke>, startup: startup::Startup) -> Self {
+        let startup::Startup {
+            config,
+            workspace,
+            cwd,
+        } = startup;
+        let mut app = Self::from_workspace(ctx, config.clone(), workspace);
         if app.fatal.is_none() {
             if let Some(mut probe) = smoke {
                 probe.start(&mut app, ctx);
                 app.smoke = Some(probe);
             } else {
-                app.local(ctx);
+                app.listener = config.and_then(|d| startup::Listener::new(d, ctx.clone()));
+                app.local_at(ctx, cwd);
                 app.offer_recovery();
             }
         }
@@ -106,8 +127,17 @@ impl App {
             self.dialog = Some(Dialog::Recover(None));
         }
     }
+    #[cfg(test)]
     fn open(ctx: &Context, dir: Option<std::path::PathBuf>) -> Self {
-        let (store, work, fatal) = match dir.as_deref().and_then(|path| Store::open(path).ok()) {
+        let data = dir.as_deref().and_then(|path| Store::open(path).ok());
+        Self::from_workspace(ctx, dir, data)
+    }
+    fn from_workspace(
+        ctx: &Context,
+        dir: Option<std::path::PathBuf>,
+        workspace: Option<(Store, Workspace)>,
+    ) -> Self {
+        let (store, work, fatal) = match workspace {
             Some((store, settings)) => (Some(store), settings, None),
             None => (
                 None, Workspace::default(),
@@ -152,6 +182,9 @@ impl App {
         Self {
             sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
+            listener: None,
+            #[cfg(windows)]
+            explorer_status: None,
             journal,
             work,
             vault,
@@ -208,7 +241,35 @@ impl App {
         self.select(self.tabs.len() - 1);
     }
     fn local(&mut self, ctx: &Context) {
-        self.add(Tab::local(self.serial + 1, ctx));
+        self.local_at(ctx, None);
+    }
+    fn local_at(&mut self, ctx: &Context, cwd: Option<std::path::PathBuf>) -> bool {
+        let tab = Tab::local(self.serial + 1, ctx, cwd);
+        let started = tab.state == State::Live;
+        self.add(tab);
+        started
+    }
+    fn poll_launches(&mut self, ctx: &Context) {
+        if self.quit {
+            return;
+        }
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
+        if listener.ready() {
+            launch::poll(&listener.dir, |target| {
+                if self.dialog.is_some() {
+                    return false;
+                }
+                let opened = self.local_at(ctx, Some(target.to_owned()));
+                ctx.memory_mut(|m| m.stop_text_input());
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                ctx.request_repaint();
+                opened
+            });
+        }
+        self.listener = Some(listener);
     }
     fn select(&mut self, i: usize) {
         if self.tabs.is_empty() {
@@ -318,7 +379,7 @@ impl App {
         }
         let Some(p) = self.tabs[index].profile.clone() else {
             self.serial += 1;
-            self.tabs[index] = Tab::local(self.serial, ctx);
+            self.tabs[index] = Tab::local(self.serial, ctx, self.tabs[index].start_folder.clone());
             self.select(index);
             return;
         };
@@ -636,6 +697,11 @@ impl eframe::App for App {
         }
         self.window(ctx, frame);
         self.dialogs(ctx);
+        // Dispatch all input to the tab it was intended for before an
+        // external launch can change focus to a new local shell.
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            self.poll_launches(ctx);
+        }
         if let Some((message, _)) = &self.notice {
             egui::Area::new(egui::Id::new("notice"))
                 .order(egui::Order::Foreground)

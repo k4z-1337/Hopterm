@@ -59,9 +59,13 @@ python scripts/desktop-smoke.py target/release/hopterm ssh-smoke
 
 The crash test deliberately exits a child process after its first acknowledged upload data. A second process opens the workspace, checks for a recovery prompt, authorizes continuation and compares the final download. The loopback test server rejects attempts to overwrite previous bytes. A separate [Compose test](../crates/hopterm-backup/tests/deployment.rs) uses a disposable CI project to verify recovery after container replacement and token rotation.
 
-Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions to check prompt following and a file round trip. It also captures the light theme, split panes, connection editor, settings, backups and command palette. The scripted window ignores keyboard, pointer, clipboard and file input from other work on your desktop. Leave it visible while it captures frames. If the GUI exits with a panic, check the run folder for `panic-location.txt`. It records the Rust source filename and line number. Inspect screenshots for sensitive information before sharing.
+Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions to check prompt following and a file round trip. It also captures the light theme, split panes, connection editor, settings, backups, the command palette and a listening local SSH tunnel. The scripted window ignores keyboard, pointer, clipboard and file input from other work on your desktop. Leave it visible while it captures frames. If the GUI exits with a panic, check the run folder for `panic-location.txt`. It records the Rust source filename and line number. Inspect screenshots for sensitive information before sharing.
 
 Review the macOS runners before [GitHub begins deprecating both images in August 2027](https://github.com/actions/runner-images/issues/15456).
+
+### Windows Explorer acceptance
+
+In a disposable Windows account, run setup. Right-click the desktop, a folder, empty space inside it and a drive. Check that **Open in HopTerm** opens each expected location with `Get-Location`. Try a folder named `Projects & Notes [1]`. Repeat with a minimized window and two SSH sessions open. Check that a new local tab opens and both SSH sessions remain connected. Test the Settings checkbox in a portable copy, then uninstall the setup copy and verify the portable shortcut still works. Clear the checkbox and verify the shortcut disappears.
 
 ## Smoke-test the design study
 
@@ -77,7 +81,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 ## Prepare a desktop prerelease
 
 1. Keep both license files at the project root. The workspace must contain a package and executable both named `hopterm`. Choose an unused version ending in `-alpha.N`, `-beta.N` or `-rc.N`.
-2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.4`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
+2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.5`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
 3. The [release workflow](../.github/workflows/release.yml) checks [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html), repeats CI and builds the optimized executable. Only the final job has repository write access. It checks all four archives and rejects existing tags or releases before creating an [unpublished draft](https://cli.github.com/manual/gh_release_create) for the tested commit.
 
 ## Review before publishing

@@ -2,6 +2,7 @@
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{self, Read, Write},
+    path::Path,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -66,6 +67,53 @@ impl LocalShell {
         Self::spawn_command(command(), cols, rows)
     }
 
+    /// Start the same interactive shell in an absolute directory. The PTY
+    /// passes the path directly to the OS. It never becomes shell input.
+    pub fn spawn_in(cols: u16, rows: u16, directory: &Path) -> io::Result<Self> {
+        if !directory.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The terminal directory must be an absolute path.",
+            ));
+        }
+        let mut cmd = command();
+        // The Unix default builder honors $SHELL and the user's login shell.
+        // On Windows never let an absent PowerShell trigger the builder's
+        // fallback to an unqualified cmd.exe or an arbitrary ComSpec.
+        #[cfg(unix)]
+        let program = std::path::PathBuf::from(cmd.get_shell());
+        #[cfg(windows)]
+        let program = cmd
+            .get_argv()
+            .first()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        if !program.is_absolute() || !program.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Cannot locate the configured shell at an absolute path.",
+            ));
+        }
+        cmd.cwd(directory);
+        #[cfg(windows)]
+        if directory
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|b| matches!(b, b'[' | b']' | b'`'))
+        {
+            // Windows PowerShell 5.1 treats brackets in its initial location
+            // as wildcards, even though the process cwd is correct. Reuse
+            // that native value literally. Never interpolate a path here.
+            cmd.arg("-NoExit");
+            cmd.arg("-Command");
+            cmd.arg(r"try { Microsoft.PowerShell.Management\Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop } catch { exit 1 }");
+        }
+        #[cfg(unix)]
+        cmd.env("PWD", directory);
+        Self::spawn_command(cmd, cols, rows)
+    }
+
     fn spawn_command(mut cmd: CommandBuilder, cols: u16, rows: u16) -> io::Result<Self> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
@@ -75,6 +123,13 @@ impl LocalShell {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "HopTerm");
+        // portable-pty silently substitutes the home directory for an invalid
+        // cwd. Check at dispatch so a stale folder selection fails visibly.
+        if let Some(dir) = cmd.get_cwd()
+            && !std::fs::metadata(dir)?.is_dir()
+        {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
         drop(pair.slave);
 
@@ -173,5 +228,92 @@ impl Drop for LocalShell {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Terminal, TerminalEvent};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    struct Directory(PathBuf);
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            for name in ["cwd.marker", "cmd.exe", "powershell.exe", "sh"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn native_shell_uses_the_selected_directory_literally() -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "HopTerm {}-{stamp} é東京 & ' [files] ; $(x)",
+            std::process::id()
+        ));
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&path)?;
+        #[cfg(windows)]
+        fs::create_dir(&path)?;
+        let dir = Directory(path);
+        let marker = format!("HT_CWD_{stamp}");
+        fs::write(dir.0.join("cwd.marker"), &marker)?;
+        for name in ["cmd.exe", "powershell.exe", "sh"] {
+            fs::write(dir.0.join(name), "not the system shell")?;
+        }
+
+        assert!(LocalShell::spawn_in(80, 24, Path::new(".")).is_err());
+        assert!(LocalShell::spawn_in(80, 24, &dir.0.join("missing")).is_err());
+        assert!(LocalShell::spawn_in(80, 24, &dir.0.join("cwd.marker")).is_err());
+
+        let mut shell = LocalShell::spawn_in(220, 32, &dir.0)?;
+        let mut terminal = Terminal::new(220, 32);
+        let start = Instant::now();
+        let mut sent = false;
+        let mut found = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            while let Some(bytes) = shell.try_read() {
+                terminal.feed(&bytes);
+                for event in terminal.drain_events() {
+                    if let TerminalEvent::Input(reply) = event {
+                        shell.write(&reply)?;
+                    }
+                }
+            }
+            if !sent && !terminal.visible_text().trim().is_empty() {
+                // Neither the directory nor the expected file contents are in
+                // the command. An echoed command cannot pass this assertion.
+                #[cfg(windows)]
+                shell.write(b"Get-Content ./cwd.marker\r")?;
+                #[cfg(unix)]
+                shell.write(b"/bin/cat ./cwd.marker\r")?;
+                sent = true;
+            }
+            if !found && terminal.visible_text().contains(&marker) {
+                found = true;
+                shell.write(b"exit\r")?;
+            }
+            if shell.is_exited() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            found,
+            "The shell did not read the selected directory's marker"
+        );
+        assert!(shell.is_exited(), "The shell did not exit");
+        Ok(())
     }
 }

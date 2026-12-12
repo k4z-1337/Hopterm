@@ -27,6 +27,8 @@ pub enum Dialog {
     Close(usize),
     Quit,
     Transfers,
+    Tunnels(u64),
+    Import(Box<crate::import::Import>),
     Recover(Option<Uuid>),
     Upload(files::Review, bool),
     Manage {
@@ -190,7 +192,13 @@ impl App {
             .frame(popup)
             .show(ctx, |ui| {
                 ui.set_width(
-                    if matches!(dialog, Dialog::Transfers | Dialog::Recover(_)) {
+                    if matches!(
+                        dialog,
+                        Dialog::Transfers
+                            | Dialog::Recover(_)
+                            | Dialog::Tunnels(_)
+                            | Dialog::Import(_)
+                    ) {
                         595.
                     } else {
                         454.
@@ -392,6 +400,12 @@ impl App {
                 let t = &self.tabs[*i];
                 ui.heading("Close this tab?");
                 ui.label(t.title());
+                if t.tunnels.count() > 0 {
+                    warn(
+                        ui,
+                        "Closing this tab stops its SSH tunnels and all forwarded connections.",
+                    );
+                }
                 if t.files.count() != 0 {
                     warn(ui, "Pending transfers in this tab will be interrupted.")
                 }
@@ -418,7 +432,7 @@ impl App {
                         "Remote changes are pending. Wait for Synced before reinstalling. HopTerm will retry saved changes next time you open it.",
                     );
                 }
-                ui.label("This closes all terminals and interrupts pending transfers.");
+                ui.label("This closes all terminals, stops SSH tunnels and interrupts pending transfers.");
                 if self
                     .tabs
                     .iter()
@@ -577,6 +591,26 @@ impl App {
                 .inner
             }
             Dialog::Transfers => self.transfers(ui),
+            Dialog::Import(import) => {
+                if import.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Tunnels(id) => {
+                if let Some(cmd) = self.tunnels(ui, id) {
+                    return Action::Run(cmd);
+                }
+                rule(ui);
+                if confirm(ui, "Done", Icon::Check).clicked()
+                    || ui.input(|i| i.key_pressed(Key::Escape))
+                {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
             Dialog::Recover(remove) => self.recovery(ui, remove),
         }
     }
@@ -864,6 +898,31 @@ impl App {
         })
         .inner
     }
+    #[cfg(windows)]
+    fn explorer_settings(&mut self, ui: &mut Ui) {
+        use crate::explorer;
+
+        ui.strong("File Explorer");
+        let mut enabled = match *self.explorer_status.get_or_insert_with(explorer::installed) {
+            Ok(value) => value,
+            Err(message) => return warn(ui, message),
+        };
+        let toggle = check(ui, &mut enabled, "Open in HopTerm").on_hover_text(
+            "Add the desktop and folder right-click menu for this Windows account. \
+             Windows 11 may put it under Show more options.",
+        );
+        if !toggle.clicked() {
+            return;
+        }
+        let result = if enabled {
+            explorer::install().map(|()| "Open in HopTerm added to the right-click menu.")
+        } else {
+            explorer::remove().map(|()| "Open in HopTerm removed for this copy.")
+        };
+        self.explorer_status = Some(explorer::installed());
+        self.tell(result.unwrap_or_else(|message| message));
+    }
+
     fn settings(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Settings");
         let mut action = Action::Stay;
@@ -898,6 +957,11 @@ impl App {
             ui.weak(self.sync.status());
         });
         rule(ui);
+        #[cfg(windows)]
+        {
+            ui.horizontal_wrapped(|ui| self.explorer_settings(ui));
+            rule(ui);
+        }
         ui.strong("Master key");
         ui.weak("Optional and recommended for saving passwords. You can also use your system keychain or enter a password each time.");
         ui.horizontal_wrapped(|ui| {
@@ -950,6 +1014,7 @@ impl App {
                     ("Mod+K", "Commands and hosts"),
                     ("Mod+Shift+N", "SSH connection"),
                     ("Mod+Shift+T", "Local shell"),
+                    ("Mod+Shift+O", "Open a local folder"),
                     ("Mod+Shift+D", "Split view"),
                     ("Ctrl+Tab", "Next tab"),
                     ("Ctrl+Shift+Tab", "Previous tab"),

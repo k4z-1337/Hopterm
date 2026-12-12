@@ -6,7 +6,7 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">Feature research</a> · <a href="docs/architecture.md">Rust architecture</a>
+  &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="docs/architecture.md">Rust architecture</a>
 </p>
 
 HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a local shell or connect over SSH. The remote file explorer follows your working directory, and the graphs show the load on the server you're using.
@@ -31,7 +31,13 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 
 ## Try it
 
+**Open a folder.** Right-click the desktop, a folder, empty space inside a folder or a drive in Windows and choose **Open in HopTerm**. Setup adds the shortcut automatically. Portable users can enable it in **Settings → File Explorer**. On any platform, **Session → Open local folder…** opens a local shell in a new tab. [Shortcuts and setup](docs/compatibility.md#open-in-hopterm)
+
 **Connect.** Choose **Session → New SSH connection**. Use a password, a key file or the first identity in your OpenSSH agent. Verify the fingerprint with a trusted source before accepting it. Press **Ctrl+K** to search commands, saved hosts and open tabs. On macOS, use ⌘ in place of Ctrl for these shortcuts.
+
+**Use a service over SSH.** Open **Tools → SSH tunnels**, choose a session, set a destination and select **Start tunnel**. Leave the local port blank to pick a free port. **Copy address** gives you the address for your application. [Local and reverse tunnels](docs/tunnels.md) · [Screenshot](design/tunnels.png)
+
+**Bring existing hosts.** Choose **Session → Import SSH hosts…** to preview a [CSV file](docs/compatibility.md#import-ssh-hosts). HopTerm skips duplicate names and endpoints. Keep passwords and keys out of the file.
 
 **Compare two servers.** Open another tab and press **Ctrl+Shift+D** to split the view. Click either pane to switch the [live resources](docs/resources.md) and file list. On Linux hosts you can see CPU, memory, root filesystem usage and network rates. To find a line in terminal history, press **Ctrl+Shift+F**. Enter moves to an older match, Shift+Enter to a newer one.
 

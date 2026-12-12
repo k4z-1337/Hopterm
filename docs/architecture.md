@@ -17,6 +17,12 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 | [Local secrets](security.md) | [hopterm-vault](../crates/hopterm-vault) protects passwords with a master password. An explicit alternative uses the [OS keyring](https://docs.rs/keyring/3.6.3/keyring/). |
 | [Database sync and backups](backup.md) | The [desktop sync worker](../crates/hopterm/src/sync.rs) uses [direct database connections](../crates/hopterm-backup/src/server/direct.rs) to PostgreSQL, MySQL or MongoDB. It verifies the last revision before appending an encrypted snapshot. The optional manual service uses a separate token and database. |
 
+## Opening a local directory
+
+On Windows, setup and Settings use the same per-user Explorer registration code. Four static verbs launch the executable directly. The desktop gets a known-folder lookup. Other entries pass one quoted path. HopTerm starts the shell with the working directory set on the child process. No folder name is interpolated into shell input.
+
+If the workspace lock is held, the launcher sends only the absolute directory to the owner. The `launch-v1` directory under the local configuration folder holds short-lived requests. A UUID, atomic claim, live file lock and three-second deadline keep abandoned launches from opening tabs after a restart. The listener wakes the UI for pending requests. The window validates the path again and acknowledges opening the local tab. Open dialogs block delivery. This mechanism carries no commands, SSH profiles or credentials.
+
 ## From a keystroke to a frame
 
 The focused terminal translates keyboard input and committed IME text into bytes. A resize changes the grid and signals the owning PTY or SSH channel. A pasted tab or line break triggers review. The [input layer](../crates/hopterm-terminal/src/input.rs) rejects oversized text, unsafe control sequences and direction overrides. OSC 52 clipboard access is disabled.

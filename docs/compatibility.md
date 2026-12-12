@@ -16,6 +16,34 @@ These builds have no publisher signature or notarization. If your platform block
 
 The app stores profiles, preferences and pending upload paths in the operating system's user configuration directory, including when run from a portable archive. Installers leave these files and keychain entries in place. Keep your old portable copy until you've checked the new one. Only one process may write the workspace at once. Avoid running an older version against newer data.
 
+## Open in HopTerm
+
+On Windows, right-click the desktop, a drive, a folder or the background inside a folder. Choose **Open in HopTerm**. On Windows 11, look under [Show more options](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows) if the shortcut is missing.
+
+- **Setup** adds the shortcut for your Windows account. Removing HopTerm removes the entries that still point to that installation.
+- **Portable ZIP** users can check **Settings → File Explorer → Open in HopTerm** to install it. Clear the checkbox before deleting the portable app. If you move the app, enable the shortcut from its new location. The last copy you enable handles the menu. Choose a local installation path without a percent sign.
+- **Keyboard** users can press Ctrl+Shift+O (⌘+Shift+O on macOS) or choose **Session → Open local folder…** on any desktop platform. From the command line, use `hopterm --working-directory` followed by one quoted absolute folder path.
+
+HopTerm starts a local shell in that folder. If your workspace is already open, the shell gets a new tab alongside your SSH sessions. Close any open dialog and try again if the window is busy. Right-click a local folder tab to **Copy starting folder** or duplicate it. A duplicate starts in the original folder even if you have since changed directories.
+
+Use an existing local folder. Explorer launches reject UNC paths, device paths and symbolic links as the selected folder. HopTerm resolves the desktop through Windows, including a desktop moved to another local folder. The shortcut setting stays on this computer.
+
+![File Explorer option in Windows Settings](../design/explorer-settings.png)
+
+## Import SSH hosts
+
+Choose **Session → Import SSH hosts… → Choose CSV…**. Preview the hosts and skipped count before importing. No connection is opened. The original profiles, credentials and trusted keys stay in place.
+
+Use a UTF-8 CSV file with one header and one record per line. Only `host` and `user` are required. The name defaults to the hostname and the port defaults to 22.
+
+```csv
+name,host,user,port,group
+Build,build.example.org,alex,22,Engineering
+Logs,logs.example.org,alex,2222,Operations
+```
+
+The [Mobatek CSV example](https://blog.mobatek.net/post/mobaxterm-import-csv/) uses `Session type,Remote Host,Username,Port`. Only SSH rows are supported. Remove other session types, passwords, commands, key paths, fingerprint columns and unrelated fields before importing. Never put secrets into a CSV. HopTerm rejects the whole file if a record is invalid. A matching name or host and port skips that row, even with a different username. Use files up to 4 MiB and 10,000 data lines. The workspace holds up to 4,096 saved profiles.
+
 ## Known limits
 
 - Upload recovery applies to regular files submitted individually or as a multiple-file selection. A folder tree, download or temporary clipboard copy has to start again. Verifying a large partial can take time because HopTerm reads back the saved bytes. A partial left after an interruption consumes space on the server. See [Resume an upload](transfers.md#resume-an-upload).

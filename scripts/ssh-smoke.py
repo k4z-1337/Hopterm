@@ -240,6 +240,9 @@ async def main():
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     user = "mira"
     backup_enabled = os.environ.pop("HOPTERM_TEST_BACKUP", "") == "1"
+    forward_port = int(os.environ.pop("HOPTERM_TEST_FORWARD_PORT", "0"))
+    if forward_port and not 1024 <= forward_port <= 65535:
+        raise SystemExit("The forwarding fixture requires an unprivileged test port")
     faults = set(os.environ.pop("HOPTERM_TEST_SFTP_FAULT", "").split(","))
     backup_key = os.urandom(32)
     snapshot = None
@@ -275,11 +278,29 @@ async def main():
         finally:
             writer.close()
 
+    async def echo(reader, writer):
+        # End the direct-tcpip channel here. Never resolve a host or connect
+        # to an actual service, even when the request names an IPv4 address.
+        try:
+            writer.write(b"fixture ready\n")
+            while data := await reader.read(16384):
+                writer.write(data)
+                await writer.drain()
+        finally:
+            writer.close()
+
     class Server(asyncssh.SSHServer):
         def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
             if backup_enabled and (dest_host, dest_port) == ("127.0.0.1", 8741):
                 return backup
+            if forward_port and dest_port == 9437 and dest_host in ("echo.invalid", "127.0.0.1"):
+                return echo
             return False
+
+        def server_requested(self, listen_host, listen_port):
+            # Opt-in only. AsyncSSH may bind exactly one designated loopback
+            # port and relay incoming streams back over this SSH connection.
+            return bool(forward_port and (listen_host, listen_port) == ("127.0.0.1", forward_port))
 
         def password_auth_supported(self):
             return True

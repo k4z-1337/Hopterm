@@ -27,6 +27,10 @@ impl Server {
     }
 
     fn with_fault(backup: bool, fault: &str) -> (Self, Option<String>) {
+        Self::configured(backup, fault, 0)
+    }
+
+    fn configured(backup: bool, fault: &str, forward_port: u16) -> (Self, Option<String>) {
         let secret = Uuid::new_v4().to_string();
         let python = std::env::var_os("HOPTERM_TEST_PYTHON").unwrap_or_else(|| "python".into());
         let mut child = Process::new(python)
@@ -34,6 +38,7 @@ impl Server {
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ssh-smoke.py"))
             .env("HOPTERM_TEST_PASSWORD", &secret)
             .env("HOPTERM_TEST_BACKUP", if backup { "1" } else { "0" })
+            .env("HOPTERM_TEST_FORWARD_PORT", forward_port.to_string())
             .env("HOPTERM_TEST_SFTP_FAULT", fault)
             .env("HOPTERM_TEST_APPEND_ONLY", "1")
             .stdin(Stdio::piped())
@@ -133,6 +138,285 @@ fn change(session: &Session, cmd: Command) -> Result<(), String> {
         unreachable!()
     };
     result
+}
+
+mod forwarding {
+    use super::*;
+    use hopterm_ssh::{TunnelDirection, TunnelSpec, TunnelState};
+    use std::{
+        io::{ErrorKind, Read, Write},
+        net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+        thread,
+    };
+
+    const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn state(session: &Session, id: u64) -> TunnelState {
+        let Event::Tunnel { state, .. } = until(
+            session,
+            |e| matches!(e, Event::Tunnel { id: n, .. } if *n == id),
+        ) else {
+            unreachable!()
+        };
+        state
+    }
+
+    fn start(session: &Session, id: u64, spec: TunnelSpec) -> TunnelState {
+        session.tx.send(Command::StartTunnel { id, spec }).unwrap();
+        state(session, id)
+    }
+
+    fn listen(session: &Session, id: u64, spec: TunnelSpec) -> u16 {
+        let requested = spec.listen_port;
+        let result = start(session, id, spec);
+        let TunnelState::Listening(port) = result else {
+            panic!("listener failed: {result:?}")
+        };
+        assert_ne!(port, 0);
+        if requested != 0 {
+            assert_eq!(port, requested);
+        }
+        port
+    }
+
+    fn stop(session: &Session, id: u64) {
+        session.tx.send(Command::StopTunnel(id)).unwrap();
+        let result = state(session, id);
+        assert!(matches!(result, TunnelState::Stopped), "{result:?}");
+    }
+
+    fn client(port: u16) -> TcpStream {
+        // Binding a second loopback address on the same port would be
+        // impossible with a wildcard listener. Some systems (e.g. macOS)
+        // have no secondary loopback address configured.
+        if let Err(e) = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), port)) {
+            assert_eq!(e.kind(), ErrorKind::AddrNotAvailable, "{e}");
+        }
+        let stream = TcpStream::connect_timeout(&(LOOPBACK, port).into(), TIMEOUT).unwrap();
+        bounded(stream)
+    }
+
+    fn bounded(stream: TcpStream) -> TcpStream {
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+        stream
+    }
+
+    fn accept(service: &TcpListener) -> TcpStream {
+        service.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        loop {
+            match service.accept() {
+                Ok((stream, peer)) => {
+                    assert_eq!(peer.ip(), LOOPBACK);
+                    return bounded(stream);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock && start.elapsed() < TIMEOUT => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("No forwarded connection reached the test service: {e}"),
+            }
+        }
+    }
+
+    fn received(stream: &mut TcpStream, expected: &[u8]) {
+        let mut buf = vec![0; expected.len()];
+        stream.read_exact(&mut buf).unwrap();
+        assert!(buf == expected, "forwarding changed bytes");
+    }
+
+    fn closed(mut stream: TcpStream) {
+        match stream.read(&mut [0]) {
+            Ok(0) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) => {}
+            other => panic!("expected a closed forwarded stream, received {other:?}"),
+        }
+    }
+
+    fn released(port: u16) {
+        let addr = SocketAddr::from((LOOPBACK, port));
+        let start = Instant::now();
+        while TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "port {port} still accepts connections"
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn exercise(close_session: bool) {
+        // Reserve the peer's ephemeral port until just before tcpip-forward.
+        // The fixture refuses every other bind address and port.
+        let reservation = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let remote_port = reservation.local_addr().unwrap().port();
+        let service = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let service_port = service.local_addr().unwrap().port();
+        let server = Server::configured(false, "", remote_port).0;
+        let session = server.pinned(false);
+        let local = |listen_port| TunnelSpec {
+            direction: TunnelDirection::Local,
+            listen_port,
+            host: if close_session {
+                "127.0.0.1"
+            } else {
+                "echo.invalid"
+            }
+            .into(),
+            port: 9437,
+        };
+        let remote = |listen_port| TunnelSpec {
+            direction: TunnelDirection::Remote,
+            listen_port,
+            host: "127.0.0.1".into(),
+            port: service_port,
+        };
+        // An occupied local port and a server-denied remote port should
+        // each fail just their own request, leaving the SSH session usable.
+        for (id, spec) in [(1, local(service_port)), (2, remote(service_port))] {
+            let result = start(&session, id, spec);
+            assert!(matches!(result, TunnelState::Failed(_)), "{result:?}");
+        }
+        let port = listen(&session, 3, local(0));
+        drop(reservation);
+        listen(&session, 4, remote(remote_port));
+
+        let mut first = client(port);
+        let mut second = client(port);
+        let mut incoming = client(remote_port);
+        let mut target = accept(&service);
+        let payload: Vec<_> = (0..65_547).map(|n| (n % 256) as u8).collect();
+        for stream in [&mut first, &mut second] {
+            received(stream, b"fixture ready\n");
+            stream.write_all(&payload).unwrap();
+            received(stream, &payload);
+        }
+        incoming.write_all(&payload).unwrap();
+        received(&mut target, &payload);
+        target.write_all(b"\0reply\xff").unwrap();
+        received(&mut incoming, b"\0reply\xff");
+        session
+            .tx
+            .send(Command::Input(b"cd logs\r".to_vec()))
+            .unwrap();
+        sees(&session, "\x1b]7;file:///srv/app/logs\x07");
+
+        if close_session {
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        } else {
+            stop(&session, 3);
+        }
+        closed(first);
+        closed(second);
+        released(port);
+        if !close_session {
+            target.write_all(b"still active").unwrap();
+            received(&mut incoming, b"still active");
+            stop(&session, 4);
+        }
+        closed(incoming);
+        closed(target);
+        released(remote_port);
+        if !close_session {
+            session
+                .tx
+                .send(Command::Input(b"cd ..\r".to_vec()))
+                .unwrap();
+            sees(&session, "\x1b]7;file:///srv/app\x07");
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn stopping_one_tunnel_closes_its_flows_and_preserves_the_other_and_shell() {
+        exercise(false);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn session_close_releases_both_listeners_and_all_active_flows() {
+        exercise(true);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn stopping_during_remote_setup_never_cancels_an_unregistered_port() {
+        let reservation = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let allowed = reservation.local_addr().unwrap().port();
+        let service = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let port = service.local_addr().unwrap().port();
+        let server = Server::configured(false, "", allowed).0;
+        let session = server.pinned(false);
+        drop(reservation);
+        // AsyncSSH disconnects on a cancellation request for an unknown
+        // listener. Stop immediately, both for a denied and an allowed bind.
+        for (id, listen_port) in [(1, port), (2, allowed)] {
+            let spec = TunnelSpec {
+                direction: TunnelDirection::Remote,
+                listen_port,
+                host: "127.0.0.1".into(),
+                port,
+            };
+            session.tx.send(Command::StartTunnel { id, spec }).unwrap();
+            session.tx.send(Command::StopTunnel(id)).unwrap();
+            let result = match state(&session, id) {
+                TunnelState::Listening(p) if p == allowed => state(&session, id),
+                other => other,
+            };
+            assert!(
+                matches!(result, TunnelState::Stopped)
+                    || (listen_port != allowed && matches!(result, TunnelState::Failed(_))),
+                "{result:?}"
+            );
+        }
+        released(allowed);
+        session
+            .tx
+            .send(Command::Input(b"cd logs\r".to_vec()))
+            .unwrap();
+        sees(&session, "\x1b]7;file:///srv/app/logs\x07");
+        session.tx.send(Command::Close).unwrap();
+        until(&session, |e| matches!(e, Event::Closed));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn default_fixture_denies_direct_channels_without_killing_the_listener() {
+        let server = Server::start();
+        let session = server.pinned(false);
+        let spec = TunnelSpec {
+            direction: TunnelDirection::Local,
+            listen_port: 0,
+            host: "echo.invalid".into(),
+            port: 9437,
+        };
+        let port = listen(&session, 1, spec);
+        let stream = client(port);
+        let result = state(&session, 1);
+        assert!(matches!(result, TunnelState::Warning(_)), "{result:?}");
+        closed(stream);
+        let retry = client(port);
+        closed(retry);
+        session.tx.send(Command::StopTunnel(1)).unwrap();
+        // Repeated warnings may be coalesced. Stop must still be acknowledged.
+        let result = match state(&session, 1) {
+            TunnelState::Warning(_) => state(&session, 1),
+            other => other,
+        };
+        assert!(matches!(result, TunnelState::Stopped), "{result:?}");
+        released(port);
+        session.tx.send(Command::Close).unwrap();
+        until(&session, |e| matches!(e, Event::Closed));
+    }
 }
 
 fn list(session: &Session, path: &str) -> Vec<String> {

@@ -29,6 +29,7 @@ enum Step {
     Light,
     Capture,
     Readback,
+    Listening,
     Disconnect,
     Reconnecting,
     Done,
@@ -251,6 +252,10 @@ impl Smoke {
                 input(first, "cd ..\r");
                 self.step = Step::Capture;
             }
+            Step::Listening if first.tunnels.smoke_ready() => {
+                assert!(matches!(app.dialog,Some(crate::Dialog::Tunnels(id)) if id==first.id));
+                self.step = Step::Capture;
+            }
             Step::Capture if self.frames < 12 => {
                 // A desktop shell may apply its own window placement after the first frame.
                 if self.page == 0 && self.frames == 3 {
@@ -289,13 +294,14 @@ impl Smoke {
                         "settings.png",
                         "backup.png",
                         "commands.png",
+                        "tunnels.png",
                     ][self.page];
                     screenshot(&self.dir, name, &image);
                     self.frames = 0;
                     self.page += 1;
                     self.step = Step::Capture;
                     if first.profile.is_none() {
-                        self.page = 7;
+                        self.page = 8;
                     }
                     match self.page {
                         1 => {
@@ -319,6 +325,13 @@ impl Smoke {
                             app.run(crate::actions::CommandId::Backups, ctx);
                         }
                         6 => app.run(crate::actions::CommandId::Commands, ctx),
+                        7 => {
+                            let port = first.profile.as_ref().unwrap().address.port;
+                            let cmd = first.tunnels.smoke_start(port);
+                            first.send(cmd);
+                            self.step = Step::Listening;
+                            app.run(crate::actions::CommandId::Tunnels, ctx);
+                        }
                         _ if first.profile.is_some() => {
                             app.dialog = None;
                             let addr = &second.profile.as_ref().unwrap().address;

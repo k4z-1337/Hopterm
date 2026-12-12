@@ -130,6 +130,8 @@ pub struct Tab {
     pub samples: VecDeque<Metrics>,
     pub seen: Option<Instant>,
     pub monitor: bool,
+    pub start_folder: Option<PathBuf>,
+    pub tunnels: crate::tunnels::Tunnels,
     local: Option<LocalShell>,
     local_input: VecDeque<Vec<u8>>,
     wake_registered: bool,
@@ -161,15 +163,28 @@ impl Tab {
             samples: VecDeque::new(),
             seen: None,
             monitor: false,
+            start_folder: None,
+            tunnels: Default::default(),
             local: None,
             local_input: VecDeque::new(),
             wake_registered: false,
             remote: None,
         }
     }
-    pub fn local(id: u64, ctx: &egui::Context) -> Self {
+    pub fn local(id: u64, ctx: &egui::Context, folder: Option<PathBuf>) -> Self {
         let mut t = Self::empty(id, "Local".into());
-        match LocalShell::spawn(100, 32) {
+        let shell = if let Some(path) = folder.as_deref() {
+            t.name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .replace(char::is_control, " ");
+            LocalShell::spawn_in(100, 32, path)
+        } else {
+            LocalShell::spawn(100, 32)
+        };
+        t.start_folder = folder;
+        match shell {
             Ok(mut sh) => {
                 sh.set_repaint_context(ctx.clone());
                 t.state = State::Live;
@@ -215,6 +230,9 @@ impl Tab {
         }
     }
     pub fn title(&self) -> String {
+        if let Some(dir) = &self.start_folder {
+            return format!("Local · {}", dir.display());
+        }
         self.profile
             .as_ref()
             .map_or_else(|| "Local shell".into(), |p| p.address.target())
@@ -455,6 +473,7 @@ impl Tab {
     fn close(&mut self) {
         self.checkpoint();
         self.state = State::Closed;
+        self.tunnels = Default::default();
         self.pending = None;
         self.challenge = None;
         self.files.invalidate();
@@ -486,6 +505,7 @@ impl Tab {
                 self.files.error = Some(reason);
                 self.files.listing = None;
             }
+            Event::Tunnel { id, state } => self.tunnels.event(id, state),
             Event::Metrics(m) => {
                 if self.samples.len() >= 60 {
                     self.samples.pop_front();

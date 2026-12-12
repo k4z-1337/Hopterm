@@ -1,4 +1,4 @@
-use crate::{Auth, Command, Config, Event, Events, Outcome, Session, files, monitor};
+use crate::{Auth, Command, Config, Event, Events, Outcome, Session, files, monitor, tunnels};
 use russh::{
     Channel, ChannelMsg, Disconnect, client,
     keys::{
@@ -66,6 +66,7 @@ pub(crate) struct Verifier {
     prompted: Arc<AtomicBool>,
     failure: Arc<OnceLock<&'static str>>,
     events: Events,
+    forwards: tunnels::Routes,
 }
 
 impl client::Handler for Verifier {
@@ -103,6 +104,22 @@ impl client::Handler for Verifier {
         }
         self.known = Some(fingerprint);
         Ok(true)
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Stream,
+        address: &str,
+        port: u32,
+        origin: &str,
+        origin_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // The SSH dispatch task must never wait for a local TCP connection.
+        self.forwards
+            .offer(address, port, origin, origin_port, channel, reply);
+        Ok(())
     }
 }
 
@@ -257,12 +274,14 @@ async fn serve(
     let prompted = Arc::new(AtomicBool::new(false));
     let monitor_enabled = config.monitor;
     let pinned = config.known_fingerprint.is_some();
+    let forwards = tunnels::Routes::default();
     let verifier = Verifier {
         known: config.known_fingerprint.clone(),
         trust: Some(choice),
         prompted: prompted.clone(),
         failure: Default::default(),
         events: events.clone(),
+        forwards: forwards.clone(),
     };
     let opening = open(config, verifier);
     tokio::pin!(opening);
@@ -282,6 +301,7 @@ async fn serve(
         .send(Event::Connected)
         .map_err(|_| "Session closed")?;
     let mut files = files::Manager::new(transport.clone(), events.clone(), pinned);
+    let mut tunnels = tunnels::Manager::new(transport.clone(), events.clone(), forwards);
     // Separate lifetime from the transport used to drain outstanding file transfers.
     let live = crate::backup::Live::new(transport.clone());
     let mut monitor = monitor::Sampler::new(transport.clone(), events.clone());
@@ -309,6 +329,8 @@ async fn serve(
                     }
                 }
                 Some(Command::Monitor(on))=>monitor.set_enabled(on),
+                Some(Command::StartTunnel{id,spec})=>tunnels.start(id, spec),
+                Some(Command::StopTunnel(id))=>tunnels.stop(id),
                 Some(Command::Backup(request))=>request.grant(&live),
                 Some(command)=>files.submit(command),
             }
@@ -316,7 +338,7 @@ async fn serve(
     };
     drop(live);
     monitor.set_enabled(false);
-    files.stop().await;
+    tokio::join!(tunnels.shutdown(), files.stop());
     let _ = timeout(
         Duration::from_secs(2),
         transport.disconnect(Disconnect::ByApplication, "Session closed", "en"),

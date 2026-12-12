@@ -7,6 +7,8 @@ pub enum CommandId {
     Open,
     New,
     Local,
+    LocalFolder,
+    Import,
     Duplicate,
     Reconnect,
     Close,
@@ -21,6 +23,7 @@ pub enum CommandId {
     Commands,
     Search,
     Transfers,
+    Tunnels,
     Vault,
     Backups,
     Settings,
@@ -33,6 +36,8 @@ const SESSION: &[(Cmd, &str, &str)] = &[
     (Cmd::Open, "Open session…", ""),
     (Cmd::New, "New SSH connection…", "Ctrl+Shift+N"),
     (Cmd::Local, "Local terminal", "Ctrl+Shift+T"),
+    (Cmd::LocalFolder, "Open local folder…", "Ctrl+Shift+O"),
+    (Cmd::Import, "Import SSH hosts…", ""),
     (Cmd::Duplicate, "Duplicate session", ""),
     (Cmd::Reconnect, "Reconnect", ""),
     (Cmd::Switch, "Next tab", "Ctrl+Tab"),
@@ -51,6 +56,7 @@ const TOOLS: &[(Cmd, &str, &str)] = &[
     (Cmd::Commands, "Commands…", "Ctrl+K"),
     (Cmd::Search, "Find in terminal…", "Ctrl+Shift+F"),
     (Cmd::Transfers, "Transfers…", ""),
+    (Cmd::Tunnels, "SSH tunnels…", ""),
     (Cmd::Vault, "Saved passwords…", ""),
     (Cmd::Backups, "Sync & backups…", ""),
     (Cmd::Settings, "Settings…", "Ctrl+,"),
@@ -71,7 +77,7 @@ impl CommandId {
             Cmd::Host(_) | Cmd::Hosts => "host",
             Cmd::Tab(_) | Cmd::Local | Cmd::Commands => "terminal",
             Cmd::New => "plus",
-            Cmd::Files => "folder",
+            Cmd::Files | Cmd::LocalFolder | Cmd::Import => "folder",
             Cmd::Vault => "lock",
             Cmd::Backups => "cloud",
             Cmd::Settings => "settings",
@@ -82,6 +88,7 @@ impl CommandId {
             Cmd::Theme => "sun",
             Cmd::Monitor => "signal",
             Cmd::Transfers => "download",
+            Cmd::Tunnels => "host",
             Cmd::Previous => "back",
             Cmd::Duplicate => "copy",
             _ => "right",
@@ -136,6 +143,11 @@ impl Picker {
                 "Ctrl+Shift+N".into(),
             );
             add(Cmd::Local, "Local terminal".into(), "Ctrl+Shift+T".into());
+            add(
+                Cmd::LocalFolder,
+                "Open local folder…".into(),
+                "Ctrl+Shift+O".into(),
+            );
         }
         for (i, h) in app.work.hosts.iter().enumerate() {
             let a = &h.address;
@@ -214,6 +226,15 @@ impl App {
             Cmd::Duplicate => self.duplicate(self.active, ctx),
             Cmd::Reconnect => self.reconnect(self.active, ctx),
             Cmd::Local => self.local(ctx),
+            Cmd::Import => self.dialog = Some(Dialog::Import(Box::default())),
+            Cmd::LocalFolder => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Open in HopTerm")
+                    .pick_folder()
+                {
+                    self.local_at(ctx, Some(path));
+                }
+            }
             Cmd::Close => self.request_close(self.active, ctx),
             Cmd::Hosts | Cmd::Files => {
                 self.sidebar = true;
@@ -229,8 +250,15 @@ impl App {
                 self.tabs[self.active].terminal.request_focus();
             }
             Cmd::Split => self.toggle_split(ctx),
-            Cmd::Settings => self.dialog = Some(Dialog::Settings),
+            Cmd::Settings => {
+                #[cfg(windows)]
+                {
+                    self.explorer_status = None;
+                }
+                self.dialog = Some(Dialog::Settings);
+            }
             Cmd::Transfers => self.dialog = Some(Dialog::Transfers),
+            Cmd::Tunnels => self.dialog = Some(Dialog::Tunnels(self.tunnel_target())),
             Cmd::Backups => self.dialog = Some(Dialog::Sync(Box::default())),
             Cmd::Vault => {
                 if self.unlocked {
@@ -286,6 +314,7 @@ impl App {
         for (m, key, cmd) in [
             (both, Key::N, Cmd::New),
             (both, Key::T, Cmd::Local),
+            (both, Key::O, Cmd::LocalFolder),
             (both, Key::W, Cmd::Close),
             (both, Key::D, Cmd::Split),
             (Modifiers::COMMAND, Key::Comma, Cmd::Settings),
@@ -304,7 +333,7 @@ impl App {
         if let Some(p) = self.tabs[index].profile.clone() {
             self.reopen_session(p, None);
         } else {
-            self.local(ctx)
+            self.local_at(ctx, self.tabs[index].start_folder.clone());
         }
     }
 }

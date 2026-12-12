@@ -361,3 +361,101 @@ fn sync_connection_and_manual_backup_are_reachable_at_minimum_size() {
     h.activate("Manual backup…");
     assert!(matches!(h.app.dialog, Some(Dialog::Backup(_))));
 }
+
+#[cfg(windows)]
+#[test]
+fn settings_and_installer_commands_share_the_same_per_user_menu() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    assert_eq!(explorer::installed(), Ok(false));
+    h.activate("Open in HopTerm");
+    assert_eq!(explorer::installed(), Ok(true));
+    h.activate("Open in HopTerm");
+    assert_eq!(explorer::installed(), Ok(false));
+    h.activate("Done");
+    assert_eq!(
+        startup::explorer_command(&["--install-context-menu".into(), "extra".into()]),
+        Some(2)
+    );
+    assert_eq!(explorer::installed(), Ok(false));
+    assert_eq!(
+        startup::explorer_command(&["--install-context-menu".into()]),
+        Some(0)
+    );
+    assert_eq!(explorer::installed(), Ok(true));
+    assert_eq!(
+        startup::explorer_command(&["--remove-context-menu".into()]),
+        Some(0)
+    );
+    assert_eq!(explorer::installed(), Ok(false));
+}
+
+#[test]
+fn open_here_reuses_window_without_replacing_ssh_tabs() {
+    let mut h = Harness::new();
+    let dir = h.dir.path().to_owned();
+    let folder = dir.join("Project & files");
+    std::fs::create_dir(&folder).unwrap();
+    h.app.listener = Some(startup::Listener::new(dir.clone(), h.ctx.clone()).unwrap());
+    let target = folder.clone();
+    let sender = std::thread::spawn(move || {
+        startup::Startup::open(Some(dir), Some(target))
+            .unwrap()
+            .is_none()
+    });
+    let start = Instant::now();
+    while !sender.is_finished() && start.elapsed() < Duration::from_secs(5) {
+        h.app.poll_launches(&h.ctx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(sender.join().unwrap());
+    assert_eq!(h.app.tabs.len(), 3);
+    assert!(h.app.tabs[..2].iter().all(|t| t.profile.is_some()));
+    assert_eq!(h.app.active, 2);
+    let local = &h.app.tabs[2];
+    assert!(local.profile.is_none() && local.state == State::Live);
+    assert_eq!(local.name, "Project & files");
+    assert_eq!(local.start_folder.as_ref(), Some(&folder));
+    h.app.run(actions::CommandId::Duplicate, &h.ctx);
+    assert_eq!(h.app.tabs.len(), 4);
+    assert_eq!(h.app.tabs[3].start_folder.as_ref(), Some(&folder));
+    assert!(h.app.tabs[3].state == State::Live);
+}
+
+#[test]
+fn tunnels_are_bound_to_the_selected_tab_at_minimum_size() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.tabs[0].key = Some("verified".into());
+    let key = h.app.tabs[0].profile.as_ref().unwrap().address.endpoint();
+    h.app.work.trust.insert(key, "verified".into());
+    h.app.run(actions::CommandId::Tunnels, &h.ctx);
+    h.button("SSH tunnels");
+    h.activate("Remote");
+    h.button("Server port");
+    h.button("Allow this server to reach the local service");
+    h.activate("Local");
+    h.button("Local port");
+    h.activate("Common ports");
+    h.activate("PostgreSQL    5432");
+    h.activate("Start tunnel");
+    assert_eq!(h.app.tabs[0].tunnels.count(), 1);
+    assert_eq!(h.app.tabs[1].tunnels.count(), 0);
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Listening(41372));
+    h.button("Listening");
+    h.button("Copy address");
+    h.activate("Stop");
+    h.button("Stopping…");
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Stopped);
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
+    h.app.run(actions::CommandId::Import, &h.ctx);
+    h.button("Choose CSV…");
+    h.activate("Cancel");
+    assert!(h.app.dialog.is_none());
+}
