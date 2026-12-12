@@ -9,6 +9,9 @@ const esc = (s) =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 const paths = {
+  sun: "M16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
+  moon: "M20 15A8.5 8.5 0 0 1 9 4a8.5 8.5 0 1 0 11 11Z",
+  shield: "M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5ZM8 12l3 3 5-6",
   server:
     "M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM4 14h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM7 6.5h.2M7 17.5h.2",
   db: "M4 6c0-5 16-5 16 0s-16 5-16 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0",
@@ -82,7 +85,7 @@ const state = {
   current: "atlas-01",
   tabs: ["atlas-01", "relay-dev", "Local"],
   split: null,
-  files: false,
+  files: true,
   expanded: innerHeight >= 670,
   paused: new Set(),
 };
@@ -128,21 +131,28 @@ filter.onkeydown = (e) => {
 
 function terminal(h) {
   const location = h.local ? "~/hopterm" : "/srv/app";
+  const session = h.local ? null : Remote.open(h);
   const shell = h.local ? "laptop" : h.name;
   const cmd = (text, dir = location) =>
     `<div class="line"><span class="mint">mira@${shell}</span>:<span class="blue">${dir}</span>$ ${text}</div>`;
-  const prompt = cmd('<span class="caret"></span>');
+  const history =
+    session?.history
+      .map((r) => cmd(esc(r.text), esc(r.dir)) + (r.output ? `<div class="line">${esc(r.output)}</div>` : ""))
+      .join("") || "";
+  const prompt = session
+    ? `<div class="commandline"><span><span class="mint">mira@${h.id}</span>:<span class="blue">${esc(Remote.path(session.cwd))}</span>$</span><input autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Preview command on ${h.id}" maxlength="1024" placeholder="${session.history.length || session.cleared ? "" : "Try cd logs"}" title="Offline commands: cd, ls, pwd, clear"></div>`
+    : cmd('<span class="caret"></span>');
   const remote = `<div class="line muted">Last login: Sat Dec 12 08:45:01 2026 from 192.0.2.14</div>
 ${cmd("cd /srv/app", "~")}
 ${cmd("ls -lh")}
-<div class="line">total 412K
+<div class="line">total 28K
 drwxr-xr-x  2 mira ops 4.0K Dec 12 02:00 <span class="blue">backups</span>
--rw-r--r--  1 mira ops 2.0K Dec  9 16:21 compose.yaml
--rw-r-----  1 mira ops 6.0K Dec 11 21:36 config.toml
+-rw-r--r--  1 mira ops   13 Dec  9 16:21 compose.yaml
+-rw-r-----  1 mira ops   13 Dec 11 21:36 config.toml
 drwxr-xr-x  2 mira ops 4.0K Dec 12 00:00 <span class="blue">logs</span>
 drwxr-xr-x  3 mira ops 4.0K Dec 11 21:36 <span class="blue">public</span>
--rw-r-----  1 mira ops 386K Dec 12 08:49 server.log
--rw-r--r--  1 mira ops   48 Dec 11 21:36 version.txt</div>
+-rw-r-----  1 mira ops  135 Dec 12 08:49 server.log
+-rw-r--r--  1 mira ops    6 Dec 11 21:36 version.txt</div>
 ${cmd("tail -n 3 server.log")}
 <div class="line"><span class="dim">08:48:51</span>  GET  /assets/map.svg    <span class="mint">200</span>    4ms
 <span class="dim">08:49:07</span>  GET  /api/v2/stations   <span class="mint">200</span>   17ms
@@ -153,7 +163,7 @@ ${cmd("uptime")}
 <div class="line">running 9 tests
 <span class="mint">.........</span>
 test result: <span class="mint">ok.</span> 9 passed; 0 failed</div>`;
-  return `<section tabindex="0" class="pane ${h.id === state.current ? "active" : ""}" data-host="${h.id}" aria-label="${h.name} sample terminal">${h.local ? local : remote}${prompt}</section>`;
+  return `<section tabindex="0" class="pane ${h.id === state.current ? "active" : ""}" data-host="${h.id}" aria-label="${h.name} sample terminal">${h.local ? local : session.cleared ? "" : remote}${history}${prompt}</section>`;
 }
 const ticks = new Map(hosts.map((h) => [h.id, 0]));
 function metrics(h) {
@@ -220,7 +230,7 @@ function renderMonitor(update = false) {
     return;
   }
   const stats = metrics(h);
-  if (!state.expanded || state.files) {
+  if (!state.expanded) {
     const summary = stats
       .map(
         (m, i) =>
@@ -264,6 +274,10 @@ function renderChrome() {
     )
     .join("");
   $("#tabs .current").scrollIntoView({ inline: "nearest", block: "nearest" });
+  $("#browser").hidden = state.files;
+  document.body.classList.toggle("show-files", state.files);
+  $(".rail-label").textContent = state.files ? "Server files" : "Sessions";
+  Files.show(h, state.files);
   byAction("files").setAttribute("aria-pressed", state.files);
   byAction("hosts").setAttribute("aria-pressed", !state.files);
   byAction("split").setAttribute("aria-pressed", !!state.split);
@@ -271,12 +285,11 @@ function renderChrome() {
     (h.local
       ? `<span>${icon("laptop")} Local shell</span>`
       : `<span>${icon("lock")} SSH · mira@${h.name}</span><span class="extra">${icon("bars")} ${h.latency} ms</span>`) +
-    `<span class="right">${state.files ? "Files" : h.local ? "zsh" : "bash"} &nbsp; · &nbsp; UTF-8</span><span class="demo">Offline preview</span>`;
+    `<span class="right">${h.local ? "zsh" : "bash"} &nbsp; · &nbsp; UTF-8</span><span class="demo">Offline preview</span>`;
   renderMonitor();
 }
 function render() {
-  if (state.files) renderFiles(get(state.current));
-  else $("#panes").innerHTML = (state.split || [state.current]).map((id) => terminal(get(id))).join("");
+  $("#panes").innerHTML = (state.split || [state.current]).map((id) => terminal(get(id))).join("");
   renderChrome();
   document.querySelectorAll(".pane").forEach((p) => (p.scrollTop = p.scrollHeight));
 }
@@ -285,7 +298,7 @@ function openHost(id) {
   if (!state.tabs.includes(id)) state.tabs.push(id);
   if (state.split && !state.split.includes(id)) state.split = null;
   state.current = id;
-  if (innerWidth <= 850) document.body.classList.add("closed");
+  if (innerWidth <= 850 && !state.files) document.body.classList.add("closed");
   filter.value = "";
   render();
 }
@@ -323,20 +336,69 @@ function picker(full) {
     }
   };
 }
+
+function applyTheme(name) {
+  const theme = ["Dark", "Light", "Classic"].includes(name) ? name : "Dark";
+  document.body.dataset.theme = theme;
+  document.body.classList.toggle("dark", theme === "Dark");
+  document.body.classList.toggle("light", theme === "Light");
+  const next = theme === "Dark" ? "Light" : "Dark";
+  const b = $("#theme-toggle");
+  b.title = "Switch to " + next.toLowerCase() + " mode";
+  b.setAttribute("aria-label", b.title);
+  b.innerHTML = icon(theme === "Dark" ? "sun" : "moon") + `<span>${next}</span>`;
+}
+function setTheme(name) {
+  applyTheme(name);
+  try {
+    localStorage.setItem("hopterm.theme", name);
+  } catch {}
+}
+try {
+  applyTheme(localStorage.getItem("hopterm.theme"));
+} catch {
+  applyTheme("Dark");
+}
+let storageMode = "prompt";
+function security() {
+  modal(
+    "Saved passwords",
+    `<p>Use an SSH agent or sign in each time without setting up a vault.</p>
+    <div class="security-modes">
+    ${[
+      [
+        "vault",
+        "Master password",
+        "Recommended for saved passwords. Lock after 5 minutes of inactivity, when the device locks, or on sleep.",
+      ],
+      ["prompt", "Don’t save passwords", "Use an agent or enter your password each time."],
+      [
+        "system",
+        "System credential store",
+        "Use the secure store on this device. If unavailable, prompt each time.",
+      ],
+    ]
+      .map(
+        ([value, label, description]) =>
+          `<label><input name="mode" type="radio" value="${value}" ${storageMode === value ? "checked" : ""}><span><strong>${label}</strong><small>${description}</small></span></label>`,
+      )
+      .join("")}
+    </div><p>Backups need separate approval. Agents have no access to the vault.</p>
+    <div class="note">Preview only. No credentials are collected or stored.</div><div class="buttons"><button data-act="dismiss">Cancel</button><button class="primary" data-act="security-choice">Apply to preview</button></div>`,
+  );
+}
 function settings() {
   modal(
     "Settings",
-    `<p>Changes last until you reload the preview.</p>
-    <div class="row"><label for="theme">Theme</label><select id="theme">${["Classic", "Midnight", "Light"].map((t) => `<option ${document.body.classList.contains(t.toLowerCase()) ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+    `<p>The preview remembers your theme when local storage is available.</p>
+    <div class="row"><label for="theme">Theme</label><select id="theme">${["Dark", "Light", "Classic"].map((t) => `<option ${document.body.dataset.theme === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
     <div class="row"><label for="size">Terminal font size</label><select id="size">${[13, 14, 15, 16, 17, 18].map((n) => `<option ${getComputedStyle(document.body).getPropertyValue("--size").trim() === n + "px" ? "selected" : ""}>${n}px</option>`).join("")}</select></div>
     <div class="row"><label for="expanded">Expanded resource charts</label><input id="expanded" type="checkbox" ${state.expanded ? "checked" : ""}></div>
+    ${option("security", "shield", "Saved passwords", { prompt: "Ask each time", vault: "Master password", system: "System store" }[storageMode])}
     ${option("backups", "cloud", "Backups", icon("right"))}
     ${option("palette", "command", "Command palette", mod + "K")}`,
   );
-  $("#theme").onchange = (e) => {
-    document.body.classList.remove("light", "midnight", "classic");
-    document.body.classList.add(e.target.value.toLowerCase());
-  };
+  $("#theme").onchange = (e) => setTheme(e.target.value);
   $("#size").onchange = (e) => document.body.style.setProperty("--size", e.target.value);
   $("#expanded").onchange = (e) => {
     state.expanded = e.target.checked;
@@ -368,6 +430,19 @@ function backups() {
 
 function dispatch(key) {
   const [act, id] = key.split(":");
+  if (act === "security") {
+    security();
+    return;
+  }
+  if (act === "security-choice") {
+    storageMode = $("input[name=mode]:checked").value;
+    settings();
+    return;
+  }
+  if (act === "theme") {
+    setTheme(document.body.classList.contains("dark") ? "Light" : "Dark");
+    return;
+  }
   if (act === "menu") {
     displayMenu(id);
     return;
@@ -404,7 +479,7 @@ function dispatch(key) {
     case "help":
       modal(
         "Explore HopTerm",
-        '<p>Use the tree to switch sample sessions. Choose Files to drag a sample file between your computer and the server. The graphs follow the focused terminal.</p><p>Press / to find a host. Use Ctrl or ⌘ with K for commands. Open Settings to switch between Classic, Midnight and Light.</p><div class="note">This design study has no live shell, real transfers or network access.</div>',
+        '<p>In Files, run cd logs in the sample terminal. Turn off Follow terminal to pin the folder. Drop files from your desktop or paste into the file list. Downloads use your browser.</p><p>Press / to find a host. Use Ctrl or ⌘ with K for commands. Open Settings to switch between Dark, Light and Classic.</p><div class="note">This design study has no live shell, real transfers or network access.</div>',
       );
       break;
     case "rail":
@@ -425,20 +500,15 @@ function dispatch(key) {
         state.tabs.find((t) => t !== state.current) || (state.current === "Local" ? "atlas-01" : "Local");
       if (!state.tabs.includes(other)) state.tabs.push(other);
       state.split = state.split ? null : [state.current, other];
-      state.files = false;
       render();
       break;
     }
     case "files":
-      state.files = true;
-      state.split = null;
-      render();
-      if (innerWidth <= 850) document.body.classList.add("closed");
-      break;
     case "hosts":
-      state.files = false;
-      render();
-      if (innerWidth <= 850) document.body.classList.add("closed");
+      state.files = act === "files";
+      document.body.classList.remove("closed");
+      renderChrome();
+      if (state.files) Files.focus();
       break;
     case "pause":
       if (!state.paused.delete(state.current)) state.paused.add(state.current);
@@ -450,8 +520,7 @@ function dispatch(key) {
       break;
     case "expand":
       state.expanded = true;
-      state.files = false;
-      render();
+      renderMonitor();
       break;
   }
 }
@@ -463,6 +532,20 @@ function focusPane(e) {
   renderChrome();
 }
 document.addEventListener("focusin", focusPane);
+$("#panes").addEventListener("keydown", (e) => {
+  if (!e.target.matches(".commandline input") || e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  const pane = e.target.closest(".pane");
+  const h = get(pane.dataset.host);
+  const session = Remote.open(h);
+  const before = session.version;
+  Remote.command(session, e.target.value);
+  pane.outerHTML = terminal(h);
+  const next = document.querySelector(`.pane[data-host="${h.id}"]`);
+  next.querySelector("input").focus({ preventScroll: true });
+  next.scrollTop = next.scrollHeight;
+  if (state.files && h.id === state.current && before !== session.version) Files.show(h, true);
+});
 // Never hand an external desktop drop to the browser's file navigation.
 for (const event of ["dragover", "drop"]) document.addEventListener(event, (e) => e.preventDefault());
 
@@ -473,13 +556,14 @@ const menus = {
     ["close-current", "close", "Close tab"],
   ],
   View: [
-    ["hosts", "terminal", "Terminal"],
+    ["hosts", "server", "Hosts"],
     ["files", "folder", "File explorer"],
     ["rail", "rail", "Toggle sidebar"],
     ["split", "split", "Toggle split"],
   ],
   Tools: [
     ["palette", "command", "Commands…"],
+    ["security", "shield", "Saved passwords…"],
     ["backups", "cloud", "Backups…"],
     ["settings", "settings", "Settings…"],
   ],
@@ -522,7 +606,7 @@ document.addEventListener("keydown", (e) => {
     dispatch(e.key === "," ? "settings" : "palette");
   } else if (e.key === "/" && e.target.tagName !== "INPUT") {
     e.preventDefault();
-    document.body.classList.remove("closed");
+    dispatch("hosts");
     filter.focus();
   } else if (e.key === "Escape" && innerWidth <= 850) document.body.classList.add("closed");
 });

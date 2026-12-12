@@ -2,18 +2,30 @@
 
 **Proposed first release** · One person, one backup server, one computer that writes snapshots. Other computers can restore a chosen version. HopTerm works offline without an account or server. Live synchronization and shared team vaults are separate projects.
 
+## Choose how to save credentials
+
+**A local master password is strongly recommended and optional.** This choice is separate from remote backup.
+
+| Choice | Local behavior |
+| --- | --- |
+| Set a master password | Protect a random local vault key with a key derived using [RustCrypto Argon2id](https://docs.rs/argon2/latest/argon2/) and a fresh salt. Keep saved secrets inside the encrypted Rust vault. Never keep a second unlock key or duplicate passwords in the OS store. |
+| Skip | Default to prompting when needed or using an SSH agent. Keep entered credentials in memory only. |
+| Explicitly choose the OS store | Use [Windows Credential Manager, macOS Keychain or Linux Secret Service](https://docs.rs/keyring/latest/keyring/v1/index.html). If unavailable, pause saving and offer a one-time prompt. |
+
+Never switch stores automatically. Changing an existing vault’s storage mode requires its current master password and explicit migration. A forgotten master password cannot be reset through the backup server.
+
 ## What the user sees
 
 1. Open **Settings → Backups → Set up**. Pick a saved SSH host or enter one. Test the connection and pair the device.
-2. Review the list of saved profiles. **Include saved passwords** starts off and lets the user select individual profiles. Show the exact count before continuing.
+2. **Include saved passwords** starts off. Select profiles individually and review the exact count. Each password export requires explicit approval and, when enabled, a fresh master-password unlock. Prompt-only and agent credentials are never captured.
 3. Save a generated recovery code outside HopTerm, then re-enter it to verify the copy. Explain that another computer will also need independent SSH access to the backup host. Keep its address, trusted host fingerprint and login method separately.
-4. Choose **Back up now**. Upload, download and decrypt the first snapshot as a self-test. Only then show **Verified**, the time, and a **Restore** action. Offer daily backups when data changes while the app is open. Retry missed runs on launch, without blocking terminal sessions.
+4. Choose **Back up now**. Upload, download and decrypt the snapshot before showing **Verified** and the time. Scheduled backups can run for settings and profiles when the required keys are available. If a vault is locked or passwords are selected, show **Waiting for approval**. Never bypass a lock or silently omit selected passwords.
 
 | Contents | Default |
 | --- | --- |
 | Theme, fonts, shortcuts, resource display preferences, folders, tags, hostnames, ports, usernames and jump-host links | Include in the encrypted snapshot |
 | Saved connection passwords | Explicit opt-in per profile. Pause if a selected secret is unavailable |
-| SSH private keys, key passphrases, trust records, recovery key, pairing credentials, commands, logs, scrollback, telemetry and local paths | Exclude. Reconnect keys and verify host identities on the new machine |
+| Master password, local vault and keys, SSH private keys, key passphrases, trust records, recovery key, pairing credentials, commands, logs, scrollback, telemetry and local paths | Exclude. Reconnect keys and verify host identities on the new machine |
 
 Export only approved fields from a consistent snapshot of the local data. Exclude free-form scripts, connection URLs with embedded credentials and arbitrary environment variables. Turning off password backup only affects future snapshots. Offer explicit history removal and explain the retention of independent copies.
 
@@ -37,9 +49,9 @@ The second command displays a short-lived, single-use pairing code. HopTerm exch
 
 ## Encryption and recovery
 
-**The recovery code unlocks the data. The pairing code only grants server access.** An operator can issue a new pairing code. Losing both the recovery code and all enrolled copies of its key makes existing snapshots unrecoverable.
+**The recovery code decrypts only the selected backup contents.** It cannot unlock a device’s local vault. A new pairing code grants server access. Losing the recovery code and every enrolled copy of its key makes existing snapshots unrecoverable.
 
-Generate an independent 256-bit key on the desktop with the [OS cryptographic random source](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#key-generation). Encode it as the recovery code. Store it, device tokens and saved passwords in [Windows Credential Manager, macOS Keychain or Linux Secret Service](https://docs.rs/keyring/latest/keyring/v1/index.html). Store only secret references in local SQLite. If the secure store is unavailable, disable unattended backups and keep secrets in memory only for the current operation.
+Generate an independent 256-bit backup key on the desktop with the [OS cryptographic random source](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#key-generation). Encode it as the recovery code. Persist the key and device token only in the selected credential store. In prompt-only mode keep both in memory for the operation and disable unattended backups. Profile records contain only secret references.
 
 Encrypt the whole snapshot in memory using [RustCrypto XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) with a [fresh random 24-byte nonce](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) per encryption. Bind the format version, vault ID, snapshot ID and revision as authenticated associated data. Reject invalid tags before parsing. Exclude secrets, headers and payloads from [diagnostic logs](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
 
@@ -47,13 +59,14 @@ The server can observe timing, sizes and revisions. It could withhold or replay 
 
 ## Restore and release checks
 
-On a clean install, **Restore from server** accepts a manually entered host, a new pairing code and the recovery code. Enter the recovery code only on the desktop. Authenticate and validate the selected snapshot locally. Preview added and changed profiles, missing keys and unsupported settings. Keep existing profiles on conflict unless the user explicitly chooses replacement. Never auto-connect to a restored profile or execute imported commands.
+**Restore from server** requires fresh verified SSH access, new device pairing and the independent recovery code entered locally. Validate the snapshot and preview changes. On a clean install, choose a new master-protected vault, explicitly choose OS storage or restore profiles without passwords. On an existing device, unlock its selected store before importing credentials. Preserve the current storage policy and keep existing profiles unless the user approves replacement. Never auto-connect or run imported commands.
 
 Stage new credentials under fresh secure-store IDs. Commit the updated profile references in one local database transaction. Keep the previous references for undo and clean up abandoned staged entries after failures. Leave automatic uploads off on a restored device until the owner transfers the writer role.
 
 Before shipping, demonstrate these cases with synthetic credentials.
 
 - Restore Windows → macOS → Linux → Windows, both with and without passwords. Verify that excluded secrets never appear in the decrypted export and included secrets never appear in server storage or logs as plaintext.
+- Lock the master vault with the OS store available. Scheduled backup, export and restore must leave it locked. Confirm that skipping setup saves no secrets and recovery on a fresh device imports only explicitly backed-up passwords.
 - Try a wrong code, a modified header, truncated data, an old revision, an unknown schema and a locked keyring. Preserve the existing workspace in each case.
 - Disconnect halfway through an upload, retry after a lost acknowledgment, fill the disk, revoke a device and interrupt a restore. Confirm that the last verified backup remains usable.
 - Recreate the container with its volume, then rebuild on a fresh host from the off-host copy. Verify recovery without the original desktop. Review the cryptographic format and recovery flow before enabling password backup.

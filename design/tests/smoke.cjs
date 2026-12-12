@@ -11,156 +11,165 @@ const chrome = process.env.CHROME_PATH;
 
 async function exercise(page) {
   const loc = (selector) => page.locator(selector);
-  const tree = (side) => loc('[data-side="' + side + '"]');
-  const item = (side, name) => tree(side).locator('[data-name="' + name + '"]');
-  const local = (name) => item("local", name);
-  const remote = (name) => item("remote", name);
-  const copy = (side) => loc('[data-copy="' + side + '"]');
+  const item = (name) => loc('#remote .file[data-name="' + name + '"]');
   const tab = (id) => loc('#tabs [data-act="open:' + id + '"]');
   const job = (action) => loc('[data-job="' + action + '"]');
-  const jobs = loc("#panes [data-id]");
-  const progress = loc("#panes progress");
-  const percent = () => progress.evaluate((p) => p.value);
+  const jobs = loc("#remote .job"),
+    pathBox = loc(".address input"),
+    follow = loc("#follow");
+  const field = loc(".commandline input");
   const advance = (ms) => page.clock.runFor(ms);
-  async function count(locator, n = 1) {
-    assert.equal(await locator.count(), n, locator.toString() + " expected " + n);
+  async function pathIs(value) {
+    assert.equal(await pathBox.inputValue(), value);
   }
-  async function switchTo(id) {
-    await tab(id).click();
-    assert.equal(await tab(id).getAttribute("aria-pressed"), "true");
-    if (id !== "Local") assert.equal(await tree("remote").getAttribute("aria-label"), "mira@" + id);
+  async function command(text) {
+    await field.fill(text);
+    await field.press("Enter");
   }
-  async function clearFinished() {
+  async function clearJobs() {
     await loc("[data-clear]").click();
-    await count(jobs, 0);
+    assert.equal(await jobs.count(), 0);
   }
-
-  // Run the actual preview timers, advancing simulated time without fixed wall-clock sleeps.
+  // A DataTransfer payload emulates the browser/OS handoff without touching the user's clipboard.
+  async function event(selector, name, files = [], text = "") {
+    return loc(selector).evaluate(
+      (el, { name, files, text }) => {
+        const data = new DataTransfer();
+        if (text) data.setData("text/plain", text);
+        for (const [filename, bytes] of files) data.items.add(new File([new Uint8Array(bytes)], filename));
+        const ev =
+          name === "paste"
+            ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+            : new DragEvent(name, { dataTransfer: data, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        return data.getData("DownloadURL");
+      },
+      { name, files, text },
+    );
+  }
   await page.clock.install();
   await page.goto(entry);
-  await loc('#rail [data-act="files"]').click();
-  await count(tree("local"));
-  await count(tree("remote"));
-  await count(jobs, 0);
-  await count(remote("release.zip"), 0);
-  await count(local("server.log"), 0);
+  assert.equal(await loc("#remote .items").count(), 1);
+  assert.equal(await loc('[data-side="local"]').count(), 0);
+  assert.equal(await follow.isChecked(), true);
+  await pathIs("/srv/app");
+  await command("cd logs");
+  await pathIs("/srv/app/logs");
+  await follow.uncheck();
+  await command("cd ..");
+  await pathIs("/srv/app/logs");
+  await follow.check();
+  await pathIs("/srv/app");
+  await item("public").click();
+  assert.equal(await follow.isChecked(), false);
+  await command("cd /srv/releases");
+  await pathIs("/srv/app/public");
+  await follow.check();
+  await pathIs("/srv/releases");
+  await tab("relay-dev").click();
+  await pathIs("/srv/app");
+  await tab("atlas-01").click();
+  await pathIs("/srv/releases");
+  await command("cd /srv/app");
+  await pathIs("/srv/app");
+  await command("cd /no-such-directory");
+  await pathIs("/srv/app");
+  await pathBox.fill("/srv/app/logs");
+  await pathBox.press("Enter");
+  await pathIs("/srv/app/logs");
+  assert.equal(await follow.isChecked(), false);
+  await loc("[data-up]").click();
+  await pathIs("/srv/app");
+  await follow.check();
+  console.log("PASS one remote list, follow, pin, resume, navigation and per-host state");
 
-  await local("release.zip").dragTo(tree("remote").locator(".path"));
-  await count(jobs);
-  await advance(300);
+  const bytes = [0, 255, 10, 13, 42, 127];
+  await event(".items", "dragover", [["release.bin", bytes]]);
+  assert.equal(await loc(".dropping").count(), 1);
+  await event(".items", "drop", [["release.bin", bytes]]);
+  assert.equal(await jobs.count(), 1);
+  await advance(280);
   await job("pause").click();
-  const paused = await percent();
+  const progress = () => loc(".job progress").evaluate((p) => p.value);
+  const paused = await progress();
   assert.ok(paused > 0 && paused < 100);
-  await advance(3200);
-  assert.equal(await percent(), paused, "paused transfer advanced");
+  await advance(2000);
+  assert.equal(await progress(), paused);
   await job("resume").click();
-  await advance(300);
-  assert.ok((await percent()) > paused, "resumed transfer failed to advance");
+  await advance(150);
+  assert.ok((await progress()) > paused);
   await job("cancel").click();
-  await advance(3200);
-  await count(progress, 0);
-  await count(remote("release.zip"), 0);
-  await count(local("release.zip"));
+  assert.equal(await item("release.bin").count(), 0);
   await job("retry").click();
-  await count(progress);
-  await switchTo("relay-dev");
-  await advance(3200);
-  await count(remote("release.zip"), 0);
-  await count(jobs, 0);
-  await switchTo("atlas-01");
-  await count(remote("release.zip"));
-  await count(local("release.zip"));
-  await clearFinished();
-  console.log("PASS upload drag, pause/resume, cancel, retry and in-flight host switch");
+  await command("cd logs");
+  await tab("relay-dev").click();
+  await advance(1800);
+  assert.equal(await item("release.bin").count(), 0);
+  assert.equal(await jobs.count(), 0);
+  await tab("atlas-01").click();
+  assert.equal(await item("release.bin").count(), 0);
+  await command("cd ..");
+  await item("release.bin").click();
+  const download = page.waitForEvent("download");
+  await loc("[data-download]").click();
+  const saved = await download;
+  assert.equal(saved.suggestedFilename(), "release.bin");
+  assert.deepEqual(Array.from(await require("node:fs/promises").readFile(await saved.path())), bytes);
+  await saved.delete();
+  const outbound = await event('[data-name="release.bin"]', "dragstart");
+  assert.match(outbound, /^application\/octet-stream:release\.bin:blob:/);
+  await clearJobs();
+  console.log("PASS file drop, queue controls, stable destination, exact downloaded bytes and drag metadata");
 
-  await remote("server.log").dragTo(tree("local").locator(".path"));
-  await advance(3200);
-  await count(local("server.log"));
-  await count(remote("server.log"));
-  await clearFinished();
-  await remote("logs").click();
-  await count(remote("access.log"));
-  assert.equal(await copy("remote").isDisabled(), true);
-  await remote("access.log").click();
-  await copy("remote").click();
-  await advance(3200);
-  await count(local("access.log"));
-  await clearFinished();
-  await tree("remote").locator("[data-up]").click();
-  await count(remote("logs"));
-  console.log("PASS download drag, nested folder navigation and download button");
-
-  await local("config.toml").click();
-  await copy("local").click();
-  await count(job("both"));
-  await advance(3200);
-  await count(remote("config.toml"));
-  await count(remote("config (2).toml"), 0);
+  await field.focus();
+  await event(".commandline input", "paste", [["shell.bin", bytes]]);
+  await event(".address input", "paste", [["input.bin", bytes]]);
+  await loc(".items").focus();
+  await event(".items", "paste", [], "file:///sample.txt");
+  assert.equal(await jobs.count(), 0);
+  await event(".items", "paste", [["config.toml", bytes]]);
   await job("skip").click();
   await job("retry").click();
   await job("both").click();
-  await advance(3200);
-  await count(remote("config.toml"));
-  await count(remote("config (2).toml"));
-  await clearFinished();
-  await local("README.md").click();
-  await local("status.json").click({ modifiers: ["Control"] });
-  await count(tree("local").locator("[aria-pressed=true]"), 2);
-  await copy("local").click();
-  await count(jobs, 2);
-  await advance(6000);
-  await count(remote("README.md"));
-  await count(remote("status.json"));
-  await clearFinished();
-  console.log("PASS upload button, conflict, skip, keep both and multiple selection");
+  await advance(1800);
+  assert.equal(await item("config.toml").count(), 1);
+  assert.equal(await item("config (2).toml").count(), 1);
+  await clearJobs();
+  await event('[data-name="public"]', "drop", [
+    ["report <&>.txt", bytes],
+    ["empty.txt", []],
+  ]);
+  await advance(3000);
+  assert.equal(await item("empty.txt").count(), 0);
+  await item("public").click();
+  assert.equal(await item("empty.txt").count(), 1);
+  assert.equal(await item("report <&>.txt").count(), 1);
+  await clearJobs();
+  await follow.check();
+  console.log("PASS focused file paste, text rejection, conflict handling, multi-file folder target");
 
-  await local("Assets").dragTo(remote("public"));
-  await advance(3200);
-  await count(remote("Assets"), 0);
-  await remote("public").click();
-  await remote("Assets").click();
-  await count(remote("logo.svg"));
-  await count(remote("banner.png"));
-  await count(local("Assets"));
-  await clearFinished();
-  await switchTo("relay-dev");
-  await count(remote("public"));
-  await count(remote("README.md"), 0);
-  await count(local("server.log"));
-  await switchTo("atlas-01");
-  await count(remote("logo.svg"));
-  console.log("PASS folder drag into a subfolder, host-specific paths and shared local files");
-
-  // Dispatch a stale drop from the previous view. Real drags above use the browser pointer.
-  const payload = await page.evaluateHandle(() => new DataTransfer());
-  try {
-    await local("release.zip").dispatchEvent("dragstart", { dataTransfer: payload });
-    await switchTo("relay-dev");
-    await tree("remote").dispatchEvent("drop", { dataTransfer: payload });
-    await advance(3200);
-    await count(jobs, 0);
-    await count(remote("release.zip"), 0);
-  } finally {
-    await payload.dispose();
-  }
-  await local("release.zip").dragTo(local("Reports"));
-  await count(jobs, 0);
-  await switchTo("Local");
-  await count(loc("#panes [data-side]"), 0);
-  await count(loc("#panes [data-copy]"), 0);
-  await count(jobs, 0);
-  await loc('#panes [data-act="hosts"]').click();
-  await count(loc('#panes [data-host="Local"]'));
-  await tab("atlas-01").click();
-  await count(loc('#panes [data-host="atlas-01"]'));
+  const chooser = page.waitForEvent("filechooser");
+  await loc("[data-upload]").click();
+  await (
+    await chooser
+  ).setFiles({ name: "picked.dat", mimeType: "application/octet-stream", buffer: Buffer.from(bytes) });
+  await advance(2000);
+  assert.equal(await item("picked.dat").count(), 1);
+  await clearJobs();
+  await event(".items", "dragover", [["stale.txt", bytes]]);
+  await command("cd logs");
+  await event(".items", "drop", [["stale.txt", bytes]]);
+  assert.equal(await jobs.count(), 0);
+  await event(".items", "dragover", [["stale.txt", bytes]]);
+  await tab("relay-dev").click();
+  await event(".items", "drop", [["stale.txt", bytes]]);
+  assert.equal(await jobs.count(), 0);
+  await tab("Local").click();
+  assert.equal(await loc("#remote .items").count(), 0);
   await page.reload();
-  await loc('#rail [data-act="files"]').click();
-  await count(remote("release.zip"), 0);
-  await count(local("server.log"), 0);
-  await count(jobs, 0);
-  console.log("PASS stale and same-side drops rejected, local shell, return to terminal and reload reset");
+  assert.equal(await item("picked.dat").count(), 0);
+  console.log("PASS file chooser, stale gestures denied across path/host changes and local shell");
 }
-
 async function checkWorkspace(page) {
   const $ = (s) => page.locator(s),
     click = (s) => $(s).first().click(),
@@ -168,6 +177,12 @@ async function checkWorkspace(page) {
   await page.clock.install();
   await page.goto(entry);
   assert.equal(await $(".stat").count(), 4);
+  assert.equal(await $("body").getAttribute("data-theme"), "Dark");
+  await act("theme");
+  assert.equal(await $("body").getAttribute("data-theme"), "Light");
+  await page.reload();
+  assert.equal(await $("body").getAttribute("data-theme"), "Light");
+  await act("theme");
   await act("pause");
   const text = await $(".stats").innerText();
   await page.clock.runFor(2200);
@@ -184,10 +199,10 @@ async function checkWorkspace(page) {
   assert.equal(await $(".pane").count(), 1);
   await act("collapse");
   await act("expand");
-  await act("open:Local");
+  await click('#tabs [data-act="open:Local"]');
   assert.equal(await $(".stat").count(), 0);
   await act("files");
-  assert.equal(await $(".tree").count(), 0);
+  assert.equal(await $("#remote .items").count(), 0);
   await act("hosts");
   await act("close:Local");
   await act("fold:Production");
@@ -199,10 +214,16 @@ async function checkWorkspace(page) {
   console.log("pane focus, split, tabs, tree, filter OK");
   await act("menu:Tools");
   await click('#menu [data-act="settings"]');
-  for (const theme of ["Midnight", "Light", "Classic"]) {
+  for (const theme of ["Classic", "Light", "Dark"]) {
     await $("#theme").selectOption(theme);
-    assert.match(await $("body").getAttribute("class"), new RegExp(theme.toLowerCase()));
+    assert.equal(await $("body").getAttribute("data-theme"), theme);
   }
+  await act("security");
+  assert.equal(await $("input[name=mode]:checked").getAttribute("value"), "prompt");
+  assert.equal(await $("input[type=password]").count(), 0);
+  await $("input[value=vault]").check();
+  await act("security-choice");
+  assert.match(await $("dialog").innerText(), /Master password/);
   await $("#size").selectOption("16px");
   await act("dismiss");
   await page.keyboard.press("Control+k");
@@ -223,13 +244,14 @@ async function checkWorkspace(page) {
     await page.setViewportSize({ width, height: 780 });
     await page.reload();
     for (const view of ["term", "files"]) {
+      if (view === "term" && width > 850) await click("nav [data-act=hosts]");
       if (view === "files") {
         if (width <= 850) await click("#show");
         await click("nav [data-act=files]");
       }
       const bad = await page.evaluate(() => {
         const elems = document.querySelectorAll(
-          "body, #status, .stat, #monitor, .measure,.trees,.explorer,.tree-head,.compact,.caption,.filebar,.topbar",
+          "body, #status, .stat, #monitor, .measure,#remote,.filehead,.filebar,.address,.contents,.compact,.caption,.filebar,.topbar",
         );
         return Array.from(elems)
           .filter((e) => e.scrollWidth > e.clientWidth + 1)
@@ -255,7 +277,7 @@ async function main() {
     const errors = [];
     const network = [];
     context.on("request", (request) => {
-      if (!request.url().startsWith("file:")) network.push(request.url());
+      if (!/^(file|blob):/.test(request.url())) network.push(request.url());
     });
     context.on("requestfailed", (request) => errors.push("Failed request " + request.url()));
     context.on("page", (page) => {

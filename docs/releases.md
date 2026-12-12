@@ -1,6 +1,6 @@
 # Builds and releases
 
-**Current scope** · CI builds and tests the [Rust resource library](../crates/hopterm-resources/Cargo.toml). The [workspace preview](../design/index.html) runs in a browser. Desktop binaries and installers are still planned.
+**Current scope** · CI builds and tests the [Rust workspace](../Cargo.toml), including the [MCP server](mcp.md), [vault](security.md), [transfer planner](transfers.md) and [resource calculations](resources.md). The [workspace preview](../design/index.html) runs in a browser. Desktop binaries and installers are still planned.
 
 ## Run the checks
 
@@ -35,7 +35,7 @@ npm ci --prefix design/tests --ignore-scripts --no-audit --no-fund
 npm test --prefix design/tests
 ```
 
-Set `CHROME_PATH` to the Chrome executable if it is outside the default location. The [tests](../design/tests/smoke.cjs) launch an offline browser, drag sample files in both directions, interrupt and retry jobs, exercise duplicate names and check the destination during host changes. They also test the backup dialog, keyboard controls, theme changes and overflow at 11 widths. Real SSH, native drag gestures and disk writes need separate [integration tests](transfers.md#smoke-tests-and-release-criteria).
+Set `CHROME_PATH` to the Chrome executable if it is outside the default location. The [tests](../design/tests/smoke.cjs) deliver file, drag and paste events to an offline browser and compare downloaded bytes. They cover path following, pinning, stale destinations, retries, duplicate names, password choices, keyboard controls, theme changes and overflow at 11 widths. The [MCP tests](../crates/hopterm-mcp/tests/stdio.rs) use an isolated SSH stand-in. Real SSH and native desktop gestures need separate [integration tests](transfers.md#smoke-tests-and-release-criteria).
 
 ## Prepare a desktop prerelease
 

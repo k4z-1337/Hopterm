@@ -1,0 +1,91 @@
+/* The explorer occupies the session sidebar. No local directory is mounted. */
+[hidden]{display:none!important}
+.classic.show-files{--side:clamp(300px,24vw,368px)}
+.classic .brand{height:42px}
+#theme-toggle{font-size:12px;gap:6px;margin-right:4px}
+#theme-toggle svg{width:15px;height:15px}
+#remote{display:flex;flex:1;min-height:0;flex-direction:column;gap:8px;padding:0 11px;overflow:auto;font-size:13px}
+.remote-host,.address,.follow,.filebar,.filehead,.file,.drop-tip,.commandline{display:flex;align-items:center}
+.remote-host{gap:7px;padding:2px 3px}
+.remote-host svg{color:var(--mint);width:15px}
+.address{gap:3px}
+.address input{flex:1;width:0;height:32px;font:13px var(--mono);padding:0 8px;background:var(--bg);border:1px solid var(--edge);border-radius:4px}
+.address button{background:var(--silver);border:1px solid var(--edge);box-shadow:var(--outset)}
+.follow{gap:7px;cursor:pointer;padding:1px 3px;color:var(--muted)}
+.follow input,.security-modes input{margin:0;accent-color:var(--blue);height:15px;width:15px}
+.follow .end{color:var(--sand)}
+.filebar{gap:6px}
+.filebar button{flex:1;font-size:13px;gap:6px;min-height:31px}
+.filebar button svg{width:16px;height:16px}
+.contents{display:flex;flex:1 0 156px;flex-direction:column;min-height:0;background:var(--bg);border:1px solid var(--edge);border-radius:4px;overflow:hidden}
+.filehead{padding:5px 11px;font-size:12px;color:var(--muted);background:var(--silver);border-bottom:1px solid var(--edge)}
+.items{overflow:auto;flex:1;padding:4px;scrollbar-width:thin}
+.items:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.file{width:100%;min-height:31px;padding:0 7px;gap:8px;justify-content:flex-start}
+.file .fname{overflow:hidden;text-overflow:ellipsis;direction:ltr;unicode-bidi:isolate}
+.file .end{font-size:12px;font-variant-numeric:tabular-nums}
+.file:not([data-folder])>svg{fill:#d2e4fc;stroke:#5d83b3;width:16px}
+.file .end svg{width:14px}
+.file[draggable=true]{cursor:grab}
+.file[data-target]{outline:1px solid var(--mint);background:var(--tint)}
+.drop-tip{flex:none;justify-content:center;font-size:12px;gap:6px;padding:8px 4px;border-top:1px solid var(--edge);color:var(--dim);overflow-wrap:anywhere}
+.dropping{outline:2px solid var(--mint);outline-offset:-2px}
+.dropping .drop-tip{background:var(--tint);color:var(--mint)}
+.transfers{font-size:12px;max-height:148px;min-height:100px;overflow:auto;border-bottom:1px solid var(--edge)}
+.transfers button{min-height:24px}
+.transfers .end{padding:0 4px;color:var(--blue)}
+.job{border-top:1px solid var(--edge);padding:5px 2px;overflow-wrap:anywhere}
+.job progress{height:7px;accent-color:var(--mint);min-width:40px;width:0;flex:1}
+.job .flex{margin-top:2px;gap:4px;flex-wrap:wrap}
+.notice{font-size:11.5px;line-height:1.4;color:var(--dim)}
+.commandline{margin-top:3px;align-items:baseline;gap:1ch;flex-wrap:wrap}
+.commandline>span{overflow-wrap:anywhere}
+.commandline input{min-width:9ch;width:0;flex:1;caret-color:var(--mint);color:var(--text);outline:0}
+.commandline input::placeholder{color:var(--dim)}
+.commandline input:focus-visible{outline:none;box-shadow:0 1px var(--edge)}
+.commandline input:focus::placeholder{color:transparent}
+.security-modes label{cursor:pointer;display:flex;gap:12px;padding:11px 6px;border-top:1px solid var(--edge)}
+.security-modes input{flex:none;margin-top:4px}
+.security-modes small{display:block;color:var(--muted);margin-top:2px;font-size:13px}
+.classic.light #panes{background:#fff}
+.classic.light .line:has(.mint:first-child){margin-top:3px}
+.classic.dark{
+  color-scheme:dark;
+  --bg:#10151d;--rail:#191f29;--lift:#202936;--soft:#293546;--edge:#364255;
+  --text:#e7ecf4;--muted:#b7c4d5;--dim:#9baec4;--mint:#67e9b0;--tint:#17382f;
+  --blue:#87bbff;--violet:#bd9bff;--sand:#f9c47e;
+  --outset:inset 0 1px #ffffff0c,0 1px #0002;
+  --silver:linear-gradient(#283341,#202834);background:var(--bg)
+}
+.dark .caption{background:linear-gradient(95deg,#14305a,#1c477d 66%,#19375e);box-shadow:inset 0 1px #ffffff16,inset 0 -1px #0004}
+.dark .menubar,.dark #rail,.dark .topbar,.dark #monitor,.dark #status,.dark .stat,.dark #status span{background:var(--rail);border-color:var(--edge);box-shadow:var(--outset)}
+.dark .stat,.dark #status span{box-shadow:none}
+.dark .menubar,.dark #status{background:var(--silver)}
+.dark .tab{background:var(--silver);border-color:var(--edge);box-shadow:var(--outset)}
+.dark .tab.current{background:#101622;color:#f4f7fc;border-color:#414d5d;box-shadow:inset 0 2px var(--mint)}
+.dark .menubar button:hover,.dark .menubar button[aria-expanded=true],.dark #menu .option:hover,.dark nav button:hover,.dark .secondary:hover{background:var(--soft);color:var(--text);box-shadow:inset 0 0 0 1px #475875;border-color:#475875}
+.dark #menu,.dark dialog{background:var(--rail);border-color:var(--edge)}
+.dark .dot{background:var(--mint);box-shadow:none}
+.dark .secondary,.dark nav button,.dark select{background:var(--silver);border-color:#435268;color:var(--text)}
+.dark nav button[aria-pressed=true],.dark .host.active,.dark .file.chosen,.dark .tools button[aria-pressed=true]{background:#203f60;box-shadow:inset 0 0 0 1px #38618d;border-color:transparent;color:#e3f1ff}
+.dark #groups,.dark .search{background:var(--bg);border-color:var(--edge);box-shadow:inset 0 1px 2px #0003}
+.dark .host,.dark .group{color:var(--text)}
+.dark .host svg{fill:#254566;color:var(--blue)}
+.dark .toggle{background:var(--bg);color:var(--muted);border-color:#536b88}
+.dark .group[aria-expanded=true] .toggle:after{background:var(--muted)}
+.dark svg:has(path[d^="M2 7V5"]){fill:#f4c263;stroke:#d4a347;filter:none}
+.dark .file:not([data-folder])>svg{fill:#283d52;stroke:#95b9dd}
+.dark .stat .plot{outline:none;border-color:var(--edge);background:#0d151f}
+.dark .primary{background:#7fc5ff;color:#0e1c2a}
+.dark .primary:hover:enabled{background:#a4d6ff;color:#0e1c2a}
+.dark .compact{color:var(--text)}
+.dark .tab.current button:first-child{color:var(--text)}
+@media(max-width:1120px) and (min-width:851px){
+ .show-files .stats{grid-template-columns:1fr 1fr;gap:10px 0}
+ .show-files .stat .plot{height:23px}
+ .show-files .stat:last-child .label{display:flex}
+ .show-files .compact .compact-values span:nth-child(n+3){display:none}
+}
+@media(max-width:850px){.classic.show-files{--side:min(332px,100vw)}}
+@media(max-width:500px){#theme-toggle span{display:none}.classic.show-files #window-title{overflow:hidden;text-overflow:ellipsis}.demo-tag{white-space:nowrap}}
+@media(max-height:650px){#remote{gap:5px}#rail footer{margin-top:0}.contents{min-height:172px}.transfers{flex-shrink:0} }

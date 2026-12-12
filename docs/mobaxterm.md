@@ -46,7 +46,7 @@ See [terminal settings and shortcuts](https://mobaxterm.mobatek.net/documentatio
 | Tabs, horizontal and vertical splits, four-pane layouts, activity and disconnect hints | Now | Resizable splits, keyboard focus, rename, close confirmation and reconnect. Mark activity without stealing focus. |
 | Detached windows, reattachment, full screen, compact mode, global hotkey and popup terminal | Next | Begin with a hideable sidebar and full screen. Add detachable windows before global shortcuts. |
 | Scrollback search, selection, URL and path links, keyboard and mouse input, IME, charsets | Now | Test Unicode width, composition, resize and full-screen text apps. Open links only on user action. |
-| Fonts, colors, ligatures, themes, shortcuts, scaling and transparency | Now | Start with two accessible themes, font size, zoom and familiar shortcuts. Keep advanced appearance controls secondary. |
+| Fonts, colors, ligatures, themes, shortcuts, scaling and transparency | Now | Default to Dark. Switch to Light in one click, offer more themes in Settings and remember the selection. Test contrast, zoom and keyboard focus in each theme. |
 | Multiline paste review, suspicious-character warnings and paste pacing | Now | Preview multiline input and expose hidden control characters. Let the user edit or cancel. |
 | Custom keyword and regex coloring, read-only mode, theme exchange | Next | Scope highlighting to profiles and bound processing cost. Distinguish read-only panes visually. |
 | Optional clipboard sequences (OSC 52) and Sixel images | Later | Require explicit clipboard permissions and limit image decoding resources. |
@@ -64,7 +64,7 @@ See [session and SSH settings](https://mobaxterm.mobatek.net/documentation.html)
 | SSH host, user, port, IPv6, keepalives and reconnection | Now | Show the resolved destination, allow cancellation and distinguish connection, verification and authentication errors. |
 | Host fingerprints, saved trust and changed-key alerts | Now | Confirm first use and block unexpected changes. Keep trust decisions separate from imported profiles. |
 | Password, private key, agent and interactive authentication, including MFA prompts | Now | Try the selected identity. Keep interactive challenges live and exclude one-time responses from storage. |
-| Reusable credentials, master password and Windows Hello confirmation | Now | Use the OS credential store for optional saved passwords. Keep profile records separate from secret values. |
+| Reusable credentials, master password and Windows Hello confirmation | Now | Recommend an optional [master password](architecture.md#local-secrets-and-recovery) for saved credentials. Offer the OS store or a prompt on every login. Keep profile records separate from secret values. |
 | SSH browser multiplexing and shared transport for gateways and tunnels | Now | Reuse an authenticated connection for terminal, SFTP and monitoring when supported. Handle individual channel refusal independently. |
 | Startup command, terminal type, locales, environment and compression | Next | Place advanced overrides in the host editor. Show any command that will run on connection. |
 | SSH gateways and chains, HTTP and SOCKS proxies | Next | Start with a single jump host and verify both hops. Add chains and proxy settings as separate work. |
@@ -77,13 +77,15 @@ Sources include the [SSH file browser overview](https://mobaxterm.mobatek.net/fe
 
 | MobaXterm capability | Stage | HopTerm design |
 | --- | --- | --- |
-| SSH-linked SFTP panel, drag and drop, file lists and transfer progress | Now | Open Files on demand for the active host. Support upload, download, cancellation and overwrite confirmation. Keep the shell interactive. |
-| Follow the shell directory, path history, hidden files and movable browser | Next | Follow only a trustworthy directory signal from the matching session. Preserve manual navigation otherwise. |
-| Standalone SFTP, permissions, timestamps, folder operations and text conversion | Next | Expose a files-only connection and metadata controls. Preserve bytes by default. |
+| SSH-linked SFTP panel, drag and drop, file lists and transfer progress | Now | Show one explorer beside the shell with the active server and its path. Leave local browsing to the OS. Support progress, cancellation and overwrite confirmation. |
+| Follow the shell directory, path history, hidden files and movable browser | Now | Enable [Follow terminal](architecture.md#follow-the-terminal-directory) per session by default. Manual browsing pauses it. Re-enable to jump to the latest valid path. If no signal arrives, retain the last folder and show status. Never inject `pwd` or `cd`. |
+| Standalone SFTP, permissions, timestamps, folder operations and text conversion | Next | Add metadata and folder controls to the same server explorer. Preserve bytes by default. Defer standalone sessions. |
 | Remote edit with built-in or external editor and save back | Next | Start with a user-selected editor. Check for a changed remote file before uploading and offer conflict recovery. |
 | Remote file comparison, recursive directory diff, merge, compressed text and search across files | Later | Integrate existing comparison tools before maintaining an editor suite. |
 | SCP browser and elevated SCP editing | Defer | Keep the first client SFTP-only. Report unavailable subsystems and avoid automatic elevation. |
 | FTP and FTPS modes, S3 bucket browser, ZMODEM and command-line transfer utilities | Defer | Keep separate storage protocols and legacy transfers outside the initial file browser. |
+
+**HopTerm transfer test.** Drag files and folders from the OS into a server directory. Copy them in the file manager and paste into the focused server list with Ctrl+V or Cmd+V. Drag server items back out to the desktop. Verify each gesture on [supported desktop targets](transfers.md) and repeat the round trip with keyboard-accessible upload and download dialogs. A text paste belongs to the focused editor or terminal and must never trigger an upload.
 
 ## Other connection types
 
@@ -137,4 +139,4 @@ Recent changes worth carrying into testing come from [Mobatek's 26.x release his
 | 26.2–26.3 | Exercise paste review in every window and split, including hidden characters and multiple destinations. |
 | 26.4 | Test authentication reuse, file browser placement and explicit overwrite decisions. |
 | 26.5–26.6 | Check input methods, keyboard layout changes, multi-step authentication and session-specific file paths. |
-| 26.7 | Benchmark scrolling with highlighting enabled. Treat clipboard access and inline graphics as separate optional capabilities. |
+| 26.7 | Benchmark scrolling with highlighting enabled. Keep terminal-controlled clipboard access and inline graphics separate from user-initiated file paste. |

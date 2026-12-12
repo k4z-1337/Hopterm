@@ -1,0 +1,10 @@
+[package]
+name = "hopterm-transfers"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "Session-bound directory tracking and upload planning for HopTerm"
+
+[lints]
+workspace = true

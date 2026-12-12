@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/hopterm-resources"]
+members = [
+    "crates/hopterm-mcp",
+    "crates/hopterm-resources",
+    "crates/hopterm-transfers",
+    "crates/hopterm-vault",
+]
 resolver = "3"
 
 [workspace.package]

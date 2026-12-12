@@ -6,13 +6,19 @@ The first useful release should handle one everyday task end to end. Connect to 
 
 | Stage | Deliverable | Evidence required to move on |
 | --- | --- | --- |
-| Foundation · current | [Interactive preview](../design/index.html), [resource calculations](../crates/hopterm-resources), cross-platform CI | Pass deterministic metric tests, run the Linux kernel smoke test and exercise the preview with no network. |
-| Native shell prototype | A Rust window, local shell, terminal grid, host tree, one split and a two-pane drag experiment | Complete the [desktop trials](architecture.md) on three operating systems. Record input latency and native drag capability separately. |
-| Connected alpha | Host verification, key and password login, SSH tabs, saved profiles, [live resources](resources.md) and [SFTP](transfers.md) | Complete the two-host task. Change focus during transfer, disconnect one host and verify the original destination and file hashes. The other shell stays interactive. |
+| Foundation · current | [Interactive preview](../design/index.html), [resource calculations](../crates/hopterm-resources), [transfer planner](../crates/hopterm-transfers), [vault core](../crates/hopterm-vault), [read-only agent tools](mcp.md) and cross-platform CI | Test metric fixtures and Linux kernel readings. Check password rotation, tamper rejection and vault locks. Exercise the offline preview, reject stale drops and deny unauthorized MCP requests. |
+| Native shell prototype | A Rust window, local shell, terminal grid, host tree and one split. Start in Dark with a one-click Light switch and additional themes in Settings. | Complete the [desktop trials](architecture.md). Test native file gestures against a simulated server folder beside the terminal. Check focus and contrast across themes. |
+| Connected alpha | Host verification, key and password login, SSH tabs, saved profiles, [live resources](resources.md) and one [SFTP explorer](transfers.md) beside the shell. **Follow terminal** is on by default for each session. | Complete the two-host task. Check [directory following](architecture.md#follow-the-terminal-directory), switch focus during transfer, disconnect one host and verify the original destination and file hashes. The other shell stays interactive. |
 | Recovery beta | Session recovery, profile import, safe remote editing, jump host, simple local forwarding and optional [backup server](backup.md) | Restore on a clean second device. Simulate a missing keyring and an offline backup host. Verify that an interrupted restore preserves the previous workspace. |
 | Desktop 1.0 | Polished keyboard and pointer controls, installation, upgrades, accessibility and recovery | Run the [release checklist](releases.md). Publish only reviewed builds with checksums, test results and known platform limits. |
 
-**First engineering task.** Add a `hopterm` desktop crate beside the existing resource library. Open one system shell, draw the visible grid, type, select, copy, resize and close cleanly. Run it on all four native runners before implementing session persistence. In parallel, test the operating-system drag APIs with synthetic folders. Decide on the window toolkit only after both experiments.
+**First engineering task.** Add a `hopterm` desktop crate beside the existing libraries. Open one system shell, draw the visible grid, type, select, copy, resize and close cleanly. Run it on all four native runners before implementing session persistence. In parallel, test file and folder drag in both directions and clipboard uploads with Explorer, Finder, GNOME Files and Dolphin. Check Linux X11 and Wayland separately. Record which targets support each gesture and confirm that keyboard controls work everywhere before choosing the window toolkit.
+
+**Connected alpha security gate.** Offer [three password choices](architecture.md#local-secrets-and-recovery). Recommend the optional master password for saved credentials. Users may also choose the OS credential store or enter a password every time. Verify that changing modes cannot unlock a protected record. Exercise screen lock, suspend, idle expiry, a changed host key, failed writes and restart after an interrupted password change. Require a security review before using real credentials.
+
+## Agent access
+
+Start with read-only Linux health and allowlisted systemd status. Keep the MCP process separate from desktop credentials. Before adding any changes to a server, design single-purpose actions with exact target previews, operator approval outside the agent, short-lived grants, revocation and a redacted audit log. Do not expose a general command runner. Test denial, expiry, duplicate actions, loss of approval and changed server identities before enabling writes.
 
 ## Usability tests
 
@@ -20,9 +26,13 @@ Give a new user the installed build and two disposable hosts. Observe the first 
 
 1. Connect from a fresh installation, identify the host fingerprint, then reopen the saved session.
 2. Identify the host under load in a split. Collapse the graphs, switch hosts, then bring the graphs back.
-3. Upload a folder and retrieve a log without a mouse. Repeat by dragging. Explain which copy will remain after a filename conflict.
-4. Pause a transfer, close the file view, return and resume. Switch hosts and confirm where the job was sent.
-5. Enable backup for one profile only. Restore it from a new computer and explain why trust must be verified again.
+3. Open **Files** in two shells on the same host. Change their working directories independently. Browse manually in one explorer, change that shell’s directory again and turn **Follow terminal** back on. Confirm the latest valid directory appears. With a missing signal, check that the last path and status remain visible and the app sends no shell commands.
+4. Drag files and a folder from the OS file manager into a server directory. Drag a remote log out to the desktop. Explain which copy will remain after a filename conflict.
+5. Copy a folder in the OS file manager, focus the server file list and paste with Ctrl+V or Cmd+V. Check that plain text never starts an upload. Repeat a round trip using only the keyboard and native upload and download dialogs.
+6. Pause a transfer, close the file view, return and resume. Switch hosts and confirm where the job was sent.
+7. Switch from Dark to Light in one click. Pick another theme, reopen the app and check that it remembers the selection.
+8. Enable password backup for one profile only. Restore it from a new computer and explain why trust must be verified again.
+9. Start without a master password, try the OS store, then enable the vault. Lock it and verify that switching modes never reveals a protected password. Recover separately backed-up records into a new store without modifying the locked vault.
 
 Any wrong-host action, unrequested replacement, lost terminal input or misleading success state blocks release. Test the largest supported font size, 125% and 200% scaling, reduced motion and screen reader names. Offer visible controls for every task.
 

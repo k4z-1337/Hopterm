@@ -5,11 +5,7 @@
   --blue:#81b6ff;--violet:#be9aff;--sand:#f1ba77;--red:#ff9394;--mono:"Cascadia Mono","SFMono-Regular",Consolas,monospace;
   --size:15px;--side:244px
 }
-body.light{
-  color-scheme:light;--bg:#fff;--rail:#f4f6f8;--lift:#e9edf2;--soft:#e2e8ef;--edge:#dce1e7;
-  --text:#202836;--muted:#505f71;--dim:#636d7f;--mint:#057651;--tint:#d8f4e8;--blue:#245fb8;
-  --violet:#7c40bb;--sand:#9e570a;--red:#aa3a42
-}
+
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);display:flex;height:100dvh;font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
 button,input,select{font:inherit;color:inherit;border:0;background:none;padding:0}
@@ -113,22 +109,6 @@ p{font-size:13.5px;color:var(--muted);margin:10px 0 17px}
 .primary:hover:enabled{background:var(--mint);color:var(--bg);filter:brightness(1.08)}
 .note{border-radius:9px;padding:12px 15px;background:var(--tint);color:var(--mint);font-size:13px}
 .hint{padding:14px 7px;color:var(--muted);font-size:13px}
-.explorer{width:100%;overflow:auto;display:flex;flex-direction:column;padding:24px;gap:15px}
-.filebar{justify-content:space-between;flex-wrap:wrap}
-.filebar button,.tree button{font-size:13px}
-.trees{display:grid;grid-template-columns:1fr 1fr;min-height:220px;flex:1;gap:14px}
-.tree{min-width:0;display:flex;flex-direction:column;border:1px solid var(--edge);border-radius:10px;background:var(--rail);overflow:hidden}
-.tree.over{outline:2px solid var(--mint);outline-offset:-2px;background:var(--tint)}
-.tree-head{padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.tree-head .flex{font-weight:600}
-.tree .path{padding:7px 12px;background:var(--bg);color:var(--muted);font:13px var(--mono);display:flex;align-items:center;gap:8px}
-.items{overflow:auto;padding:7px;flex:1}
-.file{display:flex;justify-content:flex-start;width:100%;min-height:37px}
-.file .fname{overflow:hidden;text-overflow:ellipsis}
-.transfers{background:var(--rail);border:1px solid var(--edge);border-radius:10px;padding:12px 15px;max-height:148px;overflow:auto;font-size:13px}
-.transfers .flex{flex-wrap:wrap}
-.job{padding:7px 0;overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.job progress{height:6px;width:84px;accent-color:var(--mint)}
 @media(max-width:1050px){
   :root{--side:213px}
   .stat .num{font-size:11px;gap:4px}.num strong{font-size:19px}
@@ -138,7 +118,7 @@ p{font-size:13.5px;color:var(--muted);margin:10px 0 17px}
 @media(max-width:850px){
   #rail{position:fixed;inset:0 auto 0 0;box-shadow:10px 0 42px #0005}
   #show{display:flex}
-  .trees{grid-template-columns:1fr 1fr}
+
   .pane{font-size:calc(var(--size) - 1px)}
 }
 @media(max-width:660px){
@@ -150,11 +130,11 @@ p{font-size:13.5px;color:var(--muted);margin:10px 0 17px}
   .tools{gap:1px}.topbar{padding-right:6px;gap:3px}
   .tab{padding:0 8px 0 10px;gap:3px}.tab button:first-child{min-width:75px}
   #panes{flex-direction:column}.pane+.pane{border-left:none;border-top:1px solid var(--edge)}
-  .explorer{padding:13px;gap:10px}.trees{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:395px;gap:8px}
-  .tree-head{padding:6px 10px}.tree .path{padding:3px 9px}.transfers{min-height:78px}
-  .filebar h2{font-size:16px}.filebar button{font-size:12px}
+
+
+
 }
 @media(max-height:620px){
   .plot{height:23px}.stats{padding-bottom:10px}.stat .num{margin:0 0 3px}
-  #monitor header{height:38px}.transfers{min-height:72px}
+  #monitor header{height:38px}
 }

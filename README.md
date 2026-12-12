@@ -11,20 +11,27 @@
 
 HopTerm is an open-source desktop terminal project for people who work across several servers. Open a host, inspect its load and copy a file without losing your place in the shell.
 
-**Early development.** The Rust resource library works today. The screens below are an interactive design study with sample data. The desktop client, SSH connections, real file transfers and backup service are still in development planning. There is no desktop download yet.
+**Early development.** Try the offline workspace below or build the [read-only MCP server](docs/mcp.md). The Rust libraries already cover resource calculations, transfer destinations and an optional master-password vault. The native terminal, SFTP transport and backup service are still planned. There is no desktop download yet.
 
-![Classic workspace with a session tree, an SSH terminal and per-host resource graphs](design/terminal.png)
+![Dark workspace with one remote file explorer beside the terminal and live resource graphs](design/terminal.png)
 
 ## Try the workspace
 
 Download the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/heads/main.zip) and extract it, or clone the repository. Open [design/index.html](design/index.html) from the extracted folder in a browser. No server or dependencies are required.
 
-- **Switch machines.** Select a host in the tree or press `/` and type its name. Split the terminal and click either side. The resource strip follows your focus.
-- **Move a sample file.** Select **Files**. Drag `release.zip` to the remote pane, then drag `server.log` back. Try `config.toml` to see how an existing file is handled. Upload and Download buttons perform the same operations.
-- **Change the look.** Choose **Settings** for Classic, Midnight or Light. Collapse the graphs to leave more room for output.
-- **Review a backup.** Choose **Backups**. Passwords start unchecked. The preview never connects, asks for secrets or reads real files. Reload to reset it.
+- **Follow the terminal.** Type `cd logs` in the sample prompt, then `cd ..`. The server folder follows each session by default. Uncheck **Follow terminal** or open a folder manually to pin it. Recheck it to catch up. The prompt simulates navigation and never executes system commands.
+- **Try a file.** Drop a test file or folder from your desktop onto the file list. Or focus the list and paste copied files with Ctrl+V or ⌘V. Select a file to drag it out or choose **Download**. Browser and OS support varies. **Upload** and **Download** work without drag or clipboard support.
+- **Switch machines.** Choose **Hosts** or press `/` outside the prompt. Split the terminal and click either side. The file path and resource strip follow the focused server.
+- **Change the look.** Dark is the default. Click **Light** in the menu bar or pick **Classic** in Settings. The browser remembers your theme if local storage is available.
+- **Review password choices.** Open **Settings → Saved passwords**. A master password is recommended for saving passwords and entirely optional. The preview never requests credentials.
 
-![Explorer with local and remote folders, a completed download and an upload in progress](design/explorer.png)
+The preview holds selected file references in the browser and simulates upload progress. Nothing goes to a server. Reload to clear the session. Downloads create local copies through your browser.
+
+![Pinned remote path in the light theme while the shell changes directory](design/explorer.png)
+
+## Connect an agent
+
+Build `cargo build --release --locked -p hopterm-mcp` and follow the [MCP setup guide](docs/mcp.md). The local server starts with no approved hosts. An operator can allow Linux health checks and selected systemd service lookups over SSH. Tools accept aliases and return a small set of fields. They have no vault or arbitrary shell access.
 
 ## Run the Rust code
 
@@ -36,6 +43,8 @@ cargo run --release --locked -p hopterm-resources --example measure
 ```
 
 [hopterm-resources](crates/hopterm-resources) has no external dependencies. It calculates CPU, RAM, disk usage and network rates from Linux samples. Tests exercise counter resets, invalid input, missing values and interface changes. Linux also reads its own kernel counters. The example measures parsing and calculation in memory.
+
+[hopterm-transfers](crates/hopterm-transfers) binds a pending drop, paste or file picker to the verified session and folder. [hopterm-vault](crates/hopterm-vault) encrypts password records and checks their account and server binding. The vault still needs independent review and desktop integration. Use synthetic credentials only. See [security and stability](docs/security.md).
 
 ## What comes next
 
