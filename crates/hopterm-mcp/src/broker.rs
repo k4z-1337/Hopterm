@@ -1,4 +1,6 @@
-//! Operator policy and bounded, read-only Linux probes. No vault access.
+//! Operator policy and bounded Linux probes. No vault access.
+#[cfg(feature = "local-approval")]
+mod restart;
 use hopterm_resources::{Memory, root_used_percent};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,14 +26,14 @@ const HEALTH: &str = "cat /proc/uptime /proc/loadavg /proc/meminfo && LC_ALL=C d
 #[derive(Clone)]
 pub struct Broker(Option<Arc<Policy>>);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Policy {
     ssh: PathBuf,
     hosts: Vec<Host>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Host {
     alias: String,
@@ -43,6 +45,8 @@ struct Host {
     health: bool,
     #[serde(default)]
     services: Vec<String>,
+    #[serde(default)]
+    restart_user_services: Vec<String>,
 }
 
 impl Broker {
@@ -71,12 +75,22 @@ impl Broker {
                 .hosts
                 .iter()
                 .map(|h| {
-                    json!({
+                    let mut listing = json!({
                         "alias": h.alias, "health": h.health, "services": h.services
-                    })
+                    });
+                    if !h.restart_user_services.is_empty() {
+                        listing["restart_user_services"] = json!(&h.restart_user_services);
+                    }
+                    listing
                 })
                 .collect(),
         )
+    }
+
+    pub fn restart_enabled(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|p| p.hosts.iter().any(|h| !h.restart_user_services.is_empty()))
     }
 
     fn lookup(&self, alias: &str) -> Result<(&Path, &Host), &'static str> {
@@ -165,6 +179,7 @@ impl Policy {
         let mut aliases = HashSet::new();
         for h in &p.hosts {
             let mut units = HashSet::new();
+            let mut restarts = HashSet::new();
             if !name(&h.alias, "._-")
                 || h.alias.len() > 64
                 || !aliases.insert(&h.alias)
@@ -176,6 +191,14 @@ impl Policy {
                 || h.user.eq_ignore_ascii_case("root")
                 || !local_path(&h.identity)
                 || h.identity.extension().is_none_or(|ext| ext != "pub")
+                || h.restart_user_services.iter().any(|unit| {
+                    !cfg!(feature = "local-approval")
+                        || unit.len() > 80
+                        || !restarts.insert(unit)
+                        || !unit
+                            .strip_suffix(".service")
+                            .is_some_and(|stem| name(stem, "._-"))
+                })
                 || h.services.iter().any(|unit| {
                     unit.len() > 255
                         || !units.insert(unit)
@@ -445,7 +468,23 @@ mod tests {
             let mut input = config();
             input["hosts"][0]["services"] = json!([service]);
             assert_eq!(policy(&input).err(), Some(CONFIG));
+            let mut input = config();
+            input["hosts"][0]["restart_user_services"] = json!([service]);
+            assert_eq!(policy(&input).err(), Some(CONFIG));
         }
+        for names in [json!(["job@.service"]), json!(["a.service", "a.service"])] {
+            let mut input = config();
+            input["hosts"][0]["restart_user_services"] = names;
+            assert_eq!(policy(&input).err(), Some(CONFIG));
+        }
+    }
+
+    #[cfg(not(feature = "local-approval"))]
+    #[test]
+    fn read_only_build_rejects_restart_grants() {
+        let mut input = config();
+        input["hosts"][0]["restart_user_services"] = json!(["job.service"]);
+        assert_eq!(policy(&input).err(), Some(CONFIG));
     }
 
     #[test]

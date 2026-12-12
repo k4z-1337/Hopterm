@@ -274,6 +274,8 @@ async fn serve(
         .send(Event::Connected)
         .map_err(|_| "Session closed")?;
     let mut files = files::Manager::new(transport.clone(), events.clone());
+    // Separate lifetime from the transport used to drain outstanding file transfers.
+    let live = crate::backup::Live::new(transport.clone());
     let mut monitor = monitor::Sampler::new(transport.clone(), events.clone());
     monitor.set_enabled(monitor_enabled);
     loop {
@@ -291,10 +293,12 @@ async fn serve(
                 Some(Command::Input(bytes))=>shell.data_bytes(bytes).await.map_err(|_|"SSH input failed")?,
                 Some(Command::Resize{cols,rows})=>shell.window_change(cols.max(1),rows.max(1),0,0).await.map_err(|_|"PTY resize failed")?,
                 Some(Command::Monitor(on))=>monitor.set_enabled(on),
+                Some(Command::Backup(request))=>request.grant(&live),
                 Some(command)=>files.submit(command),
             }
         }
     }
+    drop(live);
     monitor.set_enabled(false);
     let _ = timeout(Duration::from_secs(3), files.stop()).await;
     let _ = transport

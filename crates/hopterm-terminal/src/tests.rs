@@ -159,12 +159,60 @@ fn widget_resizes_routes_keys_and_blocks_input_behind_a_modal() {
 }
 
 #[test]
+fn search_selects_literal_scrollback_matches_without_sending_to_the_shell() {
+    let ctx = Context::default();
+    let mut term = Terminal::new(80, 24);
+    term.request_focus();
+    frame(&ctx, &mut term, vec![], true);
+    term.feed(b"[a.1] first\r\n[aX1] not literal\r\n");
+    for i in 0..40 {
+        if i == 20 {
+            term.feed(b"[a.1] middle\r\n");
+        }
+        term.feed(b"row\r\n");
+    }
+    term.feed(b"[a.1] second");
+    let run = |t: &mut Terminal, events| {
+        assert!(inputs(frame(&ctx, t, events, true)).is_empty());
+    };
+    run(
+        &mut term,
+        vec![key(Key::F, Modifiers::CTRL | Modifiers::SHIFT)],
+    );
+    assert!(term.search.is_some());
+    run(&mut term, vec![]);
+    run(&mut term, vec![UiEvent::Text("[a.1]".into())]);
+    run(&mut term, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(term.selected_text().as_deref(), Some("[a.1]"));
+    assert!(term.visible_text().contains("second"));
+    run(&mut term, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(term.visible_text().contains("middle"));
+    run(&mut term, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(term.visible_text().contains("first"));
+    run(&mut term, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(term.visible_text().contains("second"));
+    run(&mut term, vec![key(Key::Enter, Modifiers::SHIFT)]);
+    assert!(term.visible_text().contains("first"));
+    run(&mut term, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(term.search.is_none());
+    assert_eq!(
+        inputs(frame(
+            &ctx,
+            &mut term,
+            vec![UiEvent::Text("x".into())],
+            true
+        )),
+        b"x"
+    );
+}
+
+#[test]
 fn pointer_drag_selects_visible_cells() {
     let ctx = Context::default();
     let mut term = Terminal::new(80, 24);
     term.feed(b"hello, world");
     frame(&ctx, &mut term, vec![], true);
-    let start = pos2(19., 22.);
+    let start = pos2(9., 15.);
     let end = start + vec2(term.cell.x * 5., 0.);
     let button = |pos, pressed| UiEvent::PointerButton {
         pos,

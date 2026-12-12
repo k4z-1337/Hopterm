@@ -25,8 +25,12 @@ enum Step {
     CatchUp,
     Upload,
     Download,
+    Demo,
+    Light,
     Capture,
     Readback,
+    Disconnect,
+    Reconnecting,
     Done,
 }
 
@@ -34,6 +38,8 @@ pub struct Smoke {
     dir: PathBuf,
     step: Step,
     started: Instant,
+    page: usize,
+    frames: u8,
 }
 
 impl Smoke {
@@ -51,6 +57,8 @@ impl Smoke {
             dir,
             step,
             started: Instant::now(),
+            page: 0,
+            frames: 0,
         })
     }
 
@@ -63,6 +71,8 @@ impl Smoke {
             app.tabs.is_empty(),
             "Smoke checks require an empty workspace"
         );
+        ctx.set_pixels_per_point(1.);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280., 784.)));
         app.files = self.step == Step::Connected;
         if app.files {
             for id in 1..=2 {
@@ -87,8 +97,15 @@ impl Smoke {
             "Smoke timeout at {:?}",
             self.step
         );
-        assert_eq!((app.active, app.split), (0, Some(1)));
-        let [first, second] = &mut app.tabs[..] else {
+        if matches!(self.step, Step::Disconnect | Step::Reconnecting) {
+            self.check_reconnect(app, ctx);
+            return;
+        }
+        assert_eq!(app.active, 0);
+        if app.tabs.len() == 2 {
+            assert_eq!(app.split, Some(1));
+        }
+        let [first, second, ..] = &mut app.tabs[..] else {
             panic!("Expected two smoke sessions")
         };
         for tab in [&*first, &*second] {
@@ -182,7 +199,32 @@ impl Smoke {
                     fs::read(self.dir.join("roundtrip.txt")).unwrap(),
                     b"HopTerm file smoke test\n"
                 );
+                first.files.jobs.clear();
+                app.toggle_split(ctx);
+                app.local(ctx);
+                app.select(0);
+                self.step = Step::Demo;
+            }
+            Step::Demo
+                if first.samples.len()
+                    >= if env::var_os("HOPTERM_SCREENSHOT_HISTORY").is_some() {
+                        12
+                    } else {
+                        3
+                    } =>
+            {
+                input(first, "clear\rls -lh\rtail -n 3 logs/access.log\ruptime\r");
                 self.step = Step::Capture;
+            }
+            Step::Light if folder(first, "/srv/app/logs") => {
+                first.toggle_follow(false);
+                first.files.selected = Some("access.log".into());
+                first.files.selection.insert("access.log".into());
+                input(first, "cd ..\r");
+                self.step = Step::Capture;
+            }
+            Step::Capture if self.frames < 12 => {
+                self.frames += 1;
             }
             Step::Capture => {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
@@ -196,10 +238,81 @@ impl Smoke {
                     })
                 });
                 if let Some(image) = image {
-                    screenshot(&self.dir, &image);
-                    self.step = Step::Done;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    let name = [
+                        "desktop.png",
+                        "light.png",
+                        "split.png",
+                        "editor.png",
+                        "settings.png",
+                        "backup.png",
+                        "commands.png",
+                    ][self.page];
+                    screenshot(&self.dir, name, &image);
+                    self.frames = 0;
+                    self.page += 1;
+                    self.step = Step::Capture;
+                    if first.profile.is_none() {
+                        self.page = 7;
+                    }
+                    match self.page {
+                        1 => {
+                            crate::style::style(ctx, crate::Theme::Paper);
+                            input(first, "cd logs\r");
+                            self.step = Step::Light;
+                        }
+                        2 => {
+                            crate::style::style(ctx, crate::Theme::Midnight);
+                            first.toggle_follow(true);
+                            app.toggle_split(ctx);
+                        }
+                        3 => app.run(crate::actions::CommandId::New, ctx),
+                        4 => app.run(crate::actions::CommandId::Settings, ctx),
+                        5 => app.run(crate::actions::CommandId::Backups, ctx),
+                        6 => app.run(crate::actions::CommandId::Commands, ctx),
+                        _ if first.profile.is_some() => {
+                            app.dialog = None;
+                            let addr = &second.profile.as_ref().unwrap().address;
+                            app.work
+                                .trust
+                                .insert(addr.endpoint(), second.key.clone().unwrap());
+                            input(second, "exit\r");
+                            self.step = Step::Disconnect;
+                        }
+                        _ => {
+                            self.step = Step::Done;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    }
                 }
+            }
+            _ => {}
+        }
+    }
+    fn check_reconnect(&mut self, app: &mut App, ctx: &Context) {
+        ctx.request_repaint_after(Duration::from_millis(30));
+        assert!(
+            app.tabs[0].state == State::Live,
+            "Other connection unexpectedly lost"
+        );
+        match self.step {
+            Step::Disconnect if app.tabs[1].state == State::Closed => {
+                app.reconnect(1, ctx);
+                let Some(crate::Dialog::Editor(mut e)) = app.dialog.take() else {
+                    panic!("Reconnect should ask again for an unsaved password")
+                };
+                e.pass = crate::Secret::new(env::var("HOPTERM_TEST_PASSWORD").unwrap());
+                assert!(!e.save);
+                app.connect(&mut e).expect("Reconnect request");
+                self.step = Step::Reconnecting;
+            }
+            Step::Reconnecting if folder(&app.tabs[1], "/srv/app") => {
+                assert_eq!(app.tabs.len(), 3);
+                assert_eq!(app.active, 1);
+                assert_eq!(app.split, Some(0));
+                assert_eq!(app.tabs[1].files.jobs.len(), 1);
+                assert!(app.tabs[1].id > 3);
+                self.step = Step::Done;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             _ => {}
         }
@@ -221,7 +334,7 @@ fn fixture(id: u64) -> Tab {
     );
     let profile = Profile {
         address: Address {
-            name: format!("Loopback {id}"),
+            name: if id == 1 { "atlas-01" } else { "relay-dev" }.into(),
             host: "127.0.0.1".into(),
             port,
             user: "mira".into(),
@@ -264,7 +377,7 @@ fn measured(tab: &Tab) -> bool {
     })
 }
 
-fn screenshot(dir: &Path, image: &egui::ColorImage) {
+fn screenshot(dir: &Path, name: &str, image: &egui::ColorImage) {
     assert!(
         image.pixels.windows(2).any(|p| p[0] != p[1]),
         "Blank desktop screenshot"
@@ -274,7 +387,7 @@ fn screenshot(dir: &Path, image: &egui::ColorImage) {
         .iter()
         .flat_map(|c| c.to_srgba_unmultiplied())
         .collect();
-    let file = fs::File::create_new(dir.join("desktop.png")).expect("Create smoke screenshot");
+    let file = fs::File::create_new(dir.join(name)).expect("Create smoke screenshot");
     PngEncoder::new(file)
         .write_image(
             &rgba,

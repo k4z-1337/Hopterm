@@ -80,7 +80,7 @@ def archive(target, version, release_dir, dist):
         (stage / "design").mkdir(parents=True)
         (stage / "docs").mkdir()
         for file in ("LICENSE-MIT", "LICENSE-APACHE", "README.md", "design/hopterm.png",
-                     "design/desktop.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
+                     "design/desktop.png", "design/light.png", "design/split.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
                      "docs/transfers.md", "docs/resources.md", "docs/releases.md"):
             shutil.copyfile(ROOT / file, stage / file)
         shutil.copy2(mcp, stage)

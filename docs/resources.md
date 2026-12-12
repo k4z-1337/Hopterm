@@ -1,6 +1,6 @@
 # Live resources
 
-The native desktop displays measurements from the connected Linux server on Windows, macOS and Linux. A profile enables monitoring by default. It uses an additional channel inside the same SSH connection.
+The desktop displays [live charts](../crates/hopterm/src/metrics.rs) from the focused Linux SSH session. New profiles enable monitoring by default. Use **View → Toggle resources** to switch between charts and a compact summary. Collapse keeps collecting samples. Use the pause button to stop collection.
 
 ```text
 prod-02    CPU 18%    RAM 3.2 / 8 GiB    / 64%    eth0  ↓ 1.2 MiB/s  ↑ 84 KiB/s
@@ -20,7 +20,9 @@ To time parsing and arithmetic, run `cargo run --release --locked -p hopterm-res
 2. A fixed `sh` program reads two possible tokens on standard input. `tick` collects CPU, memory, uptime and network counters. `all` also collects root filesystem usage. No installation, elevated privileges, additional login or text injection into the interactive shell is required.
 3. Sampling begins immediately and repeats every **two seconds** while enabled. Every fifteenth sample includes disk usage, about every **30 seconds**. The collector keeps one request in flight and skips missed ticks. Each response has a six-second deadline and a 64 KiB limit including diagnostic bytes.
 4. The worker reports an unavailable monitor on failed setup, timeout or invalid framing. The shell runs independently. Choose **Pause** on the resource panel to stop the collector. **Resume** starts it again. Disconnecting stops collection. Restarting establishes fresh counter baselines.
-5. Each tab retains up to 60 readings in memory. A nested `ssh` command in the terminal leaves measurements tied to the original server. The first CPU and throughput rates require two usable readings. Snapshots exclude sample history.
+5. Each tab retains up to 60 readings in memory. The graphs show at most the last 60 seconds, scaled to the available history during startup. Long gaps break the trace. A nested `ssh` command in the terminal leaves measurements tied to the original server. The first CPU and throughput rates require two usable readings. Backups exclude sample history.
+
+The millisecond value in the status bar measures one monitor request through receipt of the complete response, including collection time on the server. A disk query can add to that time. Fractions below a millisecond display as `<1 ms`.
 
 ## What the numbers mean
 
@@ -28,7 +30,7 @@ To time parsing and arithmetic, run `cargo run --release --locked -p hopterm-res
 | --- | --- |
 | CPU | From the aggregate [`/proc/stat` CPU line](https://docs.kernel.org/filesystems/proc.html), divide the change in user + nice + system + IRQ + softIRQ by the change in the sum of the first eight counters. Multiply by 100. Idle, I/O wait and steal stay outside the numerator. Skip guest columns. Reset on any counter decrease, including I/O wait, or a zero denominator. |
 | RAM | Use [`MemTotal − MemAvailable`](https://docs.kernel.org/filesystems/proc.html) over `MemTotal`. Label this as an estimate. Missing or invalid availability makes used memory unknown. |
-| Root volume | Read the capacity percentage from [`LC_ALL=C df -Pk /`](https://man7.org/linux/man-pages/man1/df.1p.html). Label it **Root filesystem used**. Space reserved for privileged users can affect this percentage. Track freshness separately from the 2-second values. |
+| Root volume | Read the capacity percentage and total size in 1,024-byte blocks from [`LC_ALL=C df -Pk /`](https://man7.org/linux/man-pages/man1/df.1p.html). Space reserved for privileged users can affect the percentage. The meter fills at 100%, while the numeric readout can exceed it. |
 | Network | Divide changes in receive and transmit bytes from [`/proc/net/dev`](https://docs.kernel.org/networking/statistics.html) by elapsed server [uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) in seconds. Arrows follow the server’s perspective. Initially select the busiest non-loopback interface over the first valid interval, then keep that selection stable. Avoid summing bridges and their members. Reset on interface changes, reboot, negative deltas or invalid elapsed time. |
 
 These readings reflect the system visible to the SSH account. A container’s [cgroup limits](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html) require separate accounting. Restricted accounts and non-Linux targets may provide no data. Later providers can add macOS, BSD and Windows SSH targets and explicitly labeled local metrics via [`sysinfo`](https://docs.rs/sysinfo/latest/sysinfo/). Never substitute desktop readings for a remote host.

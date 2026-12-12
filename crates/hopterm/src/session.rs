@@ -4,6 +4,9 @@ use hopterm_terminal::{LocalShell, Terminal, TerminalEvent};
 use hopterm_transfers::{Connection, Explorer};
 use std::{collections::VecDeque, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
 
+#[cfg(test)]
+mod file_events;
+
 #[derive(PartialEq, Clone, Copy)]
 pub enum State {
     Connecting,
@@ -57,6 +60,8 @@ pub struct Files {
     pub edit: String,
     pub search: String,
     pub selected: Option<String>,
+    pub selection: std::collections::BTreeSet<String>,
+    pub anchor: Option<String>,
     pub listing: Option<Listing>,
     queued: Option<(Listing, String)>,
     cwd: Option<String>,
@@ -72,6 +77,12 @@ pub struct Files {
     pub options: bool,
 }
 impl Files {
+    pub fn recover(&mut self, old: &mut Self) {
+        self.jobs = std::mem::take(&mut old.jobs);
+        self.next_job = old.next_job;
+        self.temp = old.temp.take();
+        self.hidden = old.hidden;
+    }
     pub fn following(&self) -> bool {
         self.explorer
             .as_ref()
@@ -118,7 +129,7 @@ impl Drop for Tab {
     }
 }
 impl Tab {
-    fn empty(id: u64, name: String) -> Self {
+    pub(super) fn empty(id: u64, name: String) -> Self {
         Self {
             id,
             name,
@@ -262,6 +273,8 @@ impl Tab {
             return;
         }
         if f.path != path {
+            f.selection.clear();
+            f.anchor = None;
             f.selected = None;
             f.search.clear();
         }

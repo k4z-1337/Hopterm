@@ -1,6 +1,6 @@
 //! Client-side encrypted snapshots, with a synchronous API for desktop workers.
 //! The caller owns serialization, consent and wiping its input and restored bytes.
-//! Remote storage is reachable only through a local loopback endpoint.
+//! Remote storage uses a dedicated SSH channel or a loopback-only tunnel.
 
 mod crypto;
 mod wire;
@@ -73,16 +73,27 @@ pub fn load_file(path: &Path, code: &str) -> Result<Vec<u8>> {
 
 /// Append at the next revision, then fetch and authenticate the saved bytes.
 pub fn upload(port: u16, token: &str, code: &str, data: &[u8]) -> Result<u64> {
+    upload_via(|| wire::loopback(port), token, code, data)
+}
+
+/// Call `open` twice on the same trusted, timeout-bounded transport. The second
+/// channel reads back exactly the revision written on the first.
+pub fn upload_via<S: Read + Write>(
+    mut open: impl FnMut() -> Result<S>,
+    token: &str,
+    code: &str,
+    data: &[u8],
+) -> Result<u64> {
     validate_recovery_code(code)?;
     crypto::check_size(data)?;
-    let mut io = wire::connect(port, token, wire::PUT)?;
+    let mut io = wire::connect(&mut open, token, wire::PUT)?;
     let revision = wire::read_revision(&mut io)?;
     let bytes = crypto::seal(code, revision, data)?;
     wire::send_blob(&mut io, &bytes)?;
     wire::status(&mut io)?;
     drop(io);
     let restored = Zeroizing::new(
-        restore(port, token, code, Some(revision))
+        restore_via(open, token, code, Some(revision))
             .map_err(|_| "Snapshot stored but readback failed. Check history before retrying.")?,
     );
     if restored.as_slice() != data {
@@ -93,11 +104,21 @@ pub fn upload(port: u16, token: &str, code: &str, data: &[u8]) -> Result<u64> {
 
 /// Fetch an exact revision, or the latest if no revision is specified.
 pub fn restore(port: u16, token: &str, code: &str, revision: Option<u64>) -> Result<Vec<u8>> {
+    restore_via(|| wire::loopback(port), token, code, revision)
+}
+
+/// Restore from one fresh channel on a trusted, timeout-bounded transport.
+pub fn restore_via<S: Read + Write>(
+    open: impl FnOnce() -> Result<S>,
+    token: &str,
+    code: &str,
+    revision: Option<u64>,
+) -> Result<Vec<u8>> {
     validate_recovery_code(code)?;
     if let Some(n) = revision {
         wire::check_revision(n)?;
     }
-    let mut io = wire::connect(port, token, wire::GET)?;
+    let mut io = wire::connect(open, token, wire::GET)?;
     wire::write(&mut io, &revision.unwrap_or_default().to_be_bytes())?;
     wire::status(&mut io)?;
     let bytes = wire::read_blob(&mut io)?;

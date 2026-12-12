@@ -1,0 +1,288 @@
+//! One set of actions for the menus, command palette and shortcuts.
+use super::{App, Dialog, Editor, Profile, State, Theme, dialogs::Master, style::*};
+use egui::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandId {
+    Open,
+    New,
+    Local,
+    Duplicate,
+    Reconnect,
+    Close,
+    Hosts,
+    Files,
+    Sidebar,
+    Split,
+    Switch,
+    Theme,
+    Monitor,
+    Commands,
+    Search,
+    Transfers,
+    Vault,
+    Backups,
+    Settings,
+    Help,
+    Host(usize),
+    Tab(usize),
+}
+use CommandId as Cmd;
+const SESSION: &[(Cmd, &str, &str)] = &[
+    (Cmd::Open, "Open session…", ""),
+    (Cmd::New, "New SSH connection…", "Ctrl+Shift+N"),
+    (Cmd::Local, "Local terminal", "Ctrl+Shift+T"),
+    (Cmd::Duplicate, "Duplicate session", ""),
+    (Cmd::Reconnect, "Reconnect", ""),
+    (Cmd::Switch, "Next tab", "Ctrl+Tab"),
+    (Cmd::Close, "Close tab", "Ctrl+Shift+W"),
+];
+const VIEW: &[(Cmd, &str, &str)] = &[
+    (Cmd::Hosts, "Hosts", ""),
+    (Cmd::Files, "File explorer", ""),
+    (Cmd::Sidebar, "Toggle sidebar", ""),
+    (Cmd::Split, "Toggle split", "Ctrl+Shift+D"),
+    (Cmd::Monitor, "Toggle resources", ""),
+    (Cmd::Theme, "Switch light / dark", ""),
+];
+const TOOLS: &[(Cmd, &str, &str)] = &[
+    (Cmd::Commands, "Commands…", "Ctrl+K"),
+    (Cmd::Search, "Find in terminal…", "Ctrl+Shift+F"),
+    (Cmd::Transfers, "Transfers…", ""),
+    (Cmd::Vault, "Saved passwords…", ""),
+    (Cmd::Backups, "Backups…", ""),
+    (Cmd::Settings, "Settings…", "Ctrl+,"),
+];
+const HELP: &[(Cmd, &str, &str)] = &[(Cmd::Help, "Explore HopTerm", "F1")];
+
+type Menu = (&'static str, &'static [(Cmd, &'static str, &'static str)]);
+pub const MENUS: [Menu; 4] = [
+    ("Session", SESSION),
+    ("View", VIEW),
+    ("Tools", TOOLS),
+    ("Help", HELP),
+];
+
+pub struct Picker {
+    commands: bool,
+    query: String,
+    cursor: usize,
+    first: bool,
+}
+impl Picker {
+    fn new(commands: bool) -> Self {
+        Self {
+            commands,
+            query: String::new(),
+            cursor: 0,
+            first: true,
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui, app: &App) -> Option<Cmd> {
+        ui.heading(if self.commands {
+            "Command palette"
+        } else {
+            "Open a session"
+        });
+        let text = ui.add(
+            TextEdit::singleline(&mut self.query)
+                .hint_text("Search commands, tabs and saved hosts")
+                .desired_width(f32::INFINITY),
+        );
+        if self.first {
+            text.request_focus();
+            self.first = false;
+        }
+        if text.changed() {
+            self.cursor = 0
+        }
+        let query = self.query.trim().to_lowercase();
+        let mut entries = Vec::new();
+        let mut add = |cmd: Cmd, name: String, hint: String| {
+            if app.enabled(cmd) && name.to_lowercase().contains(&query) {
+                entries.push((cmd, name, hint))
+            }
+        };
+        if !self.commands {
+            add(
+                Cmd::New,
+                "New SSH connection…".into(),
+                "Ctrl+Shift+N".into(),
+            );
+            add(Cmd::Local, "Local terminal".into(), "Ctrl+Shift+T".into());
+        }
+        for (i, h) in app.work.hosts.iter().enumerate() {
+            let a = &h.address;
+            add(
+                Cmd::Host(i),
+                format!("{}   ·   {}", a.name, a.target()),
+                "Connect".into(),
+            );
+        }
+        for (i, t) in app.tabs.iter().enumerate() {
+            add(
+                Cmd::Tab(i),
+                format!("Tab {}   ·   {}", t.id, t.name),
+                if app.active == i { "Current" } else { "Switch" }.into(),
+            );
+        }
+        if self.commands {
+            for (_, menu) in MENUS {
+                for &(cmd, name, hint) in menu {
+                    if cmd != Cmd::Commands {
+                        add(cmd, name.into(), hint.into())
+                    }
+                }
+            }
+        }
+        if entries.is_empty() {
+            ui.weak("No matches");
+            return None;
+        }
+        let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
+        let up = ui.input(|i| i.key_pressed(Key::ArrowUp));
+        self.cursor = (self.cursor + entries.len() + down as usize - up as usize) % entries.len();
+        let mut next = ui
+            .input(|i| i.key_pressed(Key::Enter))
+            .then(|| entries[self.cursor].0);
+        ScrollArea::vertical()
+            .id_salt("commands")
+            .max_height(297.)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                for (i, (cmd, name, hint)) in entries.iter().enumerate() {
+                    let icon = match cmd {
+                        Cmd::Host(_) => "host",
+                        Cmd::Tab(_) | Cmd::Local => "terminal",
+                        Cmd::New => "plus",
+                        Cmd::Files => "folder",
+                        Cmd::Vault => "lock",
+                        Cmd::Backups => "cloud",
+                        Cmd::Settings => "settings",
+                        Cmd::Split => "split",
+                        _ => "right",
+                    };
+                    let r = row(ui, icon, name, hint, i == self.cursor);
+                    if (down || up || text.changed()) && i == self.cursor {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        next = Some(*cmd)
+                    }
+                }
+            });
+        next
+    }
+}
+impl App {
+    pub fn enabled(&self, cmd: Cmd) -> bool {
+        let t = &self.tabs[self.active];
+        match cmd {
+            Cmd::Files => t.profile.is_some(),
+            Cmd::Monitor => t.profile.is_some() && t.state == State::Live,
+            Cmd::Switch => self.tabs.len() > 1,
+            Cmd::Reconnect => t.state == State::Closed,
+            _ => true,
+        }
+    }
+    pub fn run(&mut self, cmd: Cmd, ctx: &Context) {
+        if !self.enabled(cmd) {
+            return;
+        }
+        match cmd {
+            Cmd::Open | Cmd::Commands => {
+                self.dialog = Some(Dialog::Picker(Picker::new(cmd == Cmd::Commands)))
+            }
+            Cmd::New => {
+                self.dialog = Some(Dialog::Editor(Box::new(Editor::new(Profile::default()))))
+            }
+            Cmd::Duplicate => self.duplicate(self.active, ctx),
+            Cmd::Reconnect => self.reconnect(self.active, ctx),
+            Cmd::Local => self.local(ctx),
+            Cmd::Close => self.request_close(self.active, ctx),
+            Cmd::Hosts | Cmd::Files => {
+                self.sidebar = true;
+                self.files = cmd == Cmd::Files;
+                self.files_focus = self.files;
+                self.tabs[self.active].files.invalidate();
+                ctx.memory_mut(|m| m.stop_text_input());
+            }
+            Cmd::Sidebar => {
+                self.sidebar = !self.sidebar;
+                self.files_focus = false;
+                self.tabs[self.active].files.invalidate();
+                self.tabs[self.active].terminal.request_focus();
+            }
+            Cmd::Split => self.toggle_split(ctx),
+            Cmd::Settings => self.dialog = Some(Dialog::Settings),
+            Cmd::Transfers => self.dialog = Some(Dialog::Transfers),
+            Cmd::Backups => self.dialog = Some(Dialog::Backup(Box::default())),
+            Cmd::Vault => {
+                if self.unlocked {
+                    self.lock();
+                    self.tell("Vault locked");
+                } else {
+                    self.dialog = Some(Dialog::Master(Master::default()))
+                }
+            }
+            Cmd::Switch => self.select((self.active + 1) % self.tabs.len()),
+            Cmd::Host(i) => {
+                if let Some(p) = self.work.hosts.get(i) {
+                    self.open_profile(p.clone())
+                }
+            }
+            Cmd::Tab(i) => {
+                if i < self.tabs.len() {
+                    self.select(i)
+                }
+            }
+            Cmd::Help => self.dialog = Some(Dialog::Help),
+            Cmd::Search => {
+                self.files_focus = false;
+                self.tabs[self.active].terminal.open_search();
+            }
+            Cmd::Monitor => self.collapsed = !self.collapsed,
+            Cmd::Theme => {
+                self.work.settings.theme = if self.work.settings.theme == Theme::Paper {
+                    Theme::Midnight
+                } else {
+                    Theme::Paper
+                };
+                style(ctx, self.work.settings.theme);
+                self.save();
+            }
+        }
+    }
+    pub fn shortcuts(&mut self, ctx: &Context) {
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (m, key, cmd) in [
+            (both, Key::N, Cmd::New),
+            (both, Key::T, Cmd::Local),
+            (both, Key::W, Cmd::Close),
+            (both, Key::D, Cmd::Split),
+            (Modifiers::COMMAND, Key::Comma, Cmd::Settings),
+            (Modifiers::CTRL, Key::Tab, Cmd::Switch),
+            (Modifiers::COMMAND, Key::K, Cmd::Commands),
+            (Modifiers::NONE, Key::F1, Cmd::Help),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(m, key)) {
+                self.run(cmd, ctx);
+                break;
+            }
+        }
+    }
+    fn duplicate(&mut self, index: usize, ctx: &Context) {
+        if let Some(p) = self.tabs[index].profile.clone() {
+            self.open_profile(
+                self.work
+                    .hosts
+                    .iter()
+                    .find(|item| item.id == p.id)
+                    .cloned()
+                    .unwrap_or(p),
+            );
+        } else {
+            self.local(ctx)
+        }
+    }
+}

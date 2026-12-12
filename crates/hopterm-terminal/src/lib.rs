@@ -4,6 +4,7 @@ mod input;
 mod osc;
 mod paint;
 mod pty;
+mod search;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +86,7 @@ pub struct Terminal {
     wheel: f32,
     preedit: String,
     review: Option<input::Review>,
+    search: Option<search::Search>,
 }
 
 impl Terminal {
@@ -105,14 +107,15 @@ impl Terminal {
             replies,
             events: Vec::new(),
             size,
-            font: FontId::monospace(15.0),
-            cell: vec2(9.0, 19.0),
+            font: FontId::monospace(16.0),
+            cell: vec2(9.0, 23.52),
             dark: true,
             focus_requested: false,
             focused: false,
             wheel: 0.0,
             preedit: String::new(),
             review: None,
+            search: None,
         }
     }
 
@@ -206,21 +209,28 @@ impl Terminal {
         self.cell = ui.fonts_mut(|f| {
             vec2(
                 f.glyph_width(&self.font, 'M'),
-                f.row_height(&self.font).ceil() + 2.0,
+                (self.font.size * 1.47).max(f.row_height(&self.font)),
             )
         });
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let viewport = rect.shrink2(vec2(10.0, 7.0));
+        // The containing pane owns its margins. Keep geometry identical for
+        // painting, PTY dimensions, pointer selection and mouse reporting.
+        let (viewport, response) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if viewport.width() >= self.cell.x * 2.0 && viewport.height() >= self.cell.y {
             self.resize(viewport.width(), viewport.height());
         }
+        self.search_shortcut(ui, &response);
         if ui.is_enabled()
+            && self.search.is_none()
             && (self.focus_requested || response.clicked() || response.drag_started())
         {
             response.request_focus();
             self.focus_requested = false;
         }
-        self.focused = ui.is_enabled() && response.has_focus() && self.review.is_none();
+        self.focused = ui.is_enabled()
+            && response.has_focus()
+            && self.review.is_none()
+            && self.search.is_none();
         if self.focused {
             ui.memory_mut(|mem| {
                 mem.set_focus_lock_filter(
@@ -237,7 +247,7 @@ impl Terminal {
         } else {
             self.preedit.clear();
         }
-        if ui.is_enabled() && self.review.is_none() {
+        if ui.is_enabled() && self.review.is_none() && self.search.is_none() {
             self.pointer(ui, &response, viewport);
         }
         if let Some(deadline) = self.parser.sync_timeout().sync_timeout() {
@@ -245,9 +255,11 @@ impl Terminal {
                 .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         let events = self.drain_events();
-        self.paint(ui, rect, viewport);
+        self.paint(ui, viewport);
         if ui.is_enabled() && self.review.is_some() {
             self.review_paste(ui, response.id);
+        } else if ui.is_enabled() && self.search.is_some() {
+            self.find_bar(ui, &response);
         }
         events
     }

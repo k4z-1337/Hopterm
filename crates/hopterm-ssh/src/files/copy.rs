@@ -33,9 +33,6 @@ fn local_error(error: std::io::Error) -> &'static str {
 }
 
 fn valid_local_name(name: &str) -> bool {
-    if !safe_name(name) {
-        return false;
-    }
     #[cfg(windows)]
     {
         let stem = name
@@ -60,7 +57,7 @@ fn valid_local_name(name: &str) -> bool {
             return false;
         }
     }
-    true
+    safe_name(name)
 }
 
 pub(super) fn valid_local_path(path: &Path) -> bool {

@@ -1,3 +1,5 @@
+#[cfg(feature = "local-approval")]
+mod approval;
 mod broker;
 
 use broker::Broker;
@@ -19,6 +21,7 @@ use tokio::sync::Semaphore;
 const HOSTS: &str = "hopterm_hosts";
 const HEALTH: &str = "hopterm_health";
 const SERVICE: &str = "hopterm_service_status";
+const RESTART: &str = "hopterm_restart_user_service";
 // Bound child processes per server, including when clients issue parallel calls.
 static PROBES: Semaphore = Semaphore::const_new(4);
 
@@ -51,9 +54,9 @@ fn definition<T: JsonSchema + 'static>(name: &'static str, description: &'static
         .with_input_schema::<T>()
         .with_annotations(
             ToolAnnotations::new()
-                .read_only(true)
-                .destructive(false)
-                .idempotent(true)
+                .read_only(name != RESTART)
+                .destructive(name == RESTART)
+                .idempotent(name != RESTART)
                 .open_world(name != HOSTS),
         )
 }
@@ -78,7 +81,7 @@ impl ServerHandler for HopTerm {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![
+        let mut tools = vec![
             definition::<Hosts>(
                 HOSTS,
                 "List approved aliases, health access and service names.",
@@ -88,13 +91,20 @@ impl ServerHandler for HopTerm {
                 SERVICE,
                 "Read one approved service's status. Use the exact alias and service from hopterm_hosts.",
             ),
-        ]))
+        ];
+        if self.0.restart_enabled() {
+            tools.push(definition::<ServiceStatus>(
+                RESTART,
+                "Request one restart of an approved systemd user service. This can interrupt work or start an inactive service. Requires separate approval on the operator's desktop.",
+            ));
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if request.input_responses.is_some() || request.request_state.is_some() {
             return Err(ErrorData::invalid_params("Unexpected continuation", None));
@@ -112,6 +122,15 @@ impl ServerHandler for HopTerm {
                 let ServiceStatus { alias, service } = arguments(request.arguments)?;
                 probe(self.0.service(&alias, &service)).await
             }
+            #[cfg(feature = "local-approval")]
+            RESTART if self.0.restart_enabled() => {
+                let ServiceStatus { alias, service } = arguments(request.arguments)?;
+                tokio::select! {
+                    biased;
+                    _ = _context.ct.cancelled() => Err("Cancelled. Check service state before retrying."),
+                    result = probe(self.0.restart(&alias, &service)) => result,
+                }
+            }
             _ => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
         Ok(match result {
@@ -122,8 +141,19 @@ impl ServerHandler for HopTerm {
     }
 }
 
+fn main() -> Result<(), &'static str> {
+    #[cfg(feature = "local-approval")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == approval::ARG)
+    {
+        return approval::desktop();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), &'static str> {
+async fn serve() -> Result<(), &'static str> {
     let server = HopTerm(Broker::load()?);
     // Reserve stdout for JSON-RPC. No socket, listener or credential input.
     let (reader, writer) = stdio_pipes();

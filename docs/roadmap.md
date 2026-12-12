@@ -6,8 +6,8 @@ Our acceptance test follows one everyday task. Connect to two hosts, identify th
 
 | Stage | Deliverable | Evidence required to move on |
 | --- | --- | --- |
-| Desktop alpha · current | [Native terminal](architecture.md), local shell, SSH tabs and split view, [live resources](resources.md), one remote [SFTP explorer](transfers.md), [optional password vault](../crates/hopterm-vault), [encrypted backups](backup.md) and [read-only agent tools](mcp.md). | Test Linux, Windows and both Mac builds. Run the two-host exercise, check [directory following](architecture.md#follow-the-terminal-directory), compare file hashes and restore to a clean second machine. |
-| Beta | Reliable reconnect, recoverable transfers, keyboard and accessibility improvements, stronger cross-platform lock handling. | Simulate dropped connections, lock during unlock, a missing keyring, interrupted restore and a failed disk write. Verify that no data is silently replaced or misdirected. Complete independent security review. |
+| Desktop alpha · current | [Native terminal](architecture.md), local shell, SSH tabs and split view, [live resources](resources.md), one remote [SFTP explorer](transfers.md), [optional password vault](../crates/hopterm-vault), [encrypted backups](backup.md) and [agent tools](mcp.md). | Test Linux, Windows and both Mac builds. Run the two-host exercise, check [directory following](architecture.md#follow-the-terminal-directory), compare file hashes and restore to a clean second machine. |
+| Beta | Test reconnects and transfer retries on unreliable networks. Improve keyboard navigation, accessibility and cross-platform lock handling. | Simulate dropped connections, lock during unlock, a missing keyring, interrupted restore and a failed disk write. Verify that no data is silently replaced or misdirected. Complete independent security review. |
 | Desktop 1.0 | Installation, upgrades, reviewed packages and documented platform limits. | Complete the [release checklist](releases.md). Publish checksums, compatibility results and known issues with each release. |
 
 The [interactive preview](../design/index.html) remains an independent design study. The [resource calculations](../crates/hopterm-resources) and [transfer planner](../crates/hopterm-transfers) have isolated tests. Native gesture acceptance still needs Explorer, Finder, GNOME Files and Dolphin on real desktops. Test Linux X11 and Wayland separately, and record which combinations require a file dialog.
@@ -16,7 +16,7 @@ The [interactive preview](../design/index.html) remains an independent design st
 
 ## Agent access
 
-Current tools cover approved host aliases, read-only Linux health and allowlisted systemd status. Keep the MCP process separate from desktop credentials. Before adding any changes to a server, design single-purpose actions with exact target previews, operator approval outside the agent, short-lived grants, revocation and a redacted audit log. Do not expose a general command runner. Test denial, expiry, duplicate actions, loss of approval and changed server identities before enabling writes.
+Agents see only the approved host aliases and operations in the [MCP policy](mcp.md). The optional restart tool covers individually listed user services. The operator must approve each request in a local window. The broker rechecks the policy and identity before issuing the command. Test the confirmation flow on each desktop and verify revocation under a real SSH agent before expanding this list.
 
 ## Usability tests
 

@@ -6,11 +6,11 @@ use alacritty_terminal::{
 use egui::{Align2, Color32, Painter, Pos2, Rect, StrokeKind, Ui, pos2, vec2};
 
 const DARK: [u32; 16] = [
-    0x202632, 0xf98085, 0x68daaa, 0xf1c773, 0x83b7ff, 0xcfa2ff, 0x6ed9e9, 0xd3dae4, 0x8793a7,
+    0x202632, 0xff9394, 0x71f5b4, 0xffca76, 0x89baff, 0xc7a8ff, 0x6ed9e9, 0xe5eaf3, 0xa4b3c8,
     0xffa0a1, 0x90efbd, 0xf9da94, 0xa2ccff, 0xe0bbff, 0x95e9f3, 0xffffff,
 ];
 const LIGHT: [u32; 16] = [
-    0x111b2b, 0xb32336, 0x007147, 0x92620b, 0x1559b5, 0x7e399f, 0x096f80, 0xc1c8d0, 0x53617a,
+    0x111b2b, 0xb32336, 0x057050, 0xa25309, 0x1e5daa, 0x754eb4, 0x096f80, 0xc1c8d0, 0x52647c,
     0xcb324a, 0x08864b, 0xa36c04, 0x1470d1, 0x9044b9, 0x0a829c, 0xf7f9fb,
 ];
 
@@ -35,15 +35,16 @@ pub(super) fn rgb(index: usize, dark: bool) -> Rgb {
                 b: gray,
             };
         }
-        257 if dark => 0x0e1219,
-        257 => 0xfafbfd,
-        258 if dark => 0x87e4c0,
-        258 => 0x14664e,
+        257 if dark => 0x0c111a,
+        257 => 0xffffff,
+        258 if dark => 0x71f5b4,
+        258 => 0x057050,
         259..=266 => palette[index - 259],
         267 if dark => 0xffffff,
-        268 => 0x8793a7,
-        _ if dark => 0xd8e1ed,
-        _ => 0x1a2940,
+        268 if dark => 0x93a3bb,
+        268 => 0x52647c,
+        _ if dark => 0xe5eaf3,
+        _ => 0x17253b,
     };
     Rgb {
         r: (hex >> 16) as u8,
@@ -88,10 +89,10 @@ impl Run {
 }
 
 impl Terminal {
-    pub(super) fn paint(&self, ui: &Ui, bounds: Rect, viewport: Rect) {
+    pub(super) fn paint(&self, ui: &Ui, viewport: Rect) {
         let bg = color(Color::Named(NamedColor::Background), self.dark);
-        ui.painter().rect_filled(bounds, 0.0, bg);
-        if !viewport.is_positive() || !ui.is_rect_visible(bounds) {
+        ui.painter().rect_filled(viewport, 0.0, bg);
+        if !viewport.is_positive() || !ui.is_rect_visible(viewport) {
             return;
         }
         let painter = ui.painter_at(viewport);
@@ -130,15 +131,17 @@ impl Terminal {
                 background = selection;
                 fg = color(Color::Named(NamedColor::Foreground), self.dark);
             }
-            if point == content.cursor.point && content.cursor.shape != CursorShape::Hidden {
-                cursor = Some(rect);
-                if self.focused && content.cursor.shape == CursorShape::Block {
-                    background = cursor_color;
-                    fg = bg;
-                }
-            }
             if background != bg {
                 painter.rect_filled(rect, 0.0, background);
+            }
+            if point == content.cursor.point && content.cursor.shape != CursorShape::Hidden {
+                let inset = (self.cell.y - self.font.size * 1.2).max(0.0) / 2.0;
+                let caret = rect.shrink2(vec2(0., inset));
+                cursor = Some(caret);
+                if self.focused && content.cursor.shape == CursorShape::Block {
+                    painter.rect_filled(caret, 0., cursor_color);
+                    fg = bg;
+                }
             }
             if flags.intersects(Flags::ALL_UNDERLINES) {
                 painter.hline(rect.x_range(), rect.bottom() - 1.0, (1.0, fg));

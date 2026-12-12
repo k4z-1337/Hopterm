@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2414,11 +2414,13 @@ dependencies = [
 name = "hopterm-mcp"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "hopterm-resources",
  "rmcp",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -2429,6 +2431,7 @@ version = "0.1.0"
 name = "hopterm-ssh"
 version = "0.1.0"
 dependencies = [
+ "hopterm-backup",
  "hopterm-resources",
  "rand 0.10.5",
  "russh",

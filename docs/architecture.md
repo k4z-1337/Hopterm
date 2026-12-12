@@ -20,7 +20,9 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 
 The focused terminal translates keyboard input and committed IME text into bytes. A resize changes the grid and signals the owning PTY or SSH channel. A pasted tab or line break triggers review. The [input layer](../crates/hopterm-terminal/src/input.rs) rejects oversized text, unsafe control sequences and direction overrides. OSC 52 clipboard access is disabled.
 
-The [tab](../crates/hopterm/src/session.rs) drains events into its own parser. UTF-8 and escape sequences may span chunks. The terminal sends [protocol replies](https://docs.rs/alacritty_terminal/latest/alacritty_terminal/event/enum.Event.html) back to the originating session. The [renderer](../crates/hopterm-terminal/src/paint.rs) draws visible cells, the cursor, selection and text composition. A split changes the displayed panes and input focus without combining streams.
+The [tab](../crates/hopterm/src/session.rs) drains events into its own parser. UTF-8 and escape sequences may span chunks. The terminal sends [protocol replies](https://docs.rs/alacritty_terminal/latest/alacritty_terminal/event/enum.Event.html) back to the originating session. The [renderer](../crates/hopterm-terminal/src/paint.rs) draws visible cells, the cursor, selection and text composition. A split changes the displayed panes and input focus without combining streams. Each SSH worker [wakes the UI](../crates/hopterm-ssh/src/lib.rs) after successfully queueing an event. Registration also catches up with messages that arrived before the first paint.
+
+The [command palette](../crates/hopterm/src/actions.rs) searches available menu commands, open tabs and saved hosts. [Find in terminal](../crates/hopterm-terminal/src/search.rs) searches literal text in a single grid and its scrollback, including wrapped lines. Search input stays in the app. Enter selects older matches, Shift+Enter selects newer matches and Escape returns focus to the shell.
 
 ## From a saved host to a working session
 
@@ -42,7 +44,9 @@ Any program with terminal output can emit a directory hint. It can redirect the 
 
 The default is to save no password. We strongly recommend the optional master password for saved credentials. A sealed record is bound to its vault, ID, host, port, username and host-key fingerprint. Unlocking the OS store cannot decrypt a vault record. A profile in the OS store uses an entry keyed by the credential ID, fingerprint, endpoint and user. A failed lookup requires user action.
 
-Hostnames, local key paths and trust decisions remain readable on disk. Keep the workspace private to the user. [Encrypted backups](backup.md) copy only portable data and explicitly selected passwords. Independent recovery cannot unlock the original vault. Limit [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) to operation names, durations and error categories.
+Hostnames, local key paths and trust decisions remain readable on disk. Keep the workspace private to the user. [Encrypted backups](backup.md) copy only portable data and explicitly selected passwords. Independent recovery cannot unlock the original vault.
+
+The backup worker can write an encrypted file, use an existing loopback forward or request a [dedicated channel](../crates/hopterm-ssh/src/backup.rs) on the approved SSH tab. Approval covers one operation on that live session and requires a matching trusted fingerprint. Only the server’s `127.0.0.1:8741` is reachable through this channel. Upload and verified readback use separate requests on the same SSH connection. The worker never starts a listener or retries on another route. Limit [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) to operation names, durations and error categories.
 
 ## Desktop acceptance tests
 

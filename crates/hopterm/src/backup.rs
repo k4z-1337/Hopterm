@@ -1,6 +1,11 @@
-use super::{model::*, style::*};
+use super::{
+    model::*,
+    session::{State, Tab},
+    style::*,
+};
 use egui::*;
 use hopterm_backup as api;
+use hopterm_ssh::BackupRoute;
 use hopterm_vault::Vault;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::mpsc};
@@ -184,43 +189,82 @@ enum Outcome {
     Loaded(Snapshot),
     Imported(Import),
 }
+enum Storage {
+    File(PathBuf),
+    Ssh(BackupRoute),
+    Tunnel(u16),
+}
 struct Task {
-    file: Option<PathBuf>,
+    storage: Storage,
     token: Secret,
     code: Secret,
-    port: u16,
     revision: u64,
     data: Option<Export>,
 }
 impl Task {
-    fn run(self) -> Result<Outcome> {
+    fn run(mut self) -> Result<Outcome> {
         if let Some(data) = self.data {
             let bytes = data.encode()?;
-            if let Some(file) = self.file {
-                api::save_file(&file, &self.code, &bytes)?;
-                return Ok(Outcome::Saved("Encrypted file saved and verified.".into()));
-            }
-            let rev = api::upload(self.port, &self.token, &self.code, &bytes)?;
+            let rev = match &mut self.storage {
+                Storage::File(file) => {
+                    api::save_file(file, &self.code, &bytes)?;
+                    return Ok(Outcome::Saved("Encrypted file saved and verified.".into()));
+                }
+                Storage::Ssh(route) => {
+                    api::upload_via(|| route.open(), &self.token, &self.code, &bytes)?
+                }
+                Storage::Tunnel(port) => api::upload(*port, &self.token, &self.code, &bytes)?,
+            };
             Ok(Outcome::Saved(format!(
                 "Verified remote backup · revision {rev}"
             )))
         } else {
-            let bytes = Zeroizing::new(if let Some(file) = self.file {
-                api::load_file(&file, &self.code)?
-            } else {
-                api::restore(
-                    self.port,
-                    &self.token,
-                    &self.code,
-                    (self.revision != 0).then_some(self.revision),
-                )?
+            let revision = (self.revision != 0).then_some(self.revision);
+            let bytes = Zeroizing::new(match &mut self.storage {
+                Storage::File(file) => api::load_file(file, &self.code)?,
+                Storage::Ssh(route) => {
+                    api::restore_via(|| route.open(), &self.token, &self.code, revision)?
+                }
+                Storage::Tunnel(port) => api::restore(*port, &self.token, &self.code, revision)?,
             });
             Ok(Outcome::Loaded(Snapshot::parse(&bytes)?))
         }
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Destination {
+    File,
+    Ssh,
+    Tunnel,
+}
+#[derive(PartialEq)]
+struct Target {
+    tab: u64,
+    label: String,
+    fingerprint: String,
+}
+impl Target {
+    fn verified(w: &Workspace, active: Option<&Tab>) -> Option<Self> {
+        let tab = active?;
+        let address = &tab.profile.as_ref()?.address;
+        let key = tab.key.as_ref()?;
+        if tab.state != State::Live
+            || w.trust.get(&address.endpoint()) != Some(key)
+            || decode(key).is_err()
+        {
+            return None;
+        }
+        Some(Self {
+            tab: tab.id,
+            label: address.target(),
+            fingerprint: key.clone(),
+        })
+    }
+}
 pub struct Backup {
-    remote: bool,
+    destination: Destination,
+    target: Option<Target>,
+    approved: bool,
     token: Secret,
     code: Secret,
     show: bool,
@@ -237,7 +281,9 @@ pub struct Backup {
 impl Default for Backup {
     fn default() -> Self {
         Self {
-            remote: false,
+            destination: Destination::File,
+            target: None,
+            approved: false,
             token: Secret::default(),
             code: Secret::default(),
             show: false,
@@ -269,6 +315,7 @@ impl Backup {
         self.progress = Some(rx);
         self.preview = None;
         self.include = false;
+        self.approved = false;
         self.selected.clear();
         self.status.clear();
         self.error = None;
@@ -276,31 +323,47 @@ impl Backup {
         Ok(())
     }
 
-    fn start(&mut self, w: &Workspace, v: &mut Option<Vault>, save: bool) -> Result<()> {
+    fn start(
+        &mut self,
+        w: &Workspace,
+        v: &mut Option<Vault>,
+        save: bool,
+        active: Option<&Tab>,
+    ) -> Result<()> {
         api::validate_recovery_code(&self.code)?;
         if save && !self.confirmed {
             return Err("Save the recovery code separately before continuing.");
         }
-        if self.remote && self.token.is_empty() {
+        if self.destination != Destination::File && self.token.is_empty() {
             return Err("Enter the server token printed by hopterm-backup pair.");
         }
-        let file = if self.remote {
-            None
-        } else {
-            let dialog = rfd::FileDialog::new().add_filter("HopTerm backup", &["hopbackup"]);
-            let path = if save {
-                dialog.set_file_name("HopTerm.hopbackup").save_file()
-            } else {
-                dialog.pick_file()
-            };
-            let Some(path) = path else { return Ok(()) };
-            Some(path)
+        let storage = match self.destination {
+            Destination::Ssh => {
+                let tab = active.ok_or("Open a verified SSH session to your backup host.")?;
+                if !self.approved
+                    || self.target.is_none()
+                    || self.target != Target::verified(w, active)
+                {
+                    return Err("Confirm the verified SSH session for this operation.");
+                }
+                Storage::Ssh(BackupRoute::request(|cmd| tab.send(cmd)))
+            }
+            Destination::Tunnel => Storage::Tunnel(self.port),
+            Destination::File => {
+                let dialog = rfd::FileDialog::new().add_filter("HopTerm backup", &["hopbackup"]);
+                let path = if save {
+                    dialog.set_file_name("HopTerm.hopbackup").save_file()
+                } else {
+                    dialog.pick_file()
+                };
+                let Some(path) = path else { return Ok(()) };
+                Storage::File(path)
+            }
         };
         let task = Task {
-            file,
+            storage,
             code: self.code.clone(),
             token: self.token.clone(),
-            port: self.port,
             revision: self.revision,
             data: if save {
                 Some(Export::capture(w, &self.selected, v)?)
@@ -332,7 +395,13 @@ impl Backup {
         self.error = None;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, w: &mut Workspace, v: &mut Option<Vault>) -> bool {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        w: &mut Workspace,
+        v: &mut Option<Vault>,
+        active: Option<&Tab>,
+    ) -> bool {
         ui.heading("Encrypted backups");
         if let Some(rx) = &self.progress {
             let result = match rx.try_recv() {
@@ -404,15 +473,49 @@ impl Backup {
                 })
                 .inner;
         }
+        let previous = self.destination;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.remote, false, "Encrypted file");
-            ui.selectable_value(&mut self.remote, true, "Remote database");
+            ui.selectable_value(&mut self.destination, Destination::File, "Encrypted file");
+            ui.selectable_value(&mut self.destination, Destination::Ssh, "SSH session");
+            ui.selectable_value(&mut self.destination, Destination::Tunnel, "Local port");
         });
-        if self.remote {
-            ui.weak("Start the SSH tunnel before entering the server token.");
+        let target = match self.destination {
+            Destination::Ssh => Target::verified(w, active),
+            _ => None,
+        };
+        if self.destination != previous || self.target != target {
+            self.target = target;
+            self.approved = false;
+            self.token = Secret::default();
+            self.revision = 0;
+            self.error = None;
+            self.status.clear();
+        }
+        if self.destination != Destination::File {
+            if self.destination == Destination::Ssh {
+                if let Some(t) = &self.target {
+                    ui.strong(format!("{}   ·   SSH tab {}", t.label, t.tab))
+                        .on_hover_text(&t.fingerprint);
+                    ui.checkbox(
+                        &mut self.approved,
+                        "Send the token to this server’s backup service on 127.0.0.1:8741",
+                    );
+                } else {
+                    ui.weak("Open a verified SSH session to the backup host first.");
+                }
+            } else {
+                ui.weak("Start your SSH forward before entering the server token.");
+            }
             ui.horizontal(|ui| {
-                ui.monospace("127.0.0.1");
-                ui.add(DragValue::new(&mut self.port).range(1..=65535));
+                if self.destination == Destination::Tunnel {
+                    ui.monospace("127.0.0.1");
+                    if ui
+                        .add(DragValue::new(&mut self.port).range(1..=65535))
+                        .changed()
+                    {
+                        self.token = Secret::default();
+                    }
+                }
                 ui.label("Restore revision");
                 ui.add(DragValue::new(&mut self.revision));
                 ui.weak("0 = latest");
@@ -488,7 +591,7 @@ impl Backup {
             let save = primary(ui, "Create backup").clicked();
             let restore = ui.button("Preview restore").clicked();
             if (save || restore)
-                && let Err(reason) = self.start(w, v, save)
+                && let Err(reason) = self.start(w, v, save, active)
             {
                 self.error = Some(reason);
             }
@@ -542,10 +645,9 @@ mod tests {
         let path = dir.path().join("desktop.hopbackup");
         let code = Secret::new(api::generate_recovery_code().unwrap());
         let task = |data| Task {
-            file: Some(path.clone()),
+            storage: Storage::File(path.clone()),
             token: Secret::default(),
             code: code.clone(),
-            port: 0,
             revision: 0,
             data,
         };
@@ -556,7 +658,7 @@ mod tests {
             code: code.clone(),
             ..Default::default()
         };
-        assert!(dialog.start(&source, &mut None, true).is_err());
+        assert!(dialog.start(&source, &mut None, true, None).is_err());
         assert!(!dialog.busy());
         assert!(matches!(task(Some(export)).run(), Ok(Outcome::Saved(_))));
         let Ok(Outcome::Loaded(preview)) = task(None).run() else {
@@ -564,14 +666,37 @@ mod tests {
         };
         let mut target = test_workspace();
         let current = target.hosts[0].id;
+        let original_font = target.settings.font;
         dialog.preview = Some(preview);
         assert_eq!(target.hosts.len(), 1);
-        assert_eq!(target.settings.font, 15.);
+        assert_eq!(target.settings.font, original_font);
         assert!(dialog.import(&mut target, &mut None).unwrap());
         assert_eq!(target.hosts.len(), 2);
         assert_eq!(target.hosts[0].id, current);
         assert_eq!(target.settings.font, 19.);
         assert!(target.hosts[1].key.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn ssh_requires_a_live_tab_even_with_prior_consent() {
+        let mut dialog = Backup {
+            code: Secret::new(api::generate_recovery_code().unwrap()),
+            destination: Destination::Ssh,
+            token: Secret::new("test token".into()),
+            approved: true,
+            target: Some(Target {
+                tab: 4,
+                label: "alex@atlas:22".into(),
+                fingerprint: "old".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(
+            dialog
+                .start(&test_workspace(), &mut None, false, None)
+                .is_err()
+        );
+        assert!(!dialog.busy());
     }
 
     #[test]

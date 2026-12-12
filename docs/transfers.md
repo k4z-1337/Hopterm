@@ -6,14 +6,23 @@ Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux fil
 
 | Action | How it works in the desktop alpha |
 | --- | --- |
-| Browse | Double-click a directory, move up, or enter an absolute path. Use folder options to filter names, reveal hidden items, create a folder or rename an item within the same parent. |
+| Browse | Double-click a directory, move up, or enter an absolute path. The arrow beside an unchanged path refreshes it. Click the account or the **Name / Size** header for filters, hidden files, new folders and same-directory renames. Hover over the account to see the port. |
 | Upload | Drop local files or folders into Files. A detected folder under the pointer becomes the target. Otherwise check the displayed path in the upload review. **Upload → Choose files** or **Choose folder** uses [native pickers](https://docs.rs/rfd/latest/rfd/struct.FileDialog.html). |
-| Paste files | Copy files in the OS file manager, click the remote list, then press Ctrl+V on Windows or Linux, ⌘V on macOS, or use **Paste**. The app requests a native file list. A copied text path cannot initiate an upload. Review the account, destination and count before confirming. |
-| Download | Select a remote file or directory, choose **Download**, and pick the local parent folder. A double-click on a file also opens the folder picker. For existing names, choose a different destination or rename the source deliberately. |
-| Copy file | Right-click an item and choose **Copy file**. HopTerm downloads a staged copy. Paste the completed copy in the OS file manager while the SSH tab remains open. Use **Copy file to clipboard** to copy it again. |
-| Drag out | On Windows, macOS and supported Wayland desktops, hold the drag until the staged item is ready or drag again after it finishes. X11 uses the clipboard fallback. **Download** avoids reliance on clipboard and drag support. |
+| Paste files | Copy files in the OS file manager, click the remote list and press Ctrl+V (⌘V on macOS). Alternatively, click **Drop here or paste files** or choose **Upload → Paste files**. HopTerm asks for a native file list. Plain text and terminal paste cannot trigger an upload. Review the account, folder and file list before confirming. |
+| Select | Ctrl-click (⌘-click on macOS) toggles an item. Shift-click extends a range. Ctrl+A (⌘A) selects every visible file and folder while the list has focus. Links are excluded. Filtering removes hidden items from the selection. |
+| Download | Select one or more remote items, choose **Download**, then pick one local parent folder for the whole selection. Double-clicking a file opens the same picker for that file. Each item is a separate job. Existing names cause errors, so choose an empty destination when possible. |
+| Copy file | Right-click a single item and choose **Copy file**, or select it and press Ctrl+C (⌘C). HopTerm downloads a temporary copy. Paste it in your OS file manager. **Tools → Transfers → Copy file** copies a completed download to the clipboard again. |
+| Drag out | Drag a single file or folder on Windows, macOS or a supported Wayland desktop. Hold the button until staging finishes. If you release early, drag the same item again promptly once it is ready. X11 falls back to copying the staged path to the clipboard. Paste in the destination file manager, or choose **Download**. |
 
 Staging requires free disk space and writes a temporary plaintext copy on your computer. Keep the tab open until the file manager finishes copying. A completed staging operation confirms the download to temporary storage only. For changing files, use **Download** to obtain a fresh copy.
+
+## Recover a failed transfer
+
+Open **Tools → Transfers** or click the status line below the file list to inspect progress, cancel a job or review an error. If the connection closed, choose **Session → Reconnect**. Reconnecting alone never starts another copy.
+
+For a failed upload or download, choose **Retry**. HopTerm requires the original account, server, port and trusted SSH key fingerprint. Check both full paths in the confirmation, even if you have since browsed to a different folder. A confirmed retry reads the current source from the beginning. It cannot resume a partial file, merge directories or overwrite an existing name.
+
+A failed folder copy can leave completed files and new directories behind. A lost connection may leave a remote `.hopterm-….part` file. Inspect the destination first. If the destination name already exists, start a new transfer into a different folder. Repeat the original gesture for a failed temporary copy.
 
 ## Follow terminal
 
@@ -24,14 +33,16 @@ A matching or hostless [OSC 7 report](https://wezterm.org/shell-integration.html
 ## Transfer engine
 
 - The [upload planner](../crates/hopterm-transfers) checks the tab, authenticated endpoint and folder revision at approval. Changes after a target is captured invalidate the pending upload. Native drag targets may only become available at drop, which makes the review important. Accepted jobs keep their original paths.
-- One [SFTP subsystem](https://docs.rs/russh/latest/russh/struct.Channel.html#method.request_subsystem) supports browsing and two active transfers per session. [Monitoring](resources.md) uses its own channel. The upload queue accepts up to 64 top-level items. An individual tree has limits of 50,000 entries and 64 nested levels.
+- One [SFTP subsystem](https://docs.rs/russh/latest/russh/struct.Channel.html#method.request_subsystem) supports browsing and two active transfers per session. [Monitoring](resources.md) uses its own channel. The queue accepts up to 64 unfinished top-level items per tab. An individual tree has limits of 50,000 entries and 64 nested levels.
 - The [copy worker](../crates/hopterm-ssh/src/files/copy.rs) checks [local metadata](https://doc.rust-lang.org/std/fs/fn.symlink_metadata.html) and [remote LSTAT results](https://www.ietf.org/archive/id/draft-ietf-secsh-filexfer-02.txt). It requires supported UTF-8 names and rejects links, special files and [Windows reparse points](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points-and-file-operations). Use trusted, stable local directories. Path checks cannot rule out concurrent filesystem changes.
 - [russh-sftp](https://docs.rs/russh-sftp/latest/russh_sftp/client/struct.SftpSession.html) streams data in 32 KiB chunks. Regular files are staged beside their destinations. The worker checks length and source metadata, closes handles and refuses occupied names. Uploads use SFTP v3 rename, avoiding the [OpenSSH overwrite extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). Downloads use a no-clobber local persist.
-- **Transfers** reports byte counts and lets you cancel. A failed folder copy can leave completed files and new directories behind. A lost connection may leave a remote `.hopterm-….part` file. Inspect the destination before restarting under a fresh name. The alpha has no automatic resume, overwrite, folder merge or end-to-end hash verification. No transfer state enters [backups](backup.md).
+- These checks do not verify end-to-end hashes. Transfer state is excluded from [backups](backup.md).
 
 ## Native compatibility checks
 
-The [outgoing drag adapter](https://docs.rs/drag/latest/drag/) uses already downloaded files on Windows and macOS. Linux uses a separate [Wayland adapter](../crates/hopterm/src/linux_drag.rs). On X11, use Copy file or Download. The following matrix describes tests and possible future adapters. Virtual-file streaming, file promises and portal-based drag-out remain future work.
+Windows and macOS use [drag](https://docs.rs/drag/2.1.1/drag/) to offer existing staged files. Linux uses a separate [Wayland adapter](../crates/hopterm/src/linux_drag.rs) built on [guth-wayland-dnd](https://docs.rs/guth-wayland-dnd/0.3.1/guth_wayland_dnd/). Incoming Wayland drops pass through the same upload review. The adapter accepts copy operations only. On X11, HopTerm keeps an [arboard clipboard handle](https://docs.rs/arboard/3.7.0/arboard/struct.Clipboard.html) alive for the window's lifetime. Staged paths still depend on the SSH tab remaining open.
+
+The following matrix describes tests and possible future adapters. Virtual-file streaming, file promises and portal-based drag-out remain future work.
 
 | Desktop to test | Drag in and paste into Files | Drag out to a local folder |
 | --- | --- | --- |
@@ -55,6 +66,7 @@ Run the [loopback SSH fixture and preview tests](releases.md) first. The followi
 | Switch from host A to B mid-drag, then during an active upload | Pending drop cancels. Active upload finishes only on A. No writes on B. Files and resource labels follow the focused host. |
 | Change the shell directory twice, browse manually, change it again, then resume | Files tracks both initial changes, stays pinned during manual browsing and jumps to the latest valid directory on resume. A late reply cannot redirect an approved job. A forged OSC 7 cannot switch accounts or approve a transfer. |
 | Change the followed directory during a drag, chooser, paste review and queued upload | A stale review cannot write. Check the captured path explicitly if the first OS event arrives at drop. The queued copy finishes only at its original path. No injected command appears in shell history. |
-| Interrupt a 128 MiB upload and download at 50% | Existing destination stays intact. No automatic continuation. Restart under a new name and compare the independent manifest. |
+| Select disjoint rows, a range and all visible rows, then filter or refresh | One folder picker handles the selection. Only visible non-link items enter the queue. A collision preserves the original and does not redirect any other job. |
+| Interrupt a 128 MiB upload and download at 50% | Reconnecting does not resume copying. Retry requires the same trusted identity and a fresh confirmation of both original paths. Check that an occupied name stays intact. Verify a clean retry against the independent manifest. |
 | Trigger access denial, disk full, failed close, link cycle, duplicate names and absent SFTP | No false success, source deletion, silent overwrite or write outside the chosen folder. Every failed or skipped item is visible. Other sessions stay usable. |
 | Transfer 1 GiB with live resources active | Buffer use stays bounded. Cancellation feedback appears within one second on the test LAN. Measure input latency against the [desktop baseline](architecture.md). |

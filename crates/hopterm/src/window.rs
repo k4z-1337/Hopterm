@@ -1,325 +1,325 @@
-use super::{App, Dialog, Editor, Profile, State, Tab, Theme, files, style::*};
-use egui::*;
+use super::{
+    App, Dialog, Editor, State, Tab,
+    actions::{CommandId as Cmd, MENUS},
+    chrome::*,
+    files, metrics,
+    style::*,
+};
+use egui::{Color32 as C, *};
+const CAPTION: f32 = 35.;
+const MENUBAR: f32 = 32.;
+const TABBAR: f32 = 41.;
+const FOOTER: f32 = 29.;
 
+fn destination(t: &Tab) -> String {
+    t.profile.as_ref().map_or_else(
+        || "Local".into(),
+        |p| format!("{}@{}", p.address.user, p.address.name),
+    )
+}
 impl App {
     pub fn window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let enabled = self.dialog.is_none();
-        if enabled {
+        if self.dialog.is_none() && !Popup::is_any_open(ctx) {
             self.shortcuts(ctx);
         }
-        TopBottomPanel::top("bar")
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .fill(ctx.style().visuals.widgets.inactive.bg_fill),
-            )
-            .show(ctx, |ui| {
-                if !enabled {
-                    ui.disable();
-                }
-                ui.horizontal(|ui| {
-                    ui.image((self.logo.id(), vec2(24., 24.)));
-                    ui.strong("HopTerm");
-                    ui.separator();
-                    if primary(ui, "+  SSH")
-                        .on_hover_text("New SSH connection    Ctrl+Shift+N")
-                        .clicked()
-                    {
-                        self.edit(Profile::default());
-                    }
-                    if small(ui, "Local shell")
-                        .on_hover_text("Ctrl+Shift+T")
-                        .clicked()
-                    {
-                        self.local(ctx);
-                    }
-                    if small(
-                        ui,
-                        if self.split.is_some() {
-                            "Unsplit"
-                        } else {
-                            "Split"
-                        },
-                    )
-                    .on_hover_text("Show two terminals side by side")
-                    .clicked()
-                    {
-                        self.toggle_split(ctx);
-                    }
-                    if small(ui, "Transfers").clicked() {
-                        self.dialog = Some(Dialog::Transfers)
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if small(ui, "Settings").clicked() {
-                            self.dialog = Some(Dialog::Settings)
-                        }
-                        if small(
-                            ui,
-                            if self.work.settings.theme == Theme::Paper {
-                                "Dark"
-                            } else {
-                                "Light"
-                            },
-                        )
-                        .clicked()
-                        {
-                            self.work.settings.theme = if self.work.settings.theme == Theme::Paper {
-                                Theme::Midnight
-                            } else {
-                                Theme::Paper
-                            };
-                            style(ctx, self.work.settings.theme);
-                            self.save();
-                        }
-                        if small(ui, "Backup").clicked() {
-                            self.dialog = Some(Dialog::Backup(Box::default()));
-                        }
-                        if self.unlocked && small(ui, "Lock vault").clicked() {
-                            self.lock();
-                        }
-                    });
-                });
-            });
-        TopBottomPanel::bottom("status")
-            .frame(
-                Frame::new()
-                    .fill(ctx.style().visuals.widgets.inactive.bg_fill)
-                    .inner_margin(Margin::symmetric(11, 3)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let t = &self.tabs[self.active];
-                    if let Some((s, _)) = &self.notice {
-                        ui.add(Label::new(RichText::new(s).color(accent(ui))).truncate())
-                            .on_hover_text(s);
-                    } else {
-                        ui.colored_label(
-                            if t.state == State::Live {
-                                accent(ui)
-                            } else {
-                                muted(ui)
-                            },
-                            match t.state {
-                                State::Live if t.profile.is_none() => "Local",
-                                State::Live => "SSH",
-                                State::Closed => "Closed",
-                                State::Connecting => "Connecting…",
-                                State::Verify => "Verify key",
-                            },
-                        );
-                        ui.separator();
-                        ui.add(Label::new(t.title()).truncate());
-                        if t.files.count() != 0 {
-                            ui.separator();
-                            ui.label(format!("{} transfers", t.files.count()));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.weak("UTF-8");
-                            ui.separator();
-                            let count = self
-                                .tabs
-                                .iter()
-                                .filter(|t| t.profile.is_some() && t.state == State::Live)
-                                .count();
-                            ui.weak(format!("{count} SSH connected"));
-                            ui.separator();
-                            ui.weak(if self.unlocked {
-                                "Vault unlocked"
-                            } else if self.vault.is_some() {
-                                "Vault locked"
-                            } else {
-                                "Session manager"
-                            });
-                        });
-                    }
-                });
-            });
-        if self.sidebar {
-            SidePanel::left("sidebar")
-                .default_width(294.)
-                .width_range(266.0..=465.0)
-                .frame(
-                    Frame::new()
-                        .fill(ctx.style().visuals.panel_fill)
-                        .inner_margin(10),
-                )
-                .show(ctx, |ui| {
-                    if !enabled {
-                        ui.disable();
-                    }
-                    ui.horizontal(|ui| {
-                        ui.strong(if self.files {
-                            "Server files"
-                        } else {
-                            "Connections"
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if small(ui, "‹").on_hover_text("Hide sidebar").clicked() {
-                                self.sidebar = false;
-                                self.files_focus = false;
-                            }
-                        });
-                    });
-                    let ssh = self.tabs[self.active].profile.is_some();
-                    ui.horizontal(|ui| {
-                        let w = (ui.available_width() - 6.) / 2.;
-                        for (label, is_files) in [("Hosts", false), ("Files", true)] {
-                            let b = ui.add_enabled(
-                                !is_files || ssh,
-                                Button::new(label)
-                                    .selected(is_files == self.files)
-                                    .min_size(vec2(w, 28.)),
-                            );
-                            let pt = b.rect.left_center() + vec2(10., -8.);
-                            glyph(ui, pt, if is_files { "folder" } else { "host" });
-                            if b.clicked() {
-                                self.files = is_files;
-                                self.files_focus = is_files;
-                                self.tabs[self.active].files.invalidate();
-                                ui.memory_mut(|m| m.stop_text_input());
-                            }
-                            if !ssh && is_files {
-                                b.on_hover_text("Connect to an SSH server to browse files");
-                            }
-                        }
-                    });
-                    ui.add_space(1.);
-                    if self.files && ssh {
-                        let t = &mut self.tabs[self.active];
-                        if let Some(req) = files::panel(ui, t, frame, &mut self.files_focus) {
-                            match req {
-                                files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
-                                files::Request::Notice(text) => self.tell(text),
-                                files::Request::Upload(review) => {
-                                    self.dialog = Some(Dialog::Upload(review))
-                                }
-                                files::Request::Manage(original) => {
-                                    self.dialog = Some(Dialog::Manage {
-                                        value: original.clone().unwrap_or_default(),
-                                        original,
-                                        path: t.files.path.clone(),
-                                        tab: t.id,
-                                    })
-                                }
-                            }
-                        }
-                    } else {
-                        self.hosts(ui)
-                    }
-                });
-        }
-        let t = &self.tabs[self.active];
-        if t.profile.is_some() && t.state == State::Live {
-            TopBottomPanel::bottom("metrics")
-                .frame(
-                    Frame::new()
-                        .fill(ctx.style().visuals.panel_fill)
-                        .inner_margin(Margin::symmetric(14, 6)),
-                )
-                .show(ctx, |ui| {
-                    if !enabled {
-                        ui.disable()
-                    }
-                    resources(ui, &mut self.tabs[self.active]);
-                });
-        }
         CentralPanel::default()
-            .frame(Frame::new().fill(ctx.style().visuals.panel_fill))
+            .frame(Frame::NONE.fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
+                ui.visuals_mut().disabled_alpha = 1.;
                 if self.dialog.is_some() {
                     ui.disable();
                 }
-                self.tab_bar(ui);
-                let active = self.active;
-                let mut next = None;
-                let mut reopen = None;
-                if let Some(other) = self.split {
-                    let order = if self.other_first {
-                        [other, active]
-                    } else {
-                        [active, other]
-                    };
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    ui.columns(2, |cols| {
-                        for (col, &i) in cols.iter_mut().zip(&order) {
-                            let (focus, again) = pane(
-                                col,
-                                &mut self.tabs[i],
-                                self.work.settings.font,
-                                true,
-                                i == active,
-                                self.files_focus,
-                            );
-                            if focus {
-                                next = Some(i)
-                            }
-                            if again {
-                                reopen = Some(i)
-                            }
-                        }
-                    });
+                let r = ui.max_rect();
+                let w = r.width();
+                let h = r.height();
+                let top = CAPTION + MENUBAR;
+                let caption_rect = box_at(r.min, 0., 0., w, CAPTION);
+                let title = format!(
+                    "{}   /   {}",
+                    destination(&self.tabs[self.active]),
+                    if self.files { "Files" } else { "Hosts" }
+                );
+                caption(
+                    &mut child(ui, "caption", caption_rect),
+                    self.logo.id(),
+                    &title,
+                );
+                self.menubar(&mut child(
+                    ui,
+                    "menu",
+                    box_at(r.min, 0., CAPTION, w, MENUBAR),
+                ));
+                let mut side = 0.;
+                if self.sidebar {
+                    let max_width = (w - 525.).clamp(274., 465.);
+                    side = self
+                        .sidebar_width
+                        .unwrap_or((w * 0.24).round().clamp(300., 368.))
+                        .clamp(274., max_width);
+                    let rail = box_at(r.min, 0., top, side, h - top);
+                    self.rail(&mut child(ui, "rail", rail), frame);
+                }
+                let main = box_at(r.min, side, top, w - side, h - top);
+                self.tab_bar(&mut child(
+                    ui,
+                    "tabs",
+                    box_at(main.min, 0., 0., main.width(), TABBAR),
+                ));
+                self.status(&child(
+                    ui,
+                    "status",
+                    box_at(main.min, 0., main.height() - FOOTER, main.width(), FOOTER),
+                ));
+                let t = &self.tabs[self.active];
+                let stats = if t.profile.is_some() && t.state == State::Live {
+                    if self.collapsed { 34. } else { 109. }
                 } else {
-                    let (focus, again) = pane(
-                        ui,
-                        &mut self.tabs[active],
-                        self.work.settings.font,
-                        false,
-                        true,
-                        self.files_focus,
+                    0.
+                };
+                if stats > 0. {
+                    let chart = box_at(
+                        main.min,
+                        0.,
+                        main.height() - FOOTER - stats,
+                        main.width(),
+                        stats,
                     );
-                    if focus {
-                        next = Some(active)
+                    metrics::show(
+                        &mut child(ui, "resources", chart),
+                        &mut self.tabs[self.active],
+                        &mut self.collapsed,
+                    );
+                }
+                let shell = box_at(
+                    main.min,
+                    0.,
+                    TABBAR,
+                    main.width(),
+                    main.height() - TABBAR - stats - FOOTER,
+                );
+                self.terminals(&mut child(ui, "shells", shell));
+                if side > 0. {
+                    let edge = box_at(r.min, side - 3., top, 6., h - top);
+                    let grab = ui
+                        .interact(edge, ui.id().with("resize-rail"), Sense::click_and_drag())
+                        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    if grab.dragged() {
+                        self.sidebar_width =
+                            Some((side + grab.drag_delta().x).clamp(274., (w - 525.).max(274.)))
                     }
-                    if again {
-                        reopen = Some(active)
+                    if grab.double_clicked() {
+                        self.sidebar_width = None
                     }
                 }
-                if let Some(i) = next {
-                    if i != self.active {
-                        self.select(i);
-                    }
-                    self.files_focus = false;
-                }
-                if let Some(i) = reopen {
-                    if let Some(p) = self.tabs[i].profile.clone() {
-                        self.open_profile(
-                            self.work
-                                .hosts
-                                .iter()
-                                .find(|x| x.id == p.id)
-                                .cloned()
-                                .unwrap_or(p),
-                        );
-                    } else {
-                        self.local(ctx)
-                    }
-                }
+                resize_edges(ui);
             });
     }
-    fn edit(&mut self, p: Profile) {
-        self.dialog = Some(Dialog::Editor(Box::new(Editor::new(p))));
+    fn menubar(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        silver(ui, r);
+        ui.painter()
+            .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0f32, line(ui)));
+        let mut menu = child(ui, "menus", box_at(r.min, 6., 3., r.width() - 245., 26.));
+        menu.spacing_mut().button_padding = vec2(9., 3.);
+        menu.spacing_mut().item_spacing.x = 0.;
+        let mut action = None;
+        MenuBar::new().ui(&mut menu, |ui| {
+            ui.spacing_mut().button_padding = vec2(9., 3.);
+            for (title, list) in MENUS {
+                ui.menu_button(title, |ui| {
+                    ui.set_min_width(227.);
+                    ui.spacing_mut().button_padding = vec2(9., 6.);
+                    for &(cmd, label, hint) in list {
+                        let title = match cmd {
+                            Cmd::Vault if self.unlocked => "Lock vault",
+                            _ => label,
+                        };
+                        if ui
+                            .add_enabled(self.enabled(cmd), Button::new(title).shortcut_text(hint))
+                            .clicked()
+                        {
+                            action = Some(cmd);
+                            ui.close()
+                        }
+                    }
+                });
+            }
+        });
+        let quick = box_at(r.right_top(), -221., 3., 135., 25.);
+        let b = ghost(ui, quick, "commands");
+        ui.painter().text(
+            quick.left_center() + vec2(8., 0.),
+            Align2::LEFT_CENTER,
+            "Commands",
+            FontId::proportional(12.),
+            muted(ui),
+        );
+        keycap(
+            ui,
+            quick.right_center() - vec2(33., 0.),
+            if cfg!(target_os = "macos") {
+                "Cmd K"
+            } else {
+                "Ctrl K"
+            },
+        );
+        if b.clicked() {
+            action = Some(Cmd::Commands);
+        }
+        let toggle = box_at(r.right_top(), -76., 3., 69., 25.);
+        let dark = ui.visuals().dark_mode;
+        if ghost(ui, toggle, "theme").clicked() {
+            action = Some(Cmd::Theme);
+        }
+        icon(
+            ui,
+            if dark { "sun" } else { "moon" },
+            toggle.left_center() + vec2(17., 0.),
+            ui.visuals().text_color(),
+        );
+        ui.painter().text(
+            toggle.left_center() + vec2(30., 0.),
+            Align2::LEFT_CENTER,
+            if dark { "Light" } else { "Dark" },
+            FontId::proportional(12.),
+            ui.visuals().text_color(),
+        );
+        if let Some(cmd) = action {
+            self.run(cmd, &ctx);
+        }
     }
-    fn shortcuts(&mut self, ctx: &Context) {
-        let hit = |m, key| ctx.input_mut(|i| i.consume_key(m, key));
-        if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::N) {
-            self.edit(Profile::default());
-        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
-            self.local(ctx);
-        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::W) {
-            self.request_close(self.active, ctx);
-        } else if hit(Modifiers::COMMAND, Key::Comma) {
-            self.dialog = Some(Dialog::Settings);
-        } else if hit(Modifiers::CTRL, Key::Tab) {
-            self.select((self.active + 1) % self.tabs.len());
-        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::D) {
-            self.toggle_split(ctx);
+    fn rail(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let r = ui.max_rect();
+        let w = r.width() - 1.;
+        let ctx = ui.ctx().clone();
+        if !ui.visuals().dark_mode {
+            gradient(ui.painter(), r, color(0xeff2f7), color(0xe3e9f0), true);
+        }
+        ui.painter()
+            .vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0f32, line(ui)));
+        let ssh = self.tabs[self.active].profile.is_some();
+        let title = if self.files && ssh {
+            "Server files"
+        } else {
+            "Sessions"
+        };
+        ui.painter().text(
+            r.min + vec2(15., 21.),
+            Align2::LEFT_CENTER,
+            title,
+            bold(14.),
+            ui.visuals().text_color(),
+        );
+        let hide = box_at(r.min, w - 37., 6., 30., 30.);
+        if ghost(ui, hide, "hide")
+            .on_hover_text("Hide sidebar")
+            .clicked()
+        {
+            self.run(Cmd::Sidebar, &ctx);
+        }
+        icon(ui, "sidebar", hide.center(), muted(ui));
+        let width = (w - 27.) / 2.;
+        for (index, (label, symbol, cmd)) in [
+            ("Hosts", "host", Cmd::Hosts),
+            ("Files", "folder", Cmd::Files),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let rect = box_at(r.min, 11. + index as f32 * (width + 5.), 42., width, 31.);
+            let active = self.files == (index == 1);
+            let available = self.enabled(*cmd);
+            let b = ui.interact(rect, ui.id().with(label), Sense::click());
+            bevel(ui, rect, active, b.hovered() && available);
+            let ink = if available {
+                ui.visuals().text_color()
+            } else {
+                muted(ui)
+            };
+            icon(ui, symbol, rect.center() - vec2(21., 0.), ink);
+            ui.painter().text(
+                rect.center() + vec2(11., 0.),
+                Align2::CENTER_CENTER,
+                label,
+                if active {
+                    bold(13.)
+                } else {
+                    FontId::proportional(13.)
+                },
+                ink,
+            );
+            if b.clicked() && available {
+                self.run(*cmd, &ctx)
+            }
+            if !available {
+                b.on_hover_text("Connect to a server to open its files");
+            }
+        }
+        let body = box_at(r.min, 11., 84., w - 22., r.height() - 160.);
+        let t = &mut self.tabs[self.active];
+        if self.files && ssh {
+            let result = files::panel(
+                &mut child(ui, ("files", t.id), body),
+                t,
+                frame,
+                &mut self.files_focus,
+            );
+            if let Some(req) = result {
+                match req {
+                    files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
+                    files::Request::Notice(msg) => self.tell(msg),
+                    files::Request::Upload(review) => self.dialog = Some(Dialog::Upload(review)),
+                    files::Request::Manage(original) => {
+                        self.dialog = Some(Dialog::Manage {
+                            value: original.clone().unwrap_or_default(),
+                            original,
+                            path: t.files.path.clone(),
+                            tab: t.id,
+                        })
+                    }
+                }
+            }
+        } else {
+            self.hosts(&mut child(ui, "hosts", body))
+        }
+        let backup = box_at(r.left_bottom(), 11., -73., w - 22., 32.);
+        if footer_row(ui, backup, "cloud", "Backups", None).clicked() {
+            self.run(Cmd::Backups, &ctx)
+        }
+        ui.painter().text(
+            backup.right_center() - vec2(9., 0.),
+            Align2::RIGHT_CENTER,
+            "Manual",
+            FontId::proportional(12.),
+            muted(ui),
+        );
+        let settings = box_at(r.left_bottom(), 11., -41., w - 22., 32.);
+        if footer_row(
+            ui,
+            settings,
+            "settings",
+            "Settings",
+            Some(if cfg!(target_os = "macos") {
+                "Cmd ,"
+            } else {
+                "Ctrl ,"
+            }),
+        )
+        .clicked()
+        {
+            self.run(Cmd::Settings, &ctx)
         }
     }
     fn hosts(&mut self, ui: &mut Ui) {
-        ui.add(
+        let r = ui.max_rect();
+        let field = box_at(r.min, 0., 0., r.width(), 31.);
+        ui.put(
+            field,
             TextEdit::singleline(&mut self.filter)
                 .hint_text("Find a host or group")
-                .desired_width(f32::INFINITY),
+                .margin(Margin::symmetric(8, 5))
+                .desired_width(r.width() - 16.),
         );
         let q = self.filter.trim().to_lowercase();
         let mut hosts = self
@@ -341,234 +341,552 @@ impl App {
         });
         let mut open = None;
         let mut edit = None;
-        let active_group = &mut String::new();
-        ScrollArea::vertical().max_height((ui.available_height()-48.).max(50.)).auto_shrink([false,false]).show(ui,|ui|{
-   if hosts.is_empty(){
-    ui.add_space(10.);ui.strong(if q.is_empty(){"No saved hosts"}else{"No matching hosts"});
-    if q.is_empty(){ui.weak("Connect over SSH to open the server’s files and live resource monitor.");}
-   }
-   for p in hosts{
-    if *active_group!=p.address.group{active_group.clone_from(&p.address.group);ui.add_space(4.);ui.weak(&*active_group);rule(ui);}
-    ui.push_id(p.id,|ui|{
-     ui.horizontal(|ui|{
-      let open_count=self.tabs.iter().filter(|t|t.profile.as_ref().is_some_and(|x|x.id==p.id)&&t.state==State::Live).count();
-      let width=(ui.available_width()-43.).max(60.);
-      ui.allocate_ui(vec2(width,32.),|ui|{
-       let info=if open_count==0{String::new()}else{format!("{open_count} live")};
-       let r=row(ui,"host",&p.address.name,&info,false).on_hover_text(format!("Open {} in a new tab",p.address.target()));
-       if r.clicked(){open=Some(p.clone());}
-      });
-      if small(ui,"…").on_hover_text("Edit connection").clicked(){edit=Some(p.clone())}
-     });
-    });
-   }
-  });
+        let list = box_at(r.min, 0., 39., r.width(), r.height() - 80.);
+        inset(ui, list);
+        let mut region = child(ui, "saved", list.shrink(6.));
+        region.spacing_mut().item_spacing.y = 0.;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut region, |ui| {
+                if hosts.is_empty() {
+                    ui.add_space(10.);
+                    ui.label(
+                        RichText::new(if q.is_empty() {
+                            "No saved hosts"
+                        } else {
+                            "No matching hosts"
+                        })
+                        .font(bold(13.)),
+                    );
+                    ui.add_space(5.);
+                    if q.is_empty() {
+                        ui.weak(
+                            "Add an SSH connection to browse server files and see live resources.",
+                        );
+                    }
+                }
+                let mut previous = None;
+                let mut show = true;
+                for p in hosts {
+                    let group = &p.address.group;
+                    if previous != Some(group) {
+                        previous = Some(group);
+                        let id = ui.id().with(("group", group));
+                        let mut collapsed = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+                        let (a, b) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+                        if b.clicked() {
+                            collapsed = !collapsed;
+                            ui.data_mut(|d| d.insert_temp(id, collapsed));
+                        }
+                        show = !collapsed || !q.is_empty();
+                        let symbol =
+                            Rect::from_center_size(a.left_center() + vec2(10., 0.), vec2(12., 12.));
+                        ui.painter().rect_stroke(
+                            symbol,
+                            1.,
+                            Stroke::new(1.0f32, line(ui)),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            symbol.center(),
+                            Align2::CENTER_CENTER,
+                            if show { "−" } else { "+" },
+                            FontId::monospace(12.),
+                            muted(ui),
+                        );
+                        icon(ui, "folder", a.left_center() + vec2(32., 0.), muted(ui));
+                        ui.painter().text(
+                            a.left_center() + vec2(47., 0.),
+                            Align2::LEFT_CENTER,
+                            if group.is_empty() {
+                                "Saved hosts"
+                            } else {
+                                group
+                            },
+                            bold(13.5),
+                            ui.visuals().text_color(),
+                        );
+                    }
+                    if !show {
+                        continue;
+                    }
+                    let live = self
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            t.profile.as_ref().is_some_and(|x| x.id == p.id)
+                                && t.state == State::Live
+                        })
+                        .count();
+                    let info = if live == 0 {
+                        String::new()
+                    } else {
+                        format!("{live} live")
+                    };
+                    let (area, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 33.), Sense::hover());
+                    let paint = ui.painter();
+                    for i in 0..11 {
+                        paint.circle_filled(area.min + vec2(10., i as f32 * 3.), 0.65, muted(ui));
+                    }
+                    for i in 0..5 {
+                        paint.circle_filled(
+                            area.left_center() + vec2(10. + i as f32 * 3., 0.),
+                            0.65,
+                            muted(ui),
+                        );
+                    }
+                    let item = box_at(area.min, 25., 0., area.width() - 54., 33.);
+                    let mut slot = child(ui, p.id, item);
+                    if row(&mut slot, "host", &p.address.name, &info, live > 0)
+                        .on_hover_text(format!("Connect to {}", p.address.target()))
+                        .clicked()
+                    {
+                        open = Some(p.clone())
+                    }
+                    let opt = box_at(area.right_top(), -27., 2., 27., 29.);
+                    let b = ui
+                        .interact(opt, ui.id().with(("edit", p.id)), Sense::click())
+                        .on_hover_text("Edit profile");
+                    if b.hovered() {
+                        ui.painter()
+                            .rect_filled(opt, 3., ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    icon(ui, "more", opt.center(), muted(ui));
+                    if b.clicked() {
+                        edit = Some(p.clone());
+                    }
+                }
+            });
         if let Some(p) = open {
-            self.open_profile(p);
+            self.open_profile(p)
         }
         if let Some(p) = edit {
-            self.edit(p);
+            self.dialog = Some(Dialog::Editor(Box::new(Editor::new(p))))
         }
-        rule(ui);
-        if ui
-            .add_sized(
-                [ui.available_width(), 29.],
-                Button::new("+  New connection"),
-            )
-            .clicked()
-        {
-            self.edit(Profile::default());
+        let new = box_at(r.left_bottom(), 0., -33., r.width(), 31.);
+        let b = ui.interact(new, ui.id().with("new"), Sense::click());
+        bevel(ui, new, false, b.hovered());
+        icon(
+            ui,
+            "plus",
+            new.center() - vec2(58., 0.),
+            ui.visuals().text_color(),
+        );
+        ui.painter().text(
+            new.center() + vec2(10., 0.),
+            Align2::CENTER_CENTER,
+            "New connection",
+            FontId::proportional(13.),
+            ui.visuals().text_color(),
+        );
+        if b.clicked() {
+            self.run(Cmd::New, ui.ctx())
         }
     }
     fn tab_bar(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        if !ui.visuals().dark_mode {
+            gradient(ui.painter(), r, color(0xe8edf4), color(0xd5dee9), false);
+        }
+        ui.painter()
+            .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0f32, line(ui)));
+        let mut start = 9.;
+        if !self.sidebar {
+            let open = box_at(r.min, 5., 4., 30., 31.);
+            if ghost(ui, open, "open")
+                .on_hover_text("Show sidebar")
+                .clicked()
+            {
+                self.run(Cmd::Sidebar, &ctx)
+            }
+            icon(ui, "sidebar", open.center(), muted(ui));
+            start = 40.;
+        }
+        let split = box_at(r.right_top(), -39., 5., 31., 30.);
+        let b = ghost(ui, split, "split").on_hover_text(if self.split.is_some() {
+            "Show one pane"
+        } else {
+            "Split with another session"
+        });
+        icon(
+            ui,
+            "split",
+            split.center(),
+            if self.split.is_some() {
+                accent(ui)
+            } else {
+                muted(ui)
+            },
+        );
+        if b.clicked() {
+            self.run(Cmd::Split, &ctx)
+        }
+        let tab_space = box_at(r.min, start, 0., r.width() - start - 45., TABBAR);
+        let mut strip = child(ui, "strip", tab_space);
+        strip.spacing_mut().item_spacing = vec2(3., 0.);
         let mut pick = None;
         let mut close = None;
-        let mut duplicate = None;
-        ui.horizontal(|ui| {
-            ui.add_space(2.);
-            if !self.sidebar && small(ui, "›").on_hover_text("Show sidebar").clicked() {
-                self.sidebar = true;
-            }
-            ScrollArea::horizontal()
-                .auto_shrink([false, true])
-                .max_width((ui.available_width() - 42.).max(100.))
-                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.;
-                        for (i, t) in self.tabs.iter().enumerate() {
-                            let (r, _) = ui.allocate_exact_size(vec2(155., 34.), Sense::hover());
-                            let r = r.shrink2(vec2(0., 2.));
-                            let active = self.active == i;
-                            let rr = ui.interact(r, ui.id().with(("tab", t.id)), Sense::click());
-                            let p = ui.painter();
-                            let color = if active {
-                                sunken(ui)
-                            } else if rr.hovered() {
-                                ui.visuals().widgets.hovered.bg_fill
+        let mut dup = None;
+        let mut add = false;
+        let width = ((tab_space.width() - 47.) / self.tabs.len() as f32 - 3.).clamp(134., 195.);
+        ScrollArea::horizontal()
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut strip, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, t) in self.tabs.iter().enumerate() {
+                        let active = self.active == index;
+                        let (space, _) =
+                            ui.allocate_exact_size(vec2(width, TABBAR), Sense::hover());
+                        let top = if active { 4. } else { 8. };
+                        let rect = box_at(space.min, 0., top, width, 40. - top);
+                        let resp = ui.interact(rect, ui.id().with(t.id), Sense::click());
+                        if active && self.scroll_tab {
+                            resp.scroll_to_me(None);
+                        }
+                        let p = ui.painter();
+                        let dark = ui.visuals().dark_mode;
+                        let base = if active {
+                            if dark { 0x101622 } else { 0xfcfdff }
+                        } else if dark {
+                            0x242e3a
+                        } else {
+                            0xe4ebf4
+                        };
+                        let corner = CornerRadius {
+                            nw: 6,
+                            ne: 6,
+                            sw: 0,
+                            se: 0,
+                        };
+                        p.rect_filled(rect, corner, color(base));
+                        if !active {
+                            if resp.hovered() {
+                                p.rect_filled(rect, corner, ui.visuals().widgets.hovered.bg_fill);
                             } else {
-                                ui.visuals().widgets.inactive.bg_fill
-                            };
-                            p.rect(
-                                r,
-                                4.,
-                                color,
-                                Stroke::new(1.0f32, line(ui)),
-                                StrokeKind::Inside,
-                            );
-                            if active {
-                                p.hline(
-                                    r.x_range().shrink(4.),
-                                    r.top() + 1.,
-                                    Stroke::new(2.0_f32, accent(ui)),
+                                gradient(
+                                    p,
+                                    rect.shrink2(vec2(2., 1.)),
+                                    color(if dark { 0x283341 } else { 0xf2f5fa }),
+                                    color(if dark { 0x202834 } else { 0xd9e1ec }),
+                                    false,
                                 );
                             }
-                            let dot = match t.state {
-                                State::Closed => muted(ui),
-                                State::Live if t.profile.is_none() => ui.visuals().hyperlink_color,
-                                State::Live => accent(ui),
-                                _ => ui.visuals().warn_fg_color,
-                            };
-                            p.circle_filled(r.left_center() + vec2(13., 0.), 3.3, dot);
-                            let title = if self.tabs[..i].iter().any(|prev| prev.name == t.name) {
-                                format!("{}  ·  {}", t.name, t.id)
+                        }
+                        p.rect_stroke(
+                            rect,
+                            corner,
+                            Stroke::new(
+                                1.0f32,
+                                if active && dark {
+                                    color(0x414d5d)
+                                } else {
+                                    line(ui)
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        if active {
+                            let stripe =
+                                box_at(rect.min, 1., 1., width - 2., if dark { 2. } else { 3. });
+                            p.rect_filled(
+                                stripe,
+                                1.5,
+                                if dark { accent(ui) } else { color(0xffb137) },
+                            );
+                        }
+                        let center = rect.left_center() + vec2(17., 1.);
+                        if t.profile.is_none() && t.state == State::Live {
+                            icon(ui, "terminal", center + vec2(4., 0.), muted(ui));
+                        } else {
+                            p.circle_filled(
+                                center,
+                                3.5,
+                                match t.state {
+                                    State::Closed => muted(ui),
+                                    State::Live => accent(ui),
+                                    _ => ui.visuals().warn_fg_color,
+                                },
+                            );
+                        }
+                        let label = if self.tabs[..index].iter().any(|a| a.name == t.name) {
+                            format!("{}  ·  {}", t.name, t.id)
+                        } else {
+                            t.name.clone()
+                        };
+                        let x = if t.profile.is_some() { 30. } else { 40. };
+                        let text = p.with_clip_rect(rect.shrink2(vec2(24., 0.))).text(
+                            rect.left_center() + vec2(x, 1.),
+                            Align2::LEFT_CENTER,
+                            label,
+                            if active {
+                                bold(13.)
                             } else {
-                                t.name.clone()
-                            };
-                            p.with_clip_rect(r.shrink2(vec2(22., 0.))).text(
-                                r.left_center() + vec2(24., 0.),
-                                Align2::LEFT_CENTER,
-                                title,
-                                FontId::proportional(13.),
-                                ui.visuals().text_color(),
+                                FontId::proportional(13.)
+                            },
+                            ui.visuals().text_color(),
+                        );
+                        if active || resp.hovered() {
+                            let close_btn = Rect::from_center_size(
+                                pos2((text.right() + 33.).min(rect.right() - 14.), center.y),
+                                vec2(22., 22.),
                             );
-                            let x = Rect::from_center_size(
-                                r.right_center() - vec2(13., 0.),
-                                vec2(22., 25.),
-                            );
-                            let cr = ui.interact(x, ui.id().with(("x", t.id)), Sense::click());
-                            p.text(
-                                x.center(),
-                                Align2::CENTER_CENTER,
-                                "×",
-                                FontId::proportional(17.),
-                                if cr.hovered() {
+                            let x =
+                                ui.interact(close_btn, ui.id().with(("x", t.id)), Sense::click());
+                            icon(
+                                ui,
+                                "close",
+                                close_btn.center(),
+                                if x.hovered() {
                                     ui.visuals().error_fg_color
                                 } else {
                                     muted(ui)
                                 },
                             );
-                            if cr.clicked() || rr.middle_clicked() {
-                                close = Some(i)
-                            } else if rr.clicked() {
-                                pick = Some(i)
+                            if x.clicked() {
+                                close = Some(index)
                             }
-                            if active && t.terminal.has_focus() {
-                                rr.scroll_to_me(None);
-                            }
-                            rr.on_hover_text(t.title()).context_menu(|ui| {
-                                if ui.button("Duplicate session").clicked() {
-                                    duplicate = Some(t.profile.clone());
-                                    ui.close();
-                                }
-                                if ui.button("Close tab").clicked() {
-                                    close = Some(i);
-                                    ui.close();
-                                }
-                            });
                         }
-                    });
+                        if resp.clicked() {
+                            pick = Some(index)
+                        }
+                        if resp.middle_clicked() {
+                            close = Some(index)
+                        }
+                        resp.on_hover_text(t.title()).context_menu(|ui| {
+                            if ui.button("Duplicate session").clicked() {
+                                dup = Some(index);
+                                ui.close();
+                            }
+                            if ui.button("Close tab").clicked() {
+                                close = Some(index);
+                                ui.close();
+                            }
+                        });
+                    }
+                    let (slot, _) = ui.allocate_exact_size(vec2(37., TABBAR), Sense::hover());
+                    let rect = slot.shrink2(vec2(3., 5.));
+                    let b = ghost(ui, rect, "new-tab").on_hover_text("Open a session");
+                    icon(ui, "plus", rect.center(), muted(ui));
+                    add = b.clicked();
                 });
-            if small(ui, "+").on_hover_text("Open local shell").clicked() {
-                self.local(ui.ctx())
-            }
-        });
-        if let Some(i) = pick {
-            self.select(i);
-        }
+            });
+        self.scroll_tab = false;
         if let Some(i) = close {
-            self.request_close(i, ui.ctx())
-        }
-        if let Some(p) = duplicate {
-            if let Some(p) = p {
-                self.open_profile(p)
-            } else {
-                self.local(ui.ctx())
-            }
+            self.request_close(i, &ctx)
+        } else if let Some(i) = dup {
+            self.select(i);
+            self.run(Cmd::Duplicate, &ctx)
+        } else if let Some(i) = pick {
+            self.select(i)
+        } else if add {
+            self.run(Cmd::Open, &ctx)
         }
     }
-}
-fn pane(
-    ui: &mut Ui,
-    t: &mut Tab,
-    font: f32,
-    split: bool,
-    active: bool,
-    files_focus: bool,
-) -> (bool, bool) {
-    let mut focus = false;
-    let mut again = false;
-    ui.push_id(t.id, |ui| {
-        if split {
-            let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 25.), Sense::click());
-            ui.painter().text(
-                r.left_center() + vec2(10., 0.),
-                Align2::LEFT_CENTER,
-                format!("#{}   {}", t.id, t.title()),
-                FontId::monospace(12.),
-                if active { accent(ui) } else { muted(ui) },
-            );
-            if res.clicked() {
-                focus = true;
-                t.terminal.request_focus();
-            }
-        }
-        let r = ui.available_rect_before_wrap();
-        let clicked =
-            ui.is_enabled() && ui.rect_contains_pointer(r) && ui.input(|i| i.pointer.any_pressed());
-        if clicked {
-            if files_focus {
-                t.terminal.request_focus();
-            }
-            focus = true;
-        }
-        if t.state != State::Live || t.error.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(6.);
-                ui.label(t.error.as_deref().unwrap_or(match t.state {
-                    State::Closed => "Session ended",
-                    State::Verify => "Waiting for host verification",
-                    State::Connecting => "Opening session…",
-                    _ => "",
-                }));
-                if t.state == State::Closed && ui.button("Reconnect").clicked() {
-                    again = true;
-                }
-            });
-        }
-        let r = ui.available_rect_before_wrap();
-        let bg = if ui.visuals().dark_mode {
-            color(0x0e1219)
+    fn status(&self, ui: &Ui) {
+        let r = ui.max_rect();
+        if ui.visuals().dark_mode {
+            silver(ui, r)
         } else {
-            color(0xfafbfd)
-        };
-        ui.painter().rect_filled(r, 0., bg);
-        if split && active {
-            ui.painter()
-                .rect_stroke(r, 0., Stroke::new(1.0f32, accent(ui)), StrokeKind::Inside);
+            gradient(ui.painter(), r, color(0xe7edf4), color(0xdae2ec), false)
         }
-        Frame::new()
-            .inner_margin(Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                if !active || files_focus {
-                    ui.visuals_mut().disabled_alpha = 0.90;
-                    ui.disable();
+        let p = ui.painter();
+        let t = &self.tabs[self.active];
+        let ink = ui.visuals().text_color();
+        p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0f32, line(ui)));
+        let label = match t.state {
+            State::Closed => "Closed",
+            State::Connecting => "Connecting",
+            State::Verify => "Verify key",
+            State::Live if t.profile.is_some() => "SSH",
+            _ => "Local",
+        };
+        let pos = r.left_center() + vec2(34., 0.);
+        icon(
+            ui,
+            if t.profile.is_some() {
+                "lock"
+            } else {
+                "terminal"
+            },
+            pos,
+            muted(ui),
+        );
+        let endpoint = if t.profile.is_some() {
+            format!("{label} · {}", destination(t))
+        } else {
+            format!("{label} shell")
+        };
+        let view = Rect::from_min_max(
+            r.min,
+            r.left_bottom() + vec2((r.width() * 0.45).min(310.), 0.),
+        );
+        let info = p.with_clip_rect(view).text(
+            pos + vec2(13., 0.),
+            Align2::LEFT_CENTER,
+            endpoint,
+            FontId::proportional(12.),
+            ink,
+        );
+        ui.interact(
+            info.intersect(view),
+            ui.id().with("endpoint"),
+            Sense::hover(),
+        )
+        .on_hover_text(t.title());
+        let offset = info.right().min(view.right()) + 15.;
+        let divider = |x| {
+            p.vline(x, r.y_range().shrink(6.), Stroke::new(1.0f32, line(ui)));
+        };
+        divider(offset);
+        if let Some(ms) = t
+            .samples
+            .back()
+            .and_then(|m| m.response_ms)
+            .filter(|_| t.monitor && t.state == State::Live)
+        {
+            icon(ui, "signal", pos2(offset + 21., pos.y), muted(ui));
+            let label = if ms == 0 {
+                "<1 ms".to_owned()
+            } else {
+                format!("{ms} ms")
+            };
+            let rect = p.text(
+                pos2(offset + 33., pos.y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(12.),
+                ink,
+            );
+            ui.interact(rect, ui.id().with("rtt"), Sense::hover())
+                .on_hover_text("Monitor request and response, including server collection time");
+            divider(rect.right() + 15.);
+        }
+        let shell = match &t.profile {
+            Some(p) if p.address.bash => "bash",
+            Some(_) => "ssh",
+            None if cfg!(windows) => "PowerShell",
+            None => "local",
+        };
+        let width = 65. + shell.len() as f32 * 6.5;
+        let chip = box_at(r.right_top(), -13. - width, 5., width, 19.);
+        p.rect_filled(chip, 1., sunken(ui));
+        p.text(
+            chip.center(),
+            Align2::CENTER_CENTER,
+            format!("{shell}   ·   UTF-8"),
+            FontId::proportional(12.),
+            ink,
+        );
+    }
+    fn terminals(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect();
+        let dark = ui.visuals().dark_mode;
+        let edge = if dark { color(0x344359) } else { line(ui) };
+        ui.painter()
+            .rect_filled(r, 0., if dark { color(0x0c111a) } else { C::WHITE });
+        if dark {
+            ui.painter()
+                .hline(r.x_range(), r.top() + 1., Stroke::new(2.0f32, edge));
+            ui.painter()
+                .vline(r.left(), r.y_range(), Stroke::new(1.0f32, edge));
+        }
+        if self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
+            ui.disable();
+        }
+        let mut changed = None;
+        let mut retry = None;
+        let order = match self.split {
+            Some(other) if self.other_first => [Some(other), Some(self.active)],
+            _ => [Some(self.active), self.split],
+        };
+        let split = self.split.is_some();
+        let half = (r.width() / 2.).floor();
+        for (index, i) in order.into_iter().flatten().enumerate() {
+            let active = self.active == i;
+            let t = &mut self.tabs[i];
+            let area = if !split {
+                r
+            } else {
+                box_at(r.min, index as f32 * half + 1., 0., half - 1., r.height())
+            };
+            let mut pane = child(ui, ("term", t.id), area);
+            if split {
+                let bar = box_at(area.min, 0., 0., area.width(), 25.);
+                pane.painter()
+                    .rect_filled(bar, 0., pane.visuals().panel_fill);
+                pane.painter().hline(
+                    bar.x_range(),
+                    bar.bottom(),
+                    Stroke::new(1.0f32, if active { accent(&pane) } else { edge }),
+                );
+                pane.painter().text(
+                    bar.left_center() + vec2(12., 0.),
+                    Align2::LEFT_CENTER,
+                    format!("#{}   {}", t.id, t.title()),
+                    FontId::monospace(12.),
+                    if active { accent(&pane) } else { muted(&pane) },
+                );
+            }
+            if pane.is_enabled()
+                && pane.rect_contains_pointer(area)
+                && pane.input(|i| i.pointer.any_pressed())
+            {
+                changed = Some(i);
+                if !active || self.files_focus {
+                    t.terminal.request_focus();
                 }
-                t.terminal.set_font_size(font);
-                for e in t.terminal.show(ui) {
-                    t.handle(e)
-                }
-            });
-    });
-    (focus, again)
+            }
+            let (dx, dy) = if split {
+                (14., 37.)
+            } else {
+                (26., if dark { 21. } else { 19. })
+            };
+            let mut body = child(
+                &mut pane,
+                "body",
+                box_at(
+                    area.min,
+                    dx,
+                    dy,
+                    area.width() - dx - 12.,
+                    area.height() - dy - 9.,
+                ),
+            );
+            if t.state != State::Live || t.error.is_some() {
+                body.horizontal_wrapped(|ui| {
+                    ui.label(t.error.as_deref().unwrap_or(match t.state {
+                        State::Closed => "Session ended",
+                        State::Verify => "Waiting for host verification",
+                        State::Connecting => "Opening session…",
+                        _ => "",
+                    }));
+                    if t.state == State::Closed && ui.button("Reconnect").clicked() {
+                        retry = Some(i);
+                    }
+                });
+            }
+            if !active || self.files_focus {
+                body.visuals_mut().disabled_alpha = 0.96;
+                body.disable();
+            }
+            t.terminal
+                .set_font_size((self.work.settings.font - if split { 2. } else { 0. }).max(10.));
+            for event in t.terminal.show(&mut body) {
+                t.handle(event)
+            }
+        }
+        if let Some(i) = changed {
+            if i != self.active {
+                self.select(i)
+            }
+            self.files_focus = false;
+        }
+        if let Some(i) = retry {
+            self.reconnect(i, ui.ctx());
+        }
+    }
 }

@@ -19,12 +19,17 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
+        Self::fixture(false).0
+    }
+
+    fn fixture(backup: bool) -> (Self, Option<String>) {
         let secret = Uuid::new_v4().to_string();
         let python = std::env::var_os("HOPTERM_TEST_PYTHON").unwrap_or_else(|| "python".into());
         let mut child = Process::new(python)
             .arg("-u")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ssh-smoke.py"))
             .env("HOPTERM_TEST_PASSWORD", &secret)
+            .env("HOPTERM_TEST_BACKUP", if backup { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -45,12 +50,16 @@ impl Server {
         };
         let port = field("port").parse().unwrap();
         let fingerprint = field("fingerprint").to_owned();
-        Self {
-            child,
-            port,
-            fingerprint,
-            secret,
-        }
+        let token = backup.then(|| field("token").to_owned());
+        (
+            Self {
+                child,
+                port,
+                fingerprint,
+                secret,
+            },
+            token,
+        )
     }
 
     fn open(&self, known: Option<String>, monitor: bool) -> Session {
@@ -145,6 +154,45 @@ fn transfer(
         unreachable!()
     };
     error.map_or(Ok(bytes), Err)
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn backup_channels_are_bound_to_one_authenticated_tab() {
+    use hopterm_backup::{generate_recovery_code, restore_via, upload_via};
+    use hopterm_ssh::BackupRoute;
+
+    let (server, token) = Server::fixture(true);
+    let token = token.unwrap();
+    let session = server.open(Some(server.fingerprint.clone()), false);
+    until(&session, |e| matches!(e, Event::Connected));
+    let route = || BackupRoute::request(|cmd| session.tx.send(cmd).unwrap());
+    let code = generate_recovery_code().unwrap();
+    let bytes = b"ssh-private-marker".repeat(16_384);
+    let mut put = route();
+    assert_eq!(upload_via(|| put.open(), &token, &code, &bytes), Ok(1));
+    assert!(put.open().is_err());
+    let mut get = route();
+    let restored = restore_via(|| get.open(), &token, &code, None).unwrap();
+    assert!(restored == bytes);
+    let wrong = generate_recovery_code().unwrap();
+    assert!(restore_via(|| route().open(), &token, &wrong, Some(1)).is_err());
+
+    session
+        .tx
+        .send(Command::Input(b"echo still-live\r".to_vec()))
+        .unwrap();
+    sees(&session, "still-live");
+    session.tx.send(Command::Close).unwrap();
+    until(&session, |e| matches!(e, Event::Closed));
+    assert!(get.open().is_err());
+
+    let restricted = Server::start();
+    let other = restricted.open(Some(restricted.fingerprint.clone()), false);
+    until(&other, |e| matches!(e, Event::Connected));
+    let mut denied = BackupRoute::request(|cmd| other.tx.send(cmd).unwrap());
+    assert!(denied.open().is_err());
+    other.tx.send(Command::Close).unwrap();
 }
 
 #[test]

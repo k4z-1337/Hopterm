@@ -9,13 +9,13 @@
   &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">Feature research</a> · <a href="docs/architecture.md">Rust architecture</a>
 </p>
 
-HopTerm is an open-source Rust terminal for working with several servers at once. Open a local shell or a pair of SSH sessions, check which host is busy and pull a log from the current directory without leaving the terminal.
+HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a local shell or connect over SSH. The remote file explorer follows your working directory, and the graphs show the load on the server you're using.
 
-**Desktop alpha** · Try it with disposable accounts and files. The [security model](docs/security.md) and recovery flow still need independent review. CI produces development snapshots. There is no signed installer or stable release yet.
+![HopTerm on Windows with an SSH terminal, the server’s current folder and live resource charts](design/desktop.png)
 
-![Two live SSH panes with a single server folder and CPU, memory, disk and network graphs](design/desktop.png)
+*Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png)
 
-*Windows desktop smoke test using two connections to a disposable SSH server. The active pane controls the explorer and graphs. The test server supplies sample metrics.*
+**Desktop alpha** · Use test accounts and disposable files. The [security model](docs/security.md) and recovery flow still need independent review. CI produces development snapshots. There is no signed installer or stable release yet.
 
 ## Run the desktop app
 
@@ -27,27 +27,27 @@ cargo run --locked -p hopterm
 
 Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a commit you trust and download the `native-…` artifact matching your system. Extract the archive inside it. [Builds and releases](docs/releases.md) covers Windows x64, Linux x64, Apple Silicon and Intel Mac builds.
 
-## Try two sessions
+## Try it
 
-1. **Open a shell.** Work locally without a network or add an SSH profile. Connect with a password, key file or the first identity in your OpenSSH agent. Compare the SSH fingerprint with a trusted source before accepting it. Open another tab or split the view.
-2. **Watch the host.** On a Linux server, [live resources](docs/resources.md) reads CPU, memory, root filesystem usage and network rates over the existing SSH connection. The readings belong to the SSH tab even if you run another `ssh` inside that shell.
-3. **Follow the shell.** With Bash integration enabled, change directories in the terminal. The single [remote file explorer](docs/transfers.md) follows each tab independently. Open a folder manually to pin it. Check **Follow terminal** to catch up.
-4. **Move a file.** Drop local files or folders into Files, or focus the list and paste copied files with Ctrl+V or ⌘V. Check the destination before uploading. Use **Download** to save locally or **Copy file** to stage a copy for the OS file manager. Outgoing drag uses staged copies on Windows, macOS and supported Wayland desktops. On X11, use Copy file or Download. Native file dialogs are the fallback when a gesture is unavailable.
-5. **Choose what to save.** Enter passwords each time, explicitly use the OS credential store or set up the [optional master-password vault](crates/hopterm-vault). We strongly recommend a master password for saved credentials. The [backup guide](docs/backup.md) covers encrypted files and a self-hosted SQLite service reached through an SSH tunnel. Passwords are opt-in per profile.
+**Connect.** Choose **Session → New SSH connection**. Use a password, a key file or the first identity in your OpenSSH agent. Verify the fingerprint with a trusted source before accepting it. Press **Ctrl+K** to search commands, saved hosts and open tabs. On macOS, use ⌘ in place of Ctrl for these shortcuts.
+
+**Compare two servers.** Open another tab and press **Ctrl+Shift+D** to split the view. Click either pane to switch the [live resources](docs/resources.md) and file list. On Linux hosts you can see CPU, memory, root filesystem usage and network rates. To find a line in terminal history, press **Ctrl+Shift+F**. Enter moves to an older match, Shift+Enter to a newer one.
+
+**Fetch or upload a file.** With Bash integration enabled, try `cd` in the shell. The [remote explorer](docs/transfers.md) follows that tab. Browse manually to pin a folder and recheck **Follow terminal** to catch up. Drag in local files or folders, or click the list and paste copied files with Ctrl+V. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
+
+## Save and restore
+
+Passwords are optional. We recommend the [master-password vault](crates/hopterm-vault) if you save them. You can also explicitly choose the OS keychain or enter a password each time.
+
+**Tools → Backups** creates encrypted snapshots of profiles and appearance settings. Include passwords individually if needed. Save to a file or connect to a [self-hosted SQLite service](docs/backup.md) through a verified SSH tab. Confirm the server in **SSH session** to skip manual port forwarding. Keep the recovery code separately.
 
 ## Connect an agent
 
-Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a CI archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool.
+Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a CI archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool. An operator can opt in to restarts of specific per-user services. Each restart needs a separate confirmation on the operator’s desktop.
 
 ## Explore the design study
 
-These images show the separate **browser prototype**. Open [design/index.html](design/index.html) from an extracted checkout to explore the layout offline.
-
-![Dark design study with one remote file explorer beside the terminal and live resource graphs](design/terminal.png)
-
-In the simulated prompt, try `cd logs` and `cd ..`. Pin a folder, switch hosts or try the light theme. The preview keeps selected file references in the browser and can create local downloads. It never executes shell commands, requests credentials or sends files to a server.
-
-![Pinned remote path in the light design study while the shell changes directory](design/explorer.png)
+The separate [browser prototype](design/index.html) runs offline from an extracted checkout. Try `cd logs` at its simulated prompt. It never executes commands or sends files to a server. Browser downloads can create local copies. See the original [dark](design/terminal.png) and [light](design/explorer.png) studies.
 
 ## Contributing
 

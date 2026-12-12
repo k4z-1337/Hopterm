@@ -60,25 +60,33 @@ impl Write for Stream {
     }
 }
 
-pub fn write(io: &mut Stream, bytes: &[u8]) -> Result<()> {
+pub fn write(io: &mut impl Write, bytes: &[u8]) -> Result<()> {
     io.write_all(bytes).map_err(|_| DISCONNECTED)
 }
 
-pub fn read<const N: usize>(io: &mut Stream) -> Result<[u8; N]> {
+pub fn read<const N: usize>(io: &mut impl Read) -> Result<[u8; N]> {
     let mut buf = [0; N];
     io.read_exact(&mut buf).map_err(|_| DISCONNECTED)?;
     Ok(buf)
 }
 
-pub fn connect(port: u16, token: &str, operation: u8) -> Result<Stream> {
+pub fn loopback(port: u16) -> Result<Stream> {
     if port == 0 {
         return Err("Enter a local port from 1 through 65535.");
     }
-    let key = crypto::decode(token, crypto::TOKEN)?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|_| "Cannot reach the backup service. Check the local SSH forward.")?;
-    let mut io = Stream::new(sock);
+    Ok(Stream::new(sock))
+}
+
+pub fn connect<S: Read + Write>(
+    open: impl FnOnce() -> Result<S>,
+    token: &str,
+    operation: u8,
+) -> Result<S> {
+    let key = crypto::decode(token, crypto::TOKEN)?;
+    let mut io = open()?;
     write(&mut io, MAGIC)?;
     write(&mut io, &[operation])?;
     write(&mut io, &key[..])?;
@@ -86,7 +94,7 @@ pub fn connect(port: u16, token: &str, operation: u8) -> Result<Stream> {
     Ok(io)
 }
 
-pub fn status(io: &mut Stream) -> Result<()> {
+pub fn status(io: &mut impl Read) -> Result<()> {
     match read::<1>(io)?[0] {
         0 => Ok(()),
         DENIED => Err("Access denied. Check the server token."),
@@ -106,19 +114,19 @@ pub fn check_revision(n: u64) -> Result<()> {
     }
 }
 
-pub fn read_revision(io: &mut Stream) -> Result<u64> {
+pub fn read_revision(io: &mut impl Read) -> Result<u64> {
     let n = u64::from_be_bytes(read(io)?);
     check_revision(n)?;
     Ok(n)
 }
 
-pub fn send_blob(io: &mut Stream, bytes: &[u8]) -> Result<()> {
+pub fn send_blob(io: &mut impl Write, bytes: &[u8]) -> Result<()> {
     crypto::revision(bytes)?;
     write(io, &(bytes.len() as u32).to_be_bytes())?;
     write(io, bytes)
 }
 
-pub fn read_blob(io: &mut Stream) -> Result<Vec<u8>> {
+pub fn read_blob(io: &mut impl Read) -> Result<Vec<u8>> {
     let n = u32::from_be_bytes(read(io)?) as usize;
     if !(crypto::MIN_BYTES..=crypto::MAX_BYTES).contains(&n) {
         return Err(PROTOCOL);

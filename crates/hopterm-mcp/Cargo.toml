@@ -4,9 +4,15 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 publish = false
-description = "Read-only HopTerm tools for local MCP clients over stdio"
+description = "Local HopTerm MCP tools with optional per-request desktop approval"
+
+[features]
+default = ["local-approval"]
+local-approval = ["dep:eframe", "dep:uuid"]
 
 [dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
 hopterm-resources = { path = "../hopterm-resources" }
 rmcp = { version = "3.13.0", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }

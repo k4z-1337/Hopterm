@@ -52,7 +52,7 @@ target/release/hopterm --smoke-test local-smoke
 python scripts/desktop-smoke.py target/release/hopterm ssh-smoke
 ```
 
-Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions. Inspect screenshots for sensitive information before sharing.
+Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions to check prompt following and a file round trip. It also captures the light theme, split panes, connection editor, settings, backups and command palette. Inspect screenshots for sensitive information before sharing.
 
 Review the macOS runners before [GitHub begins deprecating both images in August 2027](https://github.com/actions/runner-images/issues/15456).
 

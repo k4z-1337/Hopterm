@@ -203,6 +203,72 @@ async fn handshake_and_per_request_metadata() {
     client.finish().await;
 }
 
+#[cfg(feature = "local-approval")]
+#[tokio::test]
+async fn restart_is_discoverable_only_by_policy_and_never_accepts_an_mcp_approval() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("approval-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let fixture = Fixture(dir);
+    let ssh = fixture
+        .0
+        .join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+    let policy = fixture.0.join("policy.json");
+    let key = fixture.0.join("marker-private.pub");
+    fs::write(&ssh, "inert stand-in").unwrap();
+    fs::write(&key, "ssh-ed25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let config = json!({"ssh":ssh,"hosts":[{
+        "alias":"lab","host":"marker-private.invalid","user":"worker",
+        "port":22,"identity":key,"services":["status.service"],
+        "restart_user_services":["worker.service"]
+    }]});
+    fs::write(&policy, config.to_string()).unwrap();
+    #[cfg(unix)]
+    for path in [&policy, &key] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut client = Client::configured(Some(&policy));
+    client.initialize("2025-11-25").await;
+    let name = "hopterm_restart_user_service";
+    let list = client.call("tools/list", json!({})).await;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(tool["annotations"]["destructiveHint"], true);
+    assert_eq!(tool["annotations"]["idempotentHint"], false);
+    assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    let hosts = client
+        .call("tools/call", json!({"name":"hopterm_hosts"}))
+        .await;
+    assert_eq!(
+        hosts["result"]["structuredContent"]["hosts"][0]["restart_user_services"],
+        json!(["worker.service"])
+    );
+    for field in ["approved", "nonce", "command"] {
+        let mut args = json!({"alias":"lab","service":"worker.service"});
+        args[field] = json!("marker-private");
+        let reply = client
+            .call("tools/call", json!({"name":name, "arguments":args}))
+            .await;
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+    for unit in ["status.service", "worker.service;id", "*.service"] {
+        let reply = client
+            .call(
+                "tools/call",
+                json!({"name":name,"arguments":{"alias":"lab","service":unit}}),
+            )
+            .await;
+        assert_eq!(reply["result"]["isError"], true);
+    }
+    client.finish().await;
+}
+
 // Build a tiny, native stand-in so the same test exercises Windows, macOS and
 // Linux process spawning. Only the absolute path in the test policy is used.
 const STUB: &str = r#"

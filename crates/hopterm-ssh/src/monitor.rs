@@ -6,7 +6,7 @@ use crate::{
 };
 use hopterm_resources::{Cpu, Memory, Network, root_used_percent};
 use russh::ChannelMsg;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::{
     sync::oneshot,
     time::{self, timeout},
@@ -94,10 +94,14 @@ async fn collect(channel: &mut Stream, events: &Events) -> Outcome<()> {
     loop {
         every.tick().await;
         let disk = index == 0;
+        let started = Instant::now();
         let raw = timeout(DEADLINE, sample(channel, disk))
             .await
             .map_err(|_| OFFLINE)??;
-        let reading = history.parse(&raw, disk).ok_or(OFFLINE)?;
+        let received = Instant::now();
+        let mut reading = history.parse(&raw, disk).ok_or(OFFLINE)?;
+        reading.sampled_at = Some(received);
+        reading.response_ms = Some(received.duration_since(started).as_millis() as u64);
         events.send(Event::Metrics(reading)).map_err(|_| OFFLINE)?;
         index = (index + 1) % 15;
     }
@@ -140,6 +144,7 @@ struct History {
     up: String,
     net: String,
     disk: Option<u64>,
+    disk_total_kib: Option<u64>,
 }
 impl History {
     fn parse(&mut self, raw: &str, disk: bool) -> Option<Metrics> {
@@ -159,6 +164,17 @@ impl History {
         }
         if disk {
             self.disk = root_used_percent(df);
+            // df -Pk reports total 1024-byte blocks five fields from the end.
+            // Read from the right only after validating the entire root record.
+            self.disk_total_kib = self.disk.and_then(|_| {
+                df.lines()
+                    .last()?
+                    .split_ascii_whitespace()
+                    .rev()
+                    .nth(4)?
+                    .parse()
+                    .ok()
+            });
         }
         let rates = if let (Some(current), Some(previous)) =
             (Network::parse(up, net), Network::parse(&self.up, &self.net))
@@ -179,9 +195,11 @@ impl History {
             used_kib: memory.map(|v| v.used_kib),
             total_kib: memory.map(|v| v.total_kib),
             disk: self.disk,
+            disk_total_kib: self.disk_total_kib,
             interface: self.interface.clone(),
             rx: rates.map(|r| r.rx_bytes_per_second),
             tx: rates.map(|r| r.tx_bytes_per_second),
+            ..Metrics::default()
         })
     }
 }
@@ -205,6 +223,14 @@ mod tests {
         assert_eq!(second.cpu, Some(25.));
         assert_eq!(second.rx, Some(5.));
         assert_eq!(second.disk, Some(50));
+        assert_eq!(second.disk_total_kib, Some(10));
+        let named = frame.replace("root 10 5 5", "disk with spaces 83886080 41943040 41943040");
+        assert_eq!(
+            history.parse(&named, true).unwrap().disk_total_kib,
+            Some(83886080)
+        );
+        let invalid = frame.replace("50% /", "50% /home");
+        assert_eq!(history.parse(&invalid, true).unwrap().disk_total_kib, None);
         assert!(history.parse("banner\n", true).is_none());
     }
 }

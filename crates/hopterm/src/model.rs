@@ -29,7 +29,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Midnight,
-            font: 15.,
+            font: 16.,
         }
     }
 }

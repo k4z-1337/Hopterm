@@ -3,9 +3,11 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
 };
+mod backup;
 mod connection;
 mod files;
 mod monitor;
+pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::connect;
 
 type Outcome<T> = Result<T, &'static str>;
@@ -105,6 +107,7 @@ pub enum Command {
         rows: u32,
     },
     Monitor(bool),
+    Backup(BackupRequest),
     List(String),
     /// Create a new remote directory. The parent must already exist.
     Mkdir(String),
@@ -163,10 +166,15 @@ pub struct Entry {
 
 #[derive(Debug, Default, Clone)]
 pub struct Metrics {
+    /// Local monotonic timestamp when the complete response arrived.
+    pub sampled_at: Option<std::time::Instant>,
+    /// Elapsed milliseconds, including collection on the server. Zero means less than 1 ms.
+    pub response_ms: Option<u64>,
     pub cpu: Option<f64>,
     pub used_kib: Option<u64>,
     pub total_kib: Option<u64>,
     pub disk: Option<u64>,
+    pub disk_total_kib: Option<u64>,
     pub interface: Option<String>,
     pub rx: Option<f64>,
     pub tx: Option<f64>,

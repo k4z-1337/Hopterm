@@ -23,7 +23,7 @@ The desktop keeps hostnames, usernames, selected key paths, preferences and loca
 
 ## Automation boundary
 
-Keep [MCP](mcp.md) opt-in and separate from the vault. Use a dedicated, least-privileged SSH identity. Allow only named hosts, approved health checks and specific service lookups. The client receives no passwords, private keys or arbitrary shell access.
+Keep [MCP](mcp.md) opt-in and separate from the vault. Use a dedicated, least-privileged SSH identity. Allow only named hosts, approved health checks and specific service lookups by default. The optional per-host `restart_user_services` list enables `hopterm_restart_user_service` only for the named per-user systemd units. Each attempt requires a fresh desktop confirmation. Leave this list empty on unattended systems. The client receives no passwords, private keys or arbitrary shell access.
 
 ## Before production use
 

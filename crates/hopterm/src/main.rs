@@ -1,9 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod actions;
 mod backup;
+mod chrome;
 mod dialogs;
 mod files;
 #[cfg(target_os = "linux")]
 mod linux_drag;
+mod metrics;
 mod model;
 mod session;
 mod smoke;
@@ -28,6 +31,7 @@ fn main() -> eframe::Result {
         .with_inner_size([1280., 784.])
         .with_min_inner_size([860., 560.])
         .with_drag_and_drop(true)
+        .with_decorations(!cfg!(windows))
         .with_icon(egui::IconData {
             width: icon.width(),
             height: icon.height(),
@@ -59,6 +63,9 @@ struct App {
     files: bool,
     files_focus: bool,
     sidebar: bool,
+    sidebar_width: Option<f32>,
+    collapsed: bool,
+    scroll_tab: bool,
     filter: String,
     dialog: Option<Dialog>,
     notice: Option<(String, Instant)>,
@@ -76,10 +83,24 @@ impl App {
             directories::ProjectDirs::from("org", "HopTerm", "HopTerm")
                 .map(|d| d.config_dir().to_owned())
         });
+        let mut app = Self::open(ctx, dir);
+        if app.fatal.is_none() {
+            if let Some(mut probe) = smoke {
+                probe.start(&mut app, ctx);
+                app.smoke = Some(probe);
+            } else {
+                app.local(ctx);
+            }
+        }
+        app
+    }
+    fn open(ctx: &Context, dir: Option<std::path::PathBuf>) -> Self {
         let (store,work,fatal)=match dir.and_then(|dir|Store::open(&dir).ok()){
-   Some((s,w))=>(Some(s),w,None),
-   None=>(None,Workspace::default(),Some("Cannot open the workspace. Check if HopTerm is already running, or check permissions and workspace.json. No files were replaced.".into()))
-  };
+            Some((store,settings))=>(Some(store),settings,None),
+            None=>(None,Workspace::default(),Some(
+                "Cannot open the workspace. Close any older HopTerm window first, then check permissions and workspace.json. No files were replaced.".into()
+            )),
+        };
         let vault = work
             .header
             .as_ref()
@@ -105,7 +126,7 @@ impl App {
             ),
             egui::TextureOptions::LINEAR,
         );
-        let mut app = Self {
+        Self {
             store,
             work,
             vault,
@@ -119,6 +140,9 @@ impl App {
             files: false,
             files_focus: false,
             sidebar: true,
+            sidebar_width: None,
+            collapsed: false,
+            scroll_tab: true,
             filter: String::new(),
             dialog: None,
             notice: None,
@@ -128,16 +152,7 @@ impl App {
             logo,
             #[cfg(target_os = "linux")]
             linux: Default::default(),
-        };
-        if app.fatal.is_none() {
-            if let Some(mut probe) = smoke {
-                probe.start(&mut app, ctx);
-                app.smoke = Some(probe);
-            } else {
-                app.local(ctx);
-            }
         }
-        app
     }
     fn save(&mut self) -> bool {
         if self
@@ -172,6 +187,7 @@ impl App {
             self.other_first = !self.other_first;
         }
         self.active = i;
+        self.scroll_tab = true;
         self.files_focus = false;
         self.files = self.tabs[i].profile.is_some();
         self.tabs[i].terminal.request_focus();
@@ -249,6 +265,31 @@ impl App {
             self.dialog = Some(Dialog::Editor(Box::new(edit)));
         }
     }
+    fn reconnect(&mut self, index: usize, ctx: &Context) {
+        if self.tabs[index].state != State::Closed {
+            return;
+        }
+        let Some(p) = self.tabs[index].profile.clone() else {
+            self.serial += 1;
+            self.tabs[index] = Tab::local(self.serial, ctx);
+            self.select(index);
+            return;
+        };
+        let saved = self
+            .work
+            .hosts
+            .iter()
+            .find(|h| h.id == p.id && h.address.target() == p.address.target())
+            .cloned();
+        let persist = saved.is_some();
+        let mut editor = Editor::new(saved.unwrap_or(p));
+        editor.save = persist;
+        editor.reconnect = Some(self.tabs[index].id);
+        if let Err(msg) = self.connect(&mut editor) {
+            editor.message = msg.into();
+            self.dialog = Some(Dialog::Editor(Box::new(editor)));
+        }
+    }
     fn connect(&mut self, e: &mut Editor) -> Result<()> {
         let mut p = e.profile.clone();
         p.address.normalize()?;
@@ -306,7 +347,22 @@ impl App {
             }
             self.save_profile(updated);
         }
-        self.add(Tab::ssh(self.serial + 1, p, key, auth, pending));
+        let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending);
+        if let Some(i) = self.tabs.iter().position(|old| {
+            e.reconnect == Some(old.id)
+                && old.state == State::Closed
+                && old.title() == fresh.title()
+                && (old.files.jobs.is_empty() || old.key.is_some() && old.key == fresh.key)
+        }) {
+            // Only the same verified endpoint can retry the old transfer queue.
+            // A new terminal and session id invalidate all old input and gestures.
+            fresh.files.recover(&mut self.tabs[i].files);
+            self.serial = fresh.id;
+            self.tabs[i] = fresh;
+            self.select(i);
+        } else {
+            self.add(fresh);
+        }
         Ok(())
     }
     fn authenticate(&mut self, i: usize, accept: bool) {
@@ -437,6 +493,9 @@ impl eframe::App for App {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("HopTerm");
                 ui.label(reason);
+                if ui.button("Close window").clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
                 if self.store.is_some() && ui.button("Retry save").clicked() && self.save() {
                     self.fatal = None;
                 }
@@ -477,9 +536,23 @@ impl eframe::App for App {
         }
         self.window(ctx, frame);
         self.dialogs(ctx);
+        if let Some((message, _)) = &self.notice {
+            egui::Area::new(egui::Id::new("notice"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-14., -38.])
+                .show(ctx, |ui| {
+                    ui.set_max_width(440.);
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(message);
+                    });
+                });
+        }
         if let Some(mut smoke) = self.smoke.take() {
             smoke.update(self, ctx);
             self.smoke = Some(smoke);
         }
     }
 }
+
+#[cfg(test)]
+mod ui_tests;

@@ -6,7 +6,7 @@ HopTerm works offline. A manual backup can go to a local file or to a private se
 
 ## Make a local backup first
 
-1. Open **Backup** and choose **Encrypted file**. All saved profiles and appearance settings are included. Passwords are excluded by default.
+1. Open **Tools → Backups** and choose **Encrypted file**. All saved profiles and appearance settings are included. Passwords are excluded by default.
 2. Choose **Generate** for a new recovery code or enter an existing one. Store it separately from your backup, for example in an independent password manager. Keep track of which code belongs to which snapshots. Generating another code leaves older snapshots encrypted under their original code. Check **Saved separately** once you have a safe copy.
 3. If needed, select individual saved passwords. An encrypted vault must be unlocked to export its entries. Prompt-only passwords and agent credentials are never included.
 4. Choose **Create backup** and a **new** local filename ending in `.hopbackup`. HopTerm encrypts on the desktop, writes the file, then reads it back and compares the decrypted bytes with the original. Keep the code until you have successfully restored the backup.
@@ -33,19 +33,27 @@ docker compose exec backup hopterm-backup pair
 
 The last command prints the sole active **server token**. Protect it from logs and screen sharing. This is a long-lived bearer credential for reading and appending encrypted snapshots. Running `pair` again invalidates the old token for everyone. The server saves only its hash.
 
-On your **desktop**, first verify the SSH host key through a trusted channel and enroll it in OpenSSH's known hosts. Start [local forwarding](https://man.openbsd.org/ssh#L) and keep the terminal open.
+## Use your active SSH tab
+
+1. Connect to the backup server in HopTerm and verify its host key through a trusted channel. Keep that SSH tab active.
+2. Open **Tools → Backups → SSH session**. Check the username, server and tab shown. Confirm permission to send the server token for this operation.
+3. Enter the server token and your recovery code. Select passwords individually if needed and choose **Create backup**. HopTerm reads back and decrypts the new revision before reporting success. Record the revision separately. If the connection drops, inspect history before retrying.
+
+HopTerm opens a [direct SSH channel](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2) only to `127.0.0.1:8741` on that server. The account must allow forwarding to this destination, which an administrator can restrict with [PermitOpen](https://man.openbsd.org/sshd_config#PermitOpen). No second login, shell command or local listener is required. Changing tabs or losing trust invalidates approval. HopTerm never redirects the operation to a different tab or port. The backup service receives the bearer token and encrypted snapshot. The recovery code stays on your device.
+
+### Alternative for an existing local forward
+
+If you prefer OpenSSH, first verify the SSH host key and enroll it in OpenSSH's known hosts. Start [local forwarding](https://man.openbsd.org/ssh#L) and keep the terminal open.
 
 ```sh
 ssh -NT -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -L 127.0.0.1:8741:127.0.0.1:8741 user@backup.example.org
 ```
 
-Replace the login and hostname. If the local port is busy, change the first `8741` and use that port in HopTerm. Check that SSH [started the listener](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) successfully before entering the token. The desktop client connects only to IPv4 loopback. Its binary protocol carries the bearer token in cleartext inside the [SSH tunnel](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2). Both endpoints and the listener must be trustworthy. Never publish the backup port publicly.
-
-Choose **Remote database**, enter the local port, token and recovery code, then select **Create backup**. HopTerm fetches and decrypts the new revision before reporting success. Record its revision separately. If the connection drops, inspect history before retrying. The server may already have committed the upload.
+Replace the login and hostname. If the local port is busy, change the first `8741` and use that port in HopTerm. Check that SSH [started the listener](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) successfully before entering the token. Choose **Local port** in HopTerm, confirm the local port, then enter the token and recovery code. The binary protocol carries the bearer token in cleartext inside the SSH tunnel. Both endpoints and the listener must be trustworthy. Never publish the backup port publicly.
 
 ## Restore and maintain history
 
-On a second computer, establish fresh verified SSH access, use `pair` to rotate the token, and start the tunnel. Restore with the new token and the **original recovery code**. A local file or server export needs only its recovery code. For a remote restore, use **Restore revision** to select an exact snapshot or 0 for the latest. Choose **Preview restore** and check the list. **Import profiles** appends new entries and applies the saved theme and text size. Existing profiles and trusted fingerprints stay in place. Repeated imports can create duplicates. Password import is a separate checkbox. Set up and unlock the vault first to import into it. Without a vault the checkbox explicitly selects the OS keyring. Reconnect key files and verify SSH fingerprints independently before logging in. A restored password must still match its intended host key. Losing all copies of a recovery code makes those backups unrecoverable.
+On a second computer, establish fresh verified SSH access, use `pair` to rotate the token, and select **SSH session** or your existing **Local port** forward. Restore with the new token and the **original recovery code**. A local file or server export needs only its recovery code. For a remote restore, use **Restore revision** to select an exact snapshot or 0 for the latest. Choose **Preview restore** and check the list. **Import profiles** appends new entries and applies the saved theme and text size. Existing profiles and trusted fingerprints stay in place. Repeated imports can create duplicates. Password import is a separate checkbox. Set up and unlock the vault first to import into it. Without a vault the checkbox explicitly selects the OS keyring. Reconnect key files and verify SSH fingerprints independently before logging in. A restored password must still match its intended host key. Losing all copies of a recovery code makes those backups unrecoverable.
 
 Run these administrative commands from `deploy/backup` on the server. Substitute a real revision for `3` and choose unused filenames.
 
@@ -71,4 +79,4 @@ The [client](../crates/hopterm-backup/src/crypto.rs) generates an independent 25
 
 [RustCrypto XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) authenticates the format version, revision and [fresh 24-byte nonce](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) with each snapshot. The server sees timing, sizes and revision numbers. A malicious server can replay or withhold valid snapshots, and a stolen token can append unusable ones. An independent record of the expected revision helps detect rollback. Keep credentials and payloads out of [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
 
-Run `cargo test --locked -p hopterm-backup` to exercise file and loopback SQLite round trips, tamper rejection, restart, token rotation and revocation. Before relying on a deployment, test recovery after container recreation, a failed upload and loss of the original desktop.
+Run `cargo test --locked -p hopterm-backup` to exercise file and loopback SQLite round trips, tamper rejection, restart, token rotation and revocation. The [SSH loopback test](../crates/hopterm-ssh/tests/loopback.rs) uses an isolated fixture to test upload, readback, restore, disconnect and refused forwarding. Before relying on a deployment, test recovery after container recreation, a failed upload and loss of the original desktop.
