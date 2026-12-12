@@ -1,6 +1,28 @@
 # Builds and releases
 
-**Current scope** · CI builds and tests the [Rust workspace](../Cargo.toml), including the [MCP server](mcp.md), [vault](security.md), [transfer planner](transfers.md) and [resource calculations](resources.md). The [workspace preview](../design/index.html) runs in a browser. Desktop binaries and installers are still planned.
+## Try a CI snapshot
+
+Sign into GitHub and open a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a trusted commit on the main branch. Under [Artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts), download the entry for your system. Extract the download and then unpack the archive inside it. Snapshots expire after seven days.
+
+| CI runner | Artifact | Open after extraction |
+| --- | --- | --- |
+| Ubuntu 24.04 x64 | `native-x86_64-unknown-linux-gnu` | `./hopterm` from the extracted tarball |
+| Windows Server 2025 x64 | `native-x86_64-pc-windows-msvc` | `hopterm.exe` from the ZIP |
+| macOS 15 Apple Silicon | `native-aarch64-apple-darwin` | `HopTerm.app` from the extracted tarball |
+| macOS 15 Intel | `native-x86_64-apple-darwin` | `HopTerm.app` from the extracted tarball |
+
+The [packager](../scripts/package.py) names snapshots `hopterm-snapshot-<12-character-commit>-<target>` and includes the desktop, [MCP server](mcp.md), both licenses, README, icon, MCP and [security](security.md) guides. Full documentation lives in the source tree. These are alpha builds without developer signing. The Mac bundle has an ad hoc signature only and lacks notarization. If system policy blocks a build, use a trusted source checkout. The [backup server](backup.md) is built separately.
+
+## Build the desktop
+
+Install [stable Rust](https://rustup.rs/). On Windows install the [MSVC tools and Windows SDK](https://rust-lang.github.io/rustup/installation/windows-msvc.html). On macOS install the Xcode Command Line Tools. Ubuntu 24.04 builders can use the windowing libraries from [CI](../.github/workflows/ci.yml).
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri
+```
+
+From the project root on any desktop, use `cargo run --locked -p hopterm` for development or `cargo build --release --locked -p hopterm -p hopterm-mcp` for optimized binaries. The [Rust workspace](../Cargo.toml) uses the committed lockfile. The [browser preview](../design/index.html) is independent.
 
 ## Run the checks
 
@@ -12,17 +34,25 @@ rustup component add --toolchain stable rustfmt clippy
 cargo +stable fmt --all -- --check
 cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 cargo +stable test --locked --workspace
-cargo +stable build --locked --workspace
+cargo +stable build --release --locked -p hopterm -p hopterm-mcp
 ```
 
 Pushes and pull requests run [offline checks](../scripts/check_repo.py) for required files, local links, PNG signatures and common private key headers. Linux checks formatting. All four [native runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) run Clippy, tests and builds with the committed lockfile.
 
-| Runner | Architecture | Future draft archive |
-| --- | --- | --- |
-| Ubuntu 24.04 | x86-64 | `.tar.gz` |
-| Windows Server 2025 | x86-64 | `.zip` |
-| macOS 15 | Apple Silicon | `.tar.gz` |
-| macOS 15 Intel | x86-64 | `.tar.gz` |
+The Linux job also installs `python3-venv`, `xauth` and `xvfb`. It runs the SSH integration suite and exercises the native desktop with local and SSH shells under Xvfb. Each desktop run has a 45-second timeout and must produce a screenshot. [Resource calculations](resources.md) have deterministic fixtures. The [backup tests](../crates/hopterm-backup/tests/roundtrip.rs) use an isolated SQLite database on loopback.
+
+## Smoke-test the desktop
+
+Run the [SSH and SFTP integration tests](../crates/hopterm-ssh/tests/loopback.rs) separately. In an activated disposable Python environment, install AsyncSSH and run the ignored test suite. Set `HOPTERM_TEST_PYTHON` to that interpreter's full path if it is not named `python`. The [fixture](../scripts/ssh-smoke.py) binds to loopback and uses temporary files and test credentials.
+
+```sh
+python -m pip install --only-binary=:all: asyncssh==2.24.2
+cargo test --locked -p hopterm-ssh --test loopback -- --ignored --nocapture
+target/release/hopterm --smoke-test local-smoke
+python scripts/desktop-smoke.py target/release/hopterm ssh-smoke
+```
+
+Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions. Inspect screenshots for sensitive information before sharing.
 
 Review the macOS runners before [GitHub begins deprecating both images in August 2027](https://github.com/actions/runner-images/issues/15456).
 
@@ -35,7 +65,7 @@ npm ci --prefix design/tests --ignore-scripts --no-audit --no-fund
 npm test --prefix design/tests
 ```
 
-Set `CHROME_PATH` to the Chrome executable if it is outside the default location. The [tests](../design/tests/smoke.cjs) deliver file, drag and paste events to an offline browser and compare downloaded bytes. They cover path following, pinning, stale destinations, retries, duplicate names, password choices, keyboard controls, theme changes and overflow at 11 widths. The [MCP tests](../crates/hopterm-mcp/tests/stdio.rs) use an isolated SSH stand-in. Real SSH and native desktop gestures need separate [integration tests](transfers.md#smoke-tests-and-release-criteria).
+Set `CHROME_PATH` to the Chrome executable if it is outside the default location. The [tests](../design/tests/smoke.cjs) deliver file, drag and paste events to an offline browser and compare downloaded bytes. They cover path following, pinning, stale destinations, retries, duplicate names, password choices, keyboard controls, theme changes and overflow at 11 widths. The [MCP tests](../crates/hopterm-mcp/tests/stdio.rs) use an isolated SSH stand-in. Native file-manager gestures need separate [integration tests](transfers.md#smoke-tests-and-release-criteria).
 
 ## Prepare a desktop prerelease
 
@@ -45,7 +75,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 
 ## Review before publishing
 
-- Download the four unsigned archives and `SHA256SUMS`. Verify the checksums and inspect the binary, README and license files. A failed upload can leave a partial draft.
+- Download the four prerelease archives and `SHA256SUMS`. Verify the checksums and inspect the binary, README and license files. A failed upload can leave a partial draft.
 - Test clean machines on each architecture. Open, resize and close a local shell offline. Exercise keyboard input, IME, display scaling and Linux Wayland and X11. Record results against the [desktop acceptance tests](architecture.md).
 - For supported features, test changed SSH keys, [transfer cancellation](transfers.md), [resource monitoring during reconnect](resources.md) and [backup recovery on a second device](backup.md). Review dependencies, notices and known issues.
 - Before general availability, add signed Windows packages and signed, notarized macOS bundles. Recompute checksums for final artifacts. A maintainer reviews and publishes each release separately.

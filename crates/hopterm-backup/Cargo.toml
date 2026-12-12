@@ -1,0 +1,28 @@
+[package]
+name = "hopterm-backup"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "Encrypted HopTerm snapshots and optional SQLite backup service"
+
+[features]
+default = ["server"]
+server = ["dep:rusqlite"]
+
+[[bin]]
+name = "hopterm-backup"
+path = "src/main.rs"
+required-features = ["server"]
+
+[dependencies]
+base64ct = "1.8"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+ctutils = "0.4"
+getrandom = "0.4"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
+sha2 = "0.11"
+zeroize = "1.9"
+
+[lints]
+workspace = true

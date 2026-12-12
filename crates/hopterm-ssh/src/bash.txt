@@ -1,0 +1,20 @@
+exec sh -c 'command -v bash >/dev/null 2>&1 || exec "${SHELL:-/bin/sh}" -i; exec bash -c "$1"' hopterm 'exec bash --rcfile <(cat <<"HOPTERM_RC"
+if [[ -r ~/.bashrc ]]; then source ~/.bashrc; fi
+__hopterm_cwd() {
+    local LC_ALL=C encoded="" byte part i
+    for ((i=0; i<${#PWD}; i++)); do
+        byte=${PWD:i:1}
+        case "$byte" in
+            [a-zA-Z0-9_./~-]) encoded+="$byte" ;;
+            *) printf -v part "%%%02X" "\"$byte"; encoded+="$part" ;;
+        esac
+    done
+    printf "\033]7;file://%s\007" "$encoded"
+}
+case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+    "declare -a "*) PROMPT_COMMAND+=(__hopterm_cwd) ;;
+    *) PROMPT_COMMAND="${PROMPT_COMMAND-}
+__hopterm_cwd" ;;
+esac
+HOPTERM_RC
+) -i'

@@ -1,0 +1,218 @@
+//! SSH sessions, PTY events, SFTP transfers and resource sampling.
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+};
+mod connection;
+mod files;
+mod monitor;
+pub use connection::connect;
+
+type Outcome<T> = Result<T, &'static str>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Waker {
+    callback: Option<Wake>,
+    pending: bool,
+}
+
+#[derive(Clone)]
+struct Events {
+    tx: mpsc::SyncSender<Event>,
+    waker: Arc<Mutex<Waker>>,
+}
+
+impl Events {
+    fn send(&self, event: Event) -> Outcome<()> {
+        // Keep backpressure on the original bounded channel. The callback can
+        // immediately drain it, so publish first and invoke outside the lock.
+        self.tx.send(event).map_err(|_| "Session closed")?;
+        let wake = {
+            let mut state = self.waker.lock().unwrap();
+            let Some(callback) = state.callback.clone() else {
+                state.pending = true;
+                return Ok(());
+            };
+            callback
+        };
+        wake();
+        Ok(())
+    }
+}
+
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: Auth,
+    pub known_fingerprint: Option<String>,
+    pub cols: u32,
+    pub rows: u32,
+    pub monitor: bool,
+    pub shell_integration: bool,
+}
+
+pub enum Auth {
+    Agent,
+    KeyFile {
+        path: PathBuf,
+        passphrase: Option<String>,
+    },
+    Password(String),
+}
+
+pub struct Session {
+    pub tx: mpsc::Sender<Command>,
+    pub rx: mpsc::Receiver<Event>,
+    waker: Arc<Mutex<Waker>>,
+}
+
+impl Session {
+    fn channels() -> (Self, mpsc::Receiver<Command>, Events) {
+        let (tx, commands) = mpsc::channel();
+        let (events, rx) = mpsc::sync_channel(256);
+        let waker = Arc::default();
+        let sender = Events {
+            tx: events,
+            waker: Arc::clone(&waker),
+        };
+        (Self { tx, rx, waker }, commands, sender)
+    }
+
+    /// Install or replace the notification used to wake an event-driven UI.
+    /// Called after each event is queued. Events preceding the first registration
+    /// cause one immediate notification. Keep the callback short and nonblocking.
+    pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake: Wake = Arc::new(wake);
+        let (previous, pending) = {
+            let mut state = self.waker.lock().unwrap();
+            let previous = state.callback.replace(Arc::clone(&wake));
+            (previous, std::mem::take(&mut state.pending))
+        };
+        drop(previous);
+        if pending {
+            wake();
+        }
+    }
+}
+
+pub enum Command {
+    Trust(bool),
+    Input(Vec<u8>),
+    Resize {
+        cols: u32,
+        rows: u32,
+    },
+    Monitor(bool),
+    List(String),
+    /// Create a new remote directory. The parent must already exist.
+    Mkdir(String),
+    /// Rename an existing regular file or directory within its parent.
+    Rename {
+        from: String,
+        to: String,
+    },
+    Upload {
+        id: u64,
+        local: PathBuf,
+        remote: String,
+    },
+    Download {
+        id: u64,
+        remote: String,
+        local: PathBuf,
+    },
+    Cancel(u64),
+    Close,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Data(Vec<u8>),
+    HostKey {
+        fingerprint: String,
+        algorithm: String,
+    },
+    Connected,
+    Directory {
+        path: String,
+        entries: Vec<Entry>,
+    },
+    ListFailed(String),
+    Changed(Result<(), String>),
+    Metrics(Metrics),
+    Transfer {
+        id: u64,
+        bytes: u64,
+        done: bool,
+        error: Option<String>,
+    },
+    Error(String),
+    Closed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: u64,
+    pub modified: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Metrics {
+    pub cpu: Option<f64>,
+    pub used_kib: Option<u64>,
+    pub total_kib: Option<u64>,
+    pub disk: Option<u64>,
+    pub interface: Option<String>,
+    pub rx: Option<f64>,
+    pub tx: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn registration_catches_up_once_and_replacement_takes_effect() {
+        let (session, _, events) = Session::channels();
+        events.send(Event::Connected).unwrap();
+        events.send(Event::Data(vec![42])).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let first = count.clone();
+        session.set_waker(move || {
+            first.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        let other = events.clone();
+        let (tx, rx) = mpsc::channel();
+        session.set_waker(move || tx.send(()).unwrap());
+        assert!(rx.try_recv().is_err());
+        other.send(Event::Metrics(Metrics::default())).unwrap();
+        events.send(Event::Closed).unwrap();
+        assert_eq!(rx.try_iter().count(), 2);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(session.rx.try_iter().count(), 4);
+    }
+
+    #[test]
+    fn wake_runs_outside_lock_and_stops_on_disconnect() {
+        let (session, _, events) = Session::channels();
+        let state = Arc::downgrade(&session.waker);
+        let (tx, wakeups) = mpsc::channel();
+        session.set_waker(move || {
+            assert!(state.upgrade().unwrap().try_lock().is_ok());
+            tx.send(()).unwrap();
+        });
+        events.send(Event::Connected).unwrap();
+        wakeups.try_recv().unwrap();
+        assert!(matches!(session.rx.try_recv(), Ok(Event::Connected)));
+        drop(session);
+        assert!(events.send(Event::Closed).is_err());
+        assert!(wakeups.try_recv().is_err());
+    }
+}

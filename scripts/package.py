@@ -1,0 +1,101 @@
+"""Package the native Cargo build. CI sets TARGET, GITHUB_SHA and optional VERSION."""
+
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = {
+    "x86_64-pc-windows-msvc": "zip",
+    "x86_64-unknown-linux-gnu": "gztar",
+    "aarch64-apple-darwin": "gztar",
+    "x86_64-apple-darwin": "gztar",
+}
+
+
+def mac_bundle(stage, binary, version):
+    """Build an ad hoc signed bundle without a developer identity or notarization."""
+    app = stage / "HopTerm.app"
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    resources.mkdir(parents=True)
+    (contents / "MacOS").mkdir()
+    shutil.copy2(binary, contents / "MacOS" / "hopterm")
+    info = {
+        "CFBundleExecutable": "hopterm",
+        "CFBundleIconFile": "HopTerm.icns",
+        "CFBundleIdentifier": "io.github.mclol0.hopterm",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "HopTerm",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version.split("-")[0],
+        "CFBundleVersion": os.environ.get("GITHUB_RUN_NUMBER", "1"),
+        "NSHighResolutionCapable": True,
+    }
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    icons = stage.parent / "HopTerm.iconset"
+    icons.mkdir()
+    for points in (16, 32, 128, 256, 512):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            px = str(points * scale)
+            output = icons / f"icon_{points}x{points}{suffix}.png"
+            subprocess.run(
+                ["sips", "-z", px, px, stage / "design/hopterm.png", "--out", output],
+                check=True,
+            )
+    subprocess.run(
+        ["iconutil", "-c", "icns", "-o", resources / "HopTerm.icns", icons], check=True
+    )
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+
+
+def archive(target, version, release_dir, dist):
+    kind = TARGETS[target]
+    requested = os.environ.get("VERSION")
+    if requested:
+        if requested != version or not re.fullmatch(r"\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+", requested):
+            raise ValueError("Expected the exact Cargo prerelease version")
+        tag = f"v{version}"
+    else:
+        sha = os.environ["GITHUB_SHA"]
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Expected a commit SHA")
+        tag = f"snapshot-{sha[:12]}"
+    name = f"hopterm-{tag}-{target}"
+    ext = ".exe" if kind == "zip" else ""
+    desktop = release_dir / f"hopterm{ext}"
+    mcp = release_dir / f"hopterm-mcp{ext}"
+    for binary in (desktop, mcp):
+        if not binary.is_file() or not binary.stat().st_size or not os.access(binary, os.X_OK):
+            raise ValueError(f"Missing executable {binary}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / name
+        (stage / "design").mkdir(parents=True)
+        (stage / "docs").mkdir()
+        for file in ("LICENSE-MIT", "LICENSE-APACHE", "README.md", "design/hopterm.png",
+                     "design/desktop.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
+                     "docs/transfers.md", "docs/resources.md", "docs/releases.md"):
+            shutil.copyfile(ROOT / file, stage / file)
+        shutil.copy2(mcp, stage)
+        if target.endswith("-apple-darwin"):
+            mac_bundle(stage, desktop, version)
+        else:
+            shutil.copy2(desktop, stage)
+        return shutil.make_archive(str(dist / name), kind, root_dir=tmp, base_dir=name)
+
+
+if __name__ == "__main__":
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "+stable", "metadata", "--locked", "--format-version", "1", "--no-deps"],
+        cwd=ROOT,
+    ))
+    desktop = next(p for p in metadata["packages"] if p["name"] == "hopterm")
+    binaries = Path(metadata["target_directory"]) / "release"
+    print(archive(os.environ["TARGET"], desktop["version"], binaries, ROOT / "dist"))

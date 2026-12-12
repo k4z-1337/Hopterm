@@ -1,0 +1,20 @@
+name: hopterm-backup
+services:
+  backup:
+    build:
+      context: ../..
+      dockerfile: deploy/backup/Dockerfile
+    command: ["serve", "--container"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - snapshots:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 192m
+volumes:
+  snapshots:

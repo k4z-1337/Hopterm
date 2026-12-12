@@ -1,7 +1,11 @@
 [workspace]
 members = [
+    "crates/hopterm",
+    "crates/hopterm-backup",
     "crates/hopterm-mcp",
     "crates/hopterm-resources",
+    "crates/hopterm-ssh",
+    "crates/hopterm-terminal",
     "crates/hopterm-transfers",
     "crates/hopterm-vault",
 ]

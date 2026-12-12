@@ -1,0 +1,468 @@
+use crate::model::{Profile, Secret, decode};
+use hopterm_ssh::{self as ssh, Command, Entry, Event, Metrics};
+use hopterm_terminal::{LocalShell, Terminal, TerminalEvent};
+use hopterm_transfers::{Connection, Explorer};
+use std::{collections::VecDeque, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum State {
+    Connecting,
+    Verify,
+    Live,
+    Closed,
+}
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Remember {
+    #[default]
+    Never,
+    System,
+    Vault,
+}
+pub struct PendingPassword {
+    pub value: Secret,
+    pub save: Remember,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Listing {
+    Home,
+    Refresh,
+    Browse,
+    Follow,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Direction {
+    Upload,
+    Download,
+    Stage,
+}
+pub struct Job {
+    pub id: u64,
+    pub direction: Direction,
+    pub remote: String,
+    pub local: PathBuf,
+    pub bytes: u64,
+    pub done: bool,
+    pub error: Option<String>,
+}
+impl Job {
+    pub fn name(&self) -> &str {
+        self.remote.rsplit('/').next().unwrap_or("")
+    }
+}
+#[derive(Default)]
+pub struct Files {
+    pub explorer: Option<Explorer>,
+    pub entries: Vec<Entry>,
+    pub path: String,
+    pub edit: String,
+    pub search: String,
+    pub selected: Option<String>,
+    pub listing: Option<Listing>,
+    queued: Option<(Listing, String)>,
+    cwd: Option<String>,
+    seq: u64,
+    pub error: Option<String>,
+    pub jobs: Vec<Job>,
+    next_job: u64,
+    pub temp: Option<tempfile::TempDir>,
+    pub dragging: Option<u64>,
+    pub staged: Option<(u64, Instant)>,
+    pub clipboard: Option<u64>,
+    pub hidden: bool,
+    pub options: bool,
+}
+impl Files {
+    pub fn following(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_none_or(Explorer::follows_terminal)
+    }
+    pub fn invalidate(&mut self) {
+        self.dragging = None;
+        self.clipboard = None;
+        if let Some(x) = &mut self.explorer {
+            x.cancel_pending()
+        }
+    }
+    pub fn count(&self) -> usize {
+        self.jobs.iter().filter(|j| !j.done).count()
+    }
+    pub fn child(&self, name: &str) -> String {
+        format!("{}/{}", self.path.trim_end_matches('/'), name)
+    }
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub name: String,
+    pub profile: Option<Profile>,
+    pub terminal: Terminal,
+    pub state: State,
+    pub key: Option<String>,
+    pub challenge: Option<(String, String)>,
+    pub pending: Option<PendingPassword>,
+    pub connected_now: bool,
+    pub error: Option<String>,
+    pub files: Files,
+    pub samples: VecDeque<Metrics>,
+    pub seen: Option<Instant>,
+    pub monitor: bool,
+    local: Option<LocalShell>,
+    local_input: VecDeque<Vec<u8>>,
+    wake_registered: bool,
+    remote: Option<ssh::Session>,
+}
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.send(Command::Close);
+    }
+}
+impl Tab {
+    fn empty(id: u64, name: String) -> Self {
+        Self {
+            id,
+            name,
+            profile: None,
+            terminal: Terminal::new(100, 32),
+            state: State::Connecting,
+            key: None,
+            challenge: None,
+            pending: None,
+            connected_now: false,
+            error: None,
+            files: Files::default(),
+            samples: VecDeque::new(),
+            seen: None,
+            monitor: false,
+            local: None,
+            local_input: VecDeque::new(),
+            wake_registered: false,
+            remote: None,
+        }
+    }
+    pub fn local(id: u64, ctx: &egui::Context) -> Self {
+        let mut t = Self::empty(id, "Local".into());
+        match LocalShell::spawn(100, 32) {
+            Ok(mut sh) => {
+                sh.set_repaint_context(ctx.clone());
+                t.state = State::Live;
+                t.local = Some(sh);
+            }
+            Err(e) => {
+                t.state = State::Closed;
+                t.error = Some(format!("Shell unavailable · {e}"))
+            }
+        }
+        t
+    }
+    pub fn ssh(
+        id: u64,
+        profile: Profile,
+        key: Option<String>,
+        auth: ssh::Auth,
+        pending: Option<PendingPassword>,
+    ) -> Self {
+        let a = &profile.address;
+        let mut t = Self::empty(id, a.name.clone());
+        t.monitor = a.monitor;
+        t.remote = Some(ssh::connect(ssh::Config {
+            host: a.host.clone(),
+            port: a.port,
+            user: a.user.clone(),
+            auth,
+            known_fingerprint: key.clone(),
+            cols: 100,
+            rows: 32,
+            monitor: a.monitor,
+            shell_integration: a.bash,
+        }));
+        t.profile = Some(profile);
+        t.key = key;
+        t.pending = pending;
+        t
+    }
+    pub fn send(&self, cmd: Command) {
+        if let Some(r) = &self.remote {
+            let _ = r.tx.send(cmd);
+        }
+    }
+    pub fn title(&self) -> String {
+        self.profile
+            .as_ref()
+            .map_or_else(|| "Local shell".into(), |p| p.address.target())
+    }
+    pub fn list(&mut self, kind: Listing, path: String) {
+        if self.state != State::Live || self.remote.is_none() {
+            return;
+        }
+        if self.files.listing.is_some() {
+            if kind != Listing::Refresh || self.files.queued.is_none() {
+                self.files.queued = Some((kind, path))
+            }
+            return;
+        }
+        self.files.listing = Some(kind);
+        self.send(Command::List(path));
+    }
+    pub fn refresh(&mut self) {
+        if self.files.path.is_empty() {
+            self.list(Listing::Home, ".".into())
+        } else {
+            self.list(Listing::Refresh, self.files.path.clone())
+        }
+    }
+    pub fn toggle_follow(&mut self, follow: bool) {
+        if let Some(x) = &mut self.files.explorer {
+            x.set_follow(follow);
+            if follow {
+                let path = self.files.cwd.clone().unwrap_or_else(|| ".".into());
+                self.list(Listing::Follow, path)
+            }
+        }
+    }
+    fn directory(&mut self, path: String, entries: Vec<Entry>) {
+        let Some(request) = self.files.listing.take() else {
+            return;
+        };
+        let (Some(p), Some(hash)) = (
+            &self.profile,
+            self.key.as_ref().and_then(|s| decode(s).ok()),
+        ) else {
+            return;
+        };
+        let f = &mut self.files;
+        let conn = Connection {
+            session_id: self.id,
+            generation: 1,
+            account: p.address.user.clone(),
+            host: p.address.host.clone(),
+            port: p.address.port,
+            host_key_sha256: hash,
+        };
+        if f.explorer.is_none() {
+            f.explorer = Explorer::new(conn.clone(), &path).ok()
+        }
+        let Some(x) = &mut f.explorer else {
+            f.error = Some("Unsupported SFTP directory".into());
+            return;
+        };
+        let valid = match request {
+            Listing::Follow => {
+                if !x.follows_terminal() {
+                    return;
+                }
+                f.seq += 1;
+                x.verified_cwd(&conn, f.seq, &path)
+            }
+            Listing::Browse => x.browse(&path).is_ok(),
+            Listing::Home | Listing::Refresh => x.destination().directory == path,
+        };
+        if !valid {
+            f.error = Some("Folder changed during navigation. Refresh to try again.".into());
+            return;
+        }
+        if f.path != path {
+            f.selected = None;
+            f.search.clear();
+        }
+        f.staged = None;
+        f.path = path.clone();
+        f.edit = path;
+        f.entries = entries;
+        f.error = None;
+    }
+    pub fn transfer(&mut self, direction: Direction, local: PathBuf, remote: String) -> u64 {
+        let f = &mut self.files;
+        f.next_job += 1;
+        let id = f.next_job;
+        f.jobs.push(Job {
+            id,
+            direction,
+            remote: remote.clone(),
+            local: local.clone(),
+            bytes: 0,
+            done: false,
+            error: None,
+        });
+        self.send(if direction == Direction::Upload {
+            Command::Upload { id, local, remote }
+        } else {
+            Command::Download { id, remote, local }
+        });
+        id
+    }
+    pub fn handle(&mut self, event: TerminalEvent) {
+        if self.state != State::Live {
+            return;
+        }
+        match event {
+            TerminalEvent::Input(bytes) => {
+                if self.local.is_some() {
+                    if self.local_input.len() >= 256 {
+                        self.error =
+                            Some("Shell input backlog full. Check your last command.".into());
+                    } else {
+                        self.local_input.push_back(bytes);
+                        self.flush_input();
+                    }
+                } else {
+                    self.send(Command::Input(bytes));
+                }
+            }
+            TerminalEvent::Resize { cols, rows } => {
+                if let Some(sh) = &mut self.local {
+                    let _ = sh.resize(cols, rows);
+                } else {
+                    self.send(Command::Resize {
+                        cols: cols.into(),
+                        rows: rows.into(),
+                    });
+                }
+            }
+            TerminalEvent::Cwd { host, path } => {
+                let Some(p) = self.profile.as_ref() else {
+                    return;
+                };
+                if !host.is_empty() && !host.eq_ignore_ascii_case(&p.address.host) {
+                    return;
+                }
+                if self.files.cwd.as_deref() != Some(&path) || self.files.error.is_some() {
+                    self.files.cwd = Some(path.clone());
+                    if self.files.following() {
+                        self.list(Listing::Follow, path)
+                    }
+                }
+            }
+        }
+    }
+    fn close(&mut self) {
+        self.state = State::Closed;
+        self.pending = None;
+        self.challenge = None;
+        self.files.invalidate();
+        for j in self.files.jobs.iter_mut().filter(|j| !j.done) {
+            j.done = true;
+            j.error = Some("Connection closed".into());
+        }
+        self.files.listing = None;
+        self.remote = None;
+        self.local = None;
+    }
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Data(bytes) => self.terminal.feed(&bytes),
+            Event::HostKey {
+                fingerprint,
+                algorithm,
+            } => {
+                self.challenge = Some((algorithm, fingerprint));
+                self.state = State::Verify;
+            }
+            Event::Connected => {
+                self.state = State::Live;
+                self.connected_now = true;
+                self.refresh();
+            }
+            Event::Directory { path, entries } => self.directory(path, entries),
+            Event::ListFailed(reason) => {
+                self.files.error = Some(reason);
+                self.files.listing = None;
+            }
+            Event::Metrics(m) => {
+                if self.samples.len() >= 60 {
+                    self.samples.pop_front();
+                }
+                self.samples.push_back(m);
+                self.seen = Some(Instant::now());
+            }
+            Event::Transfer {
+                id,
+                bytes,
+                done,
+                error,
+            } => {
+                if let Some(j) = self.files.jobs.iter_mut().find(|j| j.id == id) {
+                    j.bytes = bytes;
+                    j.done = done || error.is_some();
+                    j.error = error;
+                    if j.done && j.direction == Direction::Upload {
+                        self.refresh()
+                    }
+                }
+            }
+            Event::Error(reason) => self.error = Some(reason),
+            Event::Changed(outcome) => match outcome {
+                Ok(()) => self.refresh(),
+                Err(e) => self.files.error = Some(e),
+            },
+            Event::Closed => self.close(),
+        }
+        if self.files.listing.is_none()
+            && let Some((k, path)) = self.files.queued.take()
+        {
+            if k == Listing::Refresh {
+                self.refresh()
+            } else if k != Listing::Follow || self.files.following() {
+                self.list(k, path)
+            }
+        }
+    }
+    fn flush_input(&mut self) {
+        let Some(sh) = &mut self.local else { return };
+        while let Some(bytes) = self.local_input.front() {
+            match sh.write(bytes) {
+                Ok(()) => {
+                    self.local_input.pop_front();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.error = Some("Local shell input failed".into());
+                    self.local_input.clear();
+                    break;
+                }
+            }
+        }
+    }
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        if !self.wake_registered
+            && let Some(ssh) = &self.remote
+        {
+            let ctx = ctx.clone();
+            ssh.set_waker(move || ctx.request_repaint());
+            self.wake_registered = true;
+        }
+        if !self.local_input.is_empty() {
+            self.flush_input();
+            ctx.request_repaint_after(std::time::Duration::from_millis(12));
+        }
+        for i in 0..96 {
+            if let Some(sh) = &mut self.local {
+                if let Some(bytes) = sh.try_read() {
+                    self.terminal.feed(&bytes);
+                } else {
+                    if sh.is_exited() {
+                        self.close()
+                    }
+                    break;
+                }
+            } else if let Some(ssh) = &self.remote {
+                match ssh.rx.try_recv() {
+                    Ok(msg) => self.event(msg),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.close();
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+            if i == 95 {
+                ctx.request_repaint()
+            }
+        }
+        for e in self.terminal.drain_events() {
+            self.handle(e)
+        }
+    }
+}

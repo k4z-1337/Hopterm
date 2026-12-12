@@ -1,0 +1,15 @@
+[package]
+name = "hopterm-terminal"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "HopTerm terminal emulation, egui view and local shell transport"
+
+[dependencies]
+alacritty_terminal = "0.26"
+egui = "0.33.3"
+portable-pty = "0.9"
+
+[lints]
+workspace = true

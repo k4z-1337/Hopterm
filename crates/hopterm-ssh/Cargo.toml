@@ -1,0 +1,24 @@
+[package]
+name = "hopterm-ssh"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "HopTerm SSH, SFTP and remote Linux measurements"
+
+[dependencies]
+hopterm-resources = { path = "../hopterm-resources" }
+russh = { version = "0.66.1", default-features = false, features = [
+    "ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption",
+] }
+russh-sftp = "4"
+tokio = { version = "1", features = ["rt", "time", "macros", "net", "fs", "io-util", "sync"] }
+tempfile = "3"
+zeroize = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+rand = "0.10"
+
+[lints]
+workspace = true

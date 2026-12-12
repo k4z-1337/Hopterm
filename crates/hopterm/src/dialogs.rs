@@ -1,0 +1,582 @@
+use super::{
+    App, Command, Profile, State,
+    backup::{Backup, secret_field},
+    files,
+    model::*,
+    session::Remember,
+    style::*,
+};
+use egui::*;
+use hopterm_vault::Vault;
+use std::{sync::mpsc, time::Instant};
+use uuid::Uuid;
+
+pub enum Dialog {
+    Editor(Box<Editor>),
+    Settings,
+    Backup(Box<Backup>),
+    Trust(usize),
+    Close(usize),
+    Quit,
+    Transfers,
+    Upload(files::Review),
+    Manage {
+        tab: u64,
+        path: String,
+        original: Option<String>,
+        value: String,
+    },
+    Remove(Uuid),
+    Forget(String),
+    Master(Master),
+}
+
+pub struct Editor {
+    pub profile: Profile,
+    pub pass: Secret,
+    pub save: bool,
+    pub remember: Remember,
+    pub message: String,
+    original: Address,
+    path: String,
+}
+impl Editor {
+    pub fn new(profile: Profile) -> Self {
+        let original = profile.address.clone();
+        let path = profile.key.to_string_lossy().into_owned();
+        Self {
+            original,
+            path,
+            profile,
+            pass: Secret::default(),
+            save: true,
+            remember: Remember::Never,
+            message: String::new(),
+        }
+    }
+    pub fn unchanged(&self) -> bool {
+        self.original.target() == self.profile.address.target()
+            && self.original.method == self.profile.address.method
+    }
+}
+#[derive(Default)]
+pub struct Master {
+    old: Secret,
+    new: Secret,
+    repeat: Secret,
+    rotate: bool,
+    message: String,
+    worker: Option<mpsc::Receiver<Result<Vault>>>,
+    resume: Option<Box<Editor>>,
+}
+impl Master {
+    fn start(&mut self, header: Option<Vec<u8>>) {
+        if (header.is_none() || self.rotate)
+            && (self.new != self.repeat
+                || self.new.chars().count() < 15
+                || self.new.len() > 1024
+                || self.new.trim().is_empty())
+        {
+            self.message = "Use matching passphrases with at least 15 characters.".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.worker = Some(rx);
+        let old = std::mem::take(&mut *self.old);
+        let new = std::mem::take(&mut *self.new);
+        self.repeat = Secret::default();
+        let rotate = self.rotate;
+        std::thread::spawn(move || {
+            let run = || {
+                if let Some(h) = header {
+                    let mut v = Vault::from_header(&h).map_err(|_| "Invalid vault header")?;
+                    if rotate {
+                        v.unlock(old.clone())
+                            .and_then(|()| v.change_passphrase(old, new))
+                    } else {
+                        v.unlock(old)
+                    }
+                    .map_err(|_| "Unable to unlock. Check your passphrase.")?;
+                    Ok(v)
+                } else {
+                    Vault::create(new).map_err(|_| "Could not initialize vault")
+                }
+            };
+            let _ = tx.send(run());
+        });
+    }
+}
+enum Action {
+    Stay,
+    Close,
+    Show(Dialog),
+    AcceptUpload,
+}
+fn warn(ui: &mut Ui, text: &str) {
+    if !text.is_empty() {
+        ui.colored_label(ui.visuals().warn_fg_color, text);
+    }
+}
+fn cancel(ui: &mut Ui) -> bool {
+    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+}
+impl App {
+    pub fn dialogs(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let action=Modal::new(Id::new("hopterm-modal")).show(ctx,|ui|{
+   ui.set_width(if matches!(dialog,Dialog::Transfers){595.}else{440.});
+   ScrollArea::vertical().max_height((ctx.content_rect().height()-65.).max(200.)).show(ui,|ui|{
+    ui.set_min_width(ui.available_width());
+    match &mut dialog{
+     Dialog::Editor(e)=>self.editor(ui,e),
+     Dialog::Master(m)=>self.master(ui,m),
+     Dialog::Settings=>self.settings(ui),
+     Dialog::Backup(b)=>{
+      if b.show(ui,&mut self.work,&mut self.vault){style(ctx,self.work.settings.theme);self.save();self.tell("Backup imported. Review restored profiles before connecting.");return Action::Close}
+      if !b.busy()&&ui.button("Close").clicked(){return Action::Close}
+      Action::Stay
+     }
+     Dialog::Trust(i)=>{
+      let t=&self.tabs[*i];
+      let Some((alg,key))=&t.challenge else{return Action::Close};
+      ui.heading("Verify this server");ui.strong(t.title());rule(ui);
+      ui.label("Compare the fingerprint with the server owner or provider before trusting it.");
+      ui.label(alg);ui.monospace(key);
+      let mismatch=t.profile.as_ref().and_then(|p|p.credential.as_ref()).is_some_and(|c|c.fingerprint!=*key);
+      if mismatch{warn(ui,"This key differs from the saved password’s server. Authentication is blocked.")}
+      if !mismatch&&primary(ui,"Trust and connect").clicked(){self.authenticate(*i,true);return Action::Close}
+      if cancel(ui){self.authenticate(*i,false);return Action::Close}
+      Action::Stay
+     }
+     Dialog::Close(i)=>{
+      let t=&self.tabs[*i];ui.heading("Close this tab?");ui.label(t.title());
+      if t.files.count()!=0{warn(ui,"Pending transfers in this tab will be interrupted.")}
+      if primary(ui,"Close session").clicked(){self.close_tab(*i,ctx);return Action::Close}
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Quit=>{
+      ui.heading("Disconnect and quit?");ui.label("This closes all terminals and interrupts pending transfers.");
+      if primary(ui,"Quit HopTerm").clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);return Action::Close}
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Remove(id)=>{
+      ui.heading("Remove saved connection?");ui.label("This also removes its stored login password. Open sessions stay connected.");
+      if primary(ui,"Remove").clicked(){
+       if let Some(index)=self.work.hosts.iter().position(|p|p.id==*id){
+        let p=self.work.hosts.remove(index);
+        if self.save()&&let Some(c)=p.credential&&let Err(e)=c.delete(&p.address){self.tell(e)}
+       }return Action::Close
+      }
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Forget(endpoint)=>{
+      ui.heading("Forget trusted host key?");ui.monospace(&*endpoint);
+      ui.label("Verify the replacement fingerprint independently before reconnecting. Saved passwords remain bound to the original key.");
+      if primary(ui,"Forget key").clicked(){self.work.trust.remove(endpoint);self.save();return Action::Close}
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Manage{tab,path,original,value}=>{
+      let t=&self.tabs[self.active];
+      if t.id!=*tab||t.files.path!=*path||t.state!=State::Live{self.tell("Directory changed. Please try again.");return Action::Close}
+      ui.heading(if original.is_some(){"Rename item"}else{"New folder"});ui.monospace(&*path);
+      ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY).hint_text("Name"));
+      if primary(ui,"Apply").clicked(){
+       if value.is_empty()||value.contains(['/','\\'])||value.contains(char::is_control)||matches!(value.as_str(),"."|".."){self.tell("Invalid name");return Action::Close}
+       let to=t.files.child(value);
+       t.send(if let Some(old)=original{Command::Rename{from:t.files.child(old),to}}else{Command::Mkdir(to)});
+       return Action::Close
+      }
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Upload(r)=>{
+      ui.heading("Upload to server?");let d=r.pending.destination();
+      ui.strong(format!("{}@{}:{}   ·   tab #{}",d.connection.account,d.connection.host,d.connection.port,r.tab));
+      ui.monospace(&d.directory);rule(ui);
+      ScrollArea::vertical().id_salt("review").max_height(140.).show(ui,|ui|{for path in &r.paths{ui.label(path.display().to_string());}});
+      ui.weak("Existing names are skipped with an error. No files will be overwritten.");
+      if primary(ui,"Upload").clicked(){return Action::AcceptUpload}
+      if cancel(ui){return Action::Close} Action::Stay
+     }
+     Dialog::Transfers=>self.transfers(ui)
+    }
+   }).inner
+  }).inner;
+        self.dialog = match action {
+            Action::Stay => Some(dialog),
+            Action::Show(d) => Some(d),
+            Action::Close => None,
+            Action::AcceptUpload => {
+                if let Dialog::Upload(r) = dialog
+                    && let Err(e) = r.submit(&mut self.tabs[self.active])
+                {
+                    self.tell(e)
+                }
+                None
+            }
+        };
+        if self.dialog.is_none() && !self.files_focus {
+            self.tabs[self.active].terminal.request_focus();
+        }
+    }
+    fn editor(&mut self, ui: &mut Ui, e: &mut Box<Editor>) -> Action {
+        let existing = self.work.hosts.iter().any(|h| h.id == e.profile.id);
+        ui.heading(if existing {
+            "SSH connection"
+        } else {
+            "New SSH connection"
+        });
+        let a = &mut e.profile.address;
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut a.host)
+                    .desired_width(282.)
+                    .hint_text("Host or IP address"),
+            );
+            ui.label("Port");
+            ui.add(DragValue::new(&mut a.port).range(1..=65535));
+        });
+        ui.add(
+            TextEdit::singleline(&mut a.user)
+                .desired_width(f32::INFINITY)
+                .hint_text("Username"),
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut a.method, Method::Agent, "SSH agent");
+            ui.selectable_value(&mut a.method, Method::Key, "Key file");
+            ui.selectable_value(&mut a.method, Method::Password, "Password");
+        });
+        let mut setup = false;
+        match a.method {
+            Method::Agent => {
+                ui.weak("Use a key already loaded in your OpenSSH agent.");
+            }
+            Method::Key => {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut e.path)
+                            .hint_text("Private key path")
+                            .desired_width(305.),
+                    );
+                    if ui.button("Browse…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_file()
+                    {
+                        e.path = path.display().to_string();
+                    }
+                });
+                e.profile.key = e.path.clone().into();
+                secret_field(ui, &mut e.pass, "Key passphrase if required", false);
+            }
+            Method::Password => {
+                let saved = e.profile.credential.is_some() && e.original.target() == a.target();
+                secret_field(
+                    ui,
+                    &mut e.pass,
+                    if saved {
+                        "Saved password · leave blank to use it"
+                    } else {
+                        "SSH password"
+                    },
+                    false,
+                );
+                if e.save {
+                    ui.horizontal(|ui| {
+                        ui.label("Save login");
+                        ui.selectable_value(&mut e.remember, Remember::Never, "Ask each time");
+                        ui.selectable_value(&mut e.remember, Remember::System, "System keychain");
+                        ui.selectable_value(&mut e.remember, Remember::Vault, "Vault");
+                    });
+                    if !self.unlocked {
+                        setup = ui
+                            .link(if self.vault.is_some() {
+                                "Unlock vault"
+                            } else {
+                                "Set up master key (recommended)"
+                            })
+                            .clicked();
+                    }
+                    if saved && ui.button("Forget saved password").clicked() {
+                        e.profile.credential = None;
+                    }
+                }
+            }
+        }
+        rule(ui);
+        ui.checkbox(&mut a.bash,"Bash integration for automatic folder tracking").on_hover_text("Start interactive Bash with a temporary prompt hook. Turn off to use the account’s default shell.");
+        ui.checkbox(
+            &mut a.monitor,
+            "Monitor Linux CPU, memory, disk and network",
+        );
+        ui.checkbox(&mut e.save, "Save connection profile");
+        if e.save {
+            ui.horizontal(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut a.name)
+                        .desired_width(212.)
+                        .hint_text("Display name"),
+                );
+                ui.add(
+                    TextEdit::singleline(&mut a.group)
+                        .desired_width(177.)
+                        .hint_text("Group"),
+                );
+            });
+        }
+        warn(ui, &e.message);
+        if setup {
+            return Action::Show(Dialog::Master(Master {
+                resume: Some(std::mem::replace(
+                    e,
+                    Box::new(Editor::new(Profile::default())),
+                )),
+                ..Default::default()
+            }));
+        }
+        let mut action = Action::Stay;
+        ui.horizontal(|ui| {
+            if primary(ui, "Connect").clicked() {
+                match self.connect(e) {
+                    Ok(()) => action = Action::Close,
+                    Err(s) => e.message = s.into(),
+                }
+            }
+            if e.save && ui.button("Save only").clicked() {
+                let mut p = e.profile.clone();
+                match p.address.normalize() {
+                    Ok(()) => {
+                        if !e.unchanged() {
+                            p.credential = None
+                        }
+                        if p.address.method != Method::Key {
+                            p.key.clear()
+                        }
+                        self.save_profile(p);
+                        action = Action::Close
+                    }
+                    Err(s) => e.message = s.into(),
+                }
+            }
+            if cancel(ui) {
+                action = Action::Close
+            }
+            if existing && small(ui, "Remove…").clicked() {
+                action = Action::Show(Dialog::Remove(e.profile.id))
+            }
+        });
+        action
+    }
+    fn master(&mut self, ui: &mut Ui, m: &mut Master) -> Action {
+        let exists = self.vault.is_some();
+        ui.heading(if !exists {
+            "Set up a master key"
+        } else if m.rotate {
+            "Change master passphrase"
+        } else {
+            "Unlock vault"
+        });
+        if let Some(rx) = &m.worker {
+            match rx.try_recv() {
+                Ok(Ok(v)) => {
+                    self.work.header = Some(v.header().to_vec());
+                    self.vault = Some(v);
+                    self.unlocked = true;
+                    self.last_activity = Instant::now();
+                    self.save();
+                    if let Some(mut e) = m.resume.take() {
+                        e.remember = Remember::Vault;
+                        e.message.clear();
+                        return Action::Show(Dialog::Editor(e));
+                    }
+                    return Action::Close;
+                }
+                Ok(Err(e)) => {
+                    m.message = e.into();
+                    m.worker = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    m.message = "Vault worker stopped".into();
+                    m.worker = None;
+                }
+                _ => {
+                    ui.spinner();
+                    return Action::Stay;
+                }
+            }
+        }
+        ui.label("Vault passwords lock after five idle minutes or when the window loses focus. Active SSH connections stay open.");
+        if exists {
+            secret_field(ui, &mut m.old, "Current passphrase", false);
+        }
+        if m.rotate || !exists {
+            secret_field(
+                ui,
+                &mut m.new,
+                "New passphrase · at least 15 characters",
+                false,
+            );
+            secret_field(ui, &mut m.repeat, "Confirm passphrase", false);
+            ui.weak("There is no passphrase reset. Keep an encrypted backup.");
+        }
+        warn(ui, &m.message);
+        if primary(
+            ui,
+            if !exists {
+                "Create vault"
+            } else if m.rotate {
+                "Change passphrase"
+            } else {
+                "Unlock"
+            },
+        )
+        .clicked()
+        {
+            m.start(self.work.header.clone());
+        }
+        if cancel(ui) {
+            return m
+                .resume
+                .take()
+                .map_or(Action::Close, |e| Action::Show(Dialog::Editor(e)));
+        }
+        Action::Stay
+    }
+    fn settings(&mut self, ui: &mut Ui) -> Action {
+        ui.heading("Settings");
+        let mut action = Action::Stay;
+        let settings = &mut self.work.settings;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Theme");
+            for (label, t) in [
+                ("Dark", crate::model::Theme::Midnight),
+                ("Light", crate::model::Theme::Paper),
+                ("Classic blue", crate::model::Theme::Classic),
+            ] {
+                changed |= ui.selectable_value(&mut settings.theme, t, label).changed();
+            }
+        });
+        changed |= ui
+            .add(
+                Slider::new(&mut settings.font, 10.0..=26.0)
+                    .step_by(1.)
+                    .text("Terminal size"),
+            )
+            .changed();
+        if changed {
+            style(ui.ctx(), settings.theme);
+            self.save();
+        }
+        rule(ui);
+        ui.strong("Master key");
+        ui.weak("Optional and recommended for saving passwords. You can also use your system keychain or enter a password each time.");
+        ui.horizontal(|ui| {
+            if self.unlocked {
+                if ui.button("Lock vault").clicked() {
+                    self.lock()
+                }
+            } else if ui
+                .button(if self.vault.is_some() {
+                    "Unlock vault"
+                } else {
+                    "Set up master key"
+                })
+                .clicked()
+            {
+                action = Action::Show(Dialog::Master(Master::default()))
+            }
+            if self.vault.is_some() && ui.button("Change passphrase").clicked() {
+                action = Action::Show(Dialog::Master(Master {
+                    rotate: true,
+                    ..Default::default()
+                }))
+            }
+        });
+        ui.collapsing("Trusted servers", |ui| {
+            if self.work.trust.is_empty() {
+                ui.weak("None yet");
+            }
+            for (endpoint, hash) in &self.work.trust {
+                ui.horizontal(|ui| {
+                    ui.strong(endpoint);
+                    if ui.button("Forget…").clicked() {
+                        action = Action::Show(Dialog::Forget(endpoint.clone()))
+                    }
+                });
+                ui.monospace(hash);
+            }
+        });
+        ui.collapsing("Keyboard shortcuts",|ui|{
+   ui.label("Ctrl / Cmd + Shift + N  ·  SSH\nCtrl / Cmd + Shift + T  ·  Local shell\nCtrl / Cmd + Shift + D  ·  Split view\nCtrl + Tab  ·  Next tab\nCtrl / Cmd + Shift + W  ·  Close tab");
+  });
+        ui.collapsing("Agent access",|ui|{
+   ui.label("MCP is off by default. Start the separate hopterm-mcp tool with a policy that grants access to specific hosts and read-only operations.");
+   ui.hyperlink_to("Open setup guide","https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md");
+  });
+        rule(ui);
+        ui.weak(format!(
+            "HopTerm   ·   {}   ·   MIT or Apache-2.0",
+            env!("CARGO_PKG_VERSION")
+        ));
+        if primary(ui, "Done").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return Action::Close;
+        }
+        action
+    }
+    fn transfers(&mut self, ui: &mut Ui) -> Action {
+        ui.heading("Transfers");
+        if self.tabs.iter().all(|t| t.files.jobs.is_empty()) {
+            ui.weak("No file transfers in this window.");
+        }
+        let mut notice = None;
+        for t in &mut self.tabs {
+            if t.files.jobs.is_empty() {
+                continue;
+            }
+            ui.strong(format!("{}   ·   #{}", t.title(), t.id));
+            rule(ui);
+            for j in t.files.jobs.iter().rev() {
+                ui.horizontal(|ui| {
+                    ui.label(match j.direction {
+                        super::session::Direction::Upload => "Upload",
+                        super::session::Direction::Download => "Download",
+                        super::session::Direction::Stage => "Copy",
+                    });
+                    ui.label(j.name()).on_hover_text(format!(
+                        "{}\n{}",
+                        j.remote,
+                        j.local.display()
+                    ));
+                    ui.weak(size(j.bytes));
+                    if !j.done {
+                        if ui.button("Cancel").clicked() {
+                            t.send(Command::Cancel(j.id));
+                        }
+                    } else if let Some(reason) = &j.error {
+                        warn(ui, reason)
+                    } else if j.direction != super::session::Direction::Upload {
+                        if ui.button("Copy file").clicked()
+                            && let Some(files::Request::Notice(n)) = files::copy_local(&j.local)
+                        {
+                            notice = Some(n);
+                        }
+                    } else {
+                        ui.colored_label(accent(ui), "Complete");
+                    }
+                });
+            }
+            if ui.button("Clear completed").clicked() {
+                t.files.jobs.retain(|j| !j.done)
+            }
+        }
+        if let Some(n) = notice {
+            self.tell(n);
+            return Action::Close;
+        }
+        if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            Action::Close
+        } else {
+            Action::Stay
+        }
+    }
+}

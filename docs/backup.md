@@ -1,72 +1,74 @@
-# Optional self-hosted backups
+# Encrypted backups
 
-**Proposed first release** · One person, one backup server, one computer that writes snapshots. Other computers can restore a chosen version. HopTerm works offline without an account or server. Live synchronization and shared team vaults are separate projects.
+HopTerm works offline. A manual backup can go to a local file or to a private server you operate. Both use the same encrypted format. The server stores a history of complete snapshots in SQLite. There is no account, scheduled upload or live synchronization.
+
+**Alpha software.** Try a restore with test accounts first. The vault and backup format still need independent review. Keep a separate copy of important data.
+
+## Make a local backup first
+
+1. Open **Backup** and choose **Encrypted file**. All saved profiles and appearance settings are included. Passwords are excluded by default.
+2. Choose **Generate** for a new recovery code or enter an existing one. Store it separately from your backup, for example in an independent password manager. Keep track of which code belongs to which snapshots. Generating another code leaves older snapshots encrypted under their original code. Check **Saved separately** once you have a safe copy.
+3. If needed, select individual saved passwords. An encrypted vault must be unlocked to export its entries. Prompt-only passwords and agent credentials are never included.
+4. Choose **Create backup** and a **new** local filename ending in `.hopbackup`. HopTerm encrypts on the desktop, writes the file, then reads it back and compares the decrypted bytes with the original. Keep the code until you have successfully restored the backup.
+
+The snapshot carries display settings and saved SSH profile details such as groups, hosts, usernames, ports and authentication methods. It excludes local key paths, private keys, master passwords, vault keys, host trust decisions, scripts, shell history, MCP policy and server tokens. A password's associated fingerprint can constrain future use without granting trust on the new computer. Deselecting a password only affects future backups.
 
 ## Choose how to save credentials
 
-**A local master password is strongly recommended and optional.** This choice is separate from remote backup.
+A **local master password** is strongly recommended if you save passwords. It is optional. The Rust vault wraps a random encryption key with a key derived using [Argon2id](https://docs.rs/argon2/latest/argon2/). A locked vault requires its own unlock. There is no automatic fallback to the OS store.
 
-| Choice | Local behavior |
-| --- | --- |
-| Set a master password | Protect a random local vault key with a key derived using [RustCrypto Argon2id](https://docs.rs/argon2/latest/argon2/) and a fresh salt. Keep saved secrets inside the encrypted Rust vault. Never keep a second unlock key or duplicate passwords in the OS store. |
-| Skip | Default to prompting when needed or using an SSH agent. Keep entered credentials in memory only. |
-| Explicitly choose the OS store | Use [Windows Credential Manager, macOS Keychain or Linux Secret Service](https://docs.rs/keyring/latest/keyring/v1/index.html). If unavailable, pause saving and offer a one-time prompt. |
+Skip saving to use prompts, a key file or an SSH agent. Alternatively, explicitly choose the [system credential store](https://docs.rs/keyring/3.6.3/keyring/) on Windows, macOS or Linux with Secret Service. The recovery code decrypts only the data you exported. It cannot unlock or reset the local vault.
 
-Never switch stores automatically. Changing an existing vault’s storage mode requires its current master password and explicit migration. A forgotten master password cannot be reset through the backup server.
+## Set up a private backup server
 
-## What the user sees
-
-1. Open **Settings → Backups → Set up**. Pick a saved SSH host or enter one. Test the connection and pair the device.
-2. **Include saved passwords** starts off. Select profiles individually and review the exact count. Each password export requires explicit approval and, when enabled, a fresh master-password unlock. Prompt-only and agent credentials are never captured.
-3. Save a generated recovery code outside HopTerm, then re-enter it to verify the copy. Explain that another computer will also need independent SSH access to the backup host. Keep its address, trusted host fingerprint and login method separately.
-4. Choose **Back up now**. Upload, download and decrypt the snapshot before showing **Verified** and the time. Scheduled backups can run for settings and profiles when the required keys are available. If a vault is locked or passwords are selected, show **Waiting for approval**. Never bypass a lock or silently omit selected passwords.
-
-| Contents | Default |
-| --- | --- |
-| Theme, fonts, shortcuts, resource display preferences, folders, tags, hostnames, ports, usernames and jump-host links | Include in the encrypted snapshot |
-| Saved connection passwords | Explicit opt-in per profile. Pause if a selected secret is unavailable |
-| Master password, local vault and keys, SSH private keys, key passphrases, trust records, recovery key, pairing credentials, commands, logs, scrollback, telemetry and local paths | Exclude. Reconnect keys and verify host identities on the new machine |
-
-Export only approved fields from a consistent snapshot of the local data. Exclude free-form scripts, connection URLs with embedded credentials and arbitrary environment variables. Turning off password backup only affects future snapshots. Offer explicit history removal and explain the retention of independent copies.
-
-## Deployment target
-
-Ship a release-specific Compose file with a pinned Linux image for amd64 and arm64. One non-root Rust service owns a SQLite database in a [named Docker volume](https://docs.docker.com/engine/storage/volumes/). No external database, public registration, DNS setup or web console is needed.
-
-**The image, Compose file and CLI do not exist yet.** The planned setup takes two commands from the directory containing the release’s `compose.yaml` on the SSH host.
+Use a trusted SSH host with Docker Engine 28 or newer and Docker Compose. Older Docker versions have a [localhost exposure caveat](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Start in a checkout of the same version of HopTerm **on the server**.
 
 ```sh
-docker compose up -d
+cd deploy/backup
+docker compose up -d --build
 docker compose exec backup hopterm-backup pair
 ```
 
-The second command displays a short-lived, single-use pairing code. HopTerm exchanges it for a revocable random device token over a verified [SSH forwarding channel](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2). Keep pairing and administrative operations separate from normal backups. Only the server operator needs Docker access.
+[Compose](../deploy/backup/compose.yaml) builds the Rust service locally, publishes only `127.0.0.1:8741` on the host and keeps SQLite in a [named volume](https://docs.docker.com/engine/storage/volumes/). Keep its container network private. The container-only flag `serve --container` listens on all interfaces inside that network. Never use it directly on an exposed host.
 
-- Publish only `127.0.0.1:8741:8741` on the host. Require Docker Engine 28 or newer for this configuration because [earlier versions had a localhost exposure caveat](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Test that the port is unreachable from a second host. If SSH forwarding is disabled, explain the failure and offer encrypted file export.
-- Require a token on every snapshot request, even on loopback. Store only token hashes on the server. Limit pairing attempts, request size and total storage. Allow one writer, with read-only access for newly paired restore devices. Transferring the writer role revokes the old writer’s ability to upload.
-- Store complete, immutable snapshots with an opaque ID, revision, receipt time and encrypted bytes. Append in one SQLite transaction with an expected previous revision and idempotent snapshot ID. A stale write pauses for review. A retry of the same upload creates no duplicate.
-- Keep 30 days of history by default. Preserve the last snapshot that the writer confirmed by downloading and decrypting it. Warn before pruning. Provide a server-side export using the [SQLite online backup API](https://www.sqlite.org/backup.html) so the owner can keep a separate copy off-host. A Docker volume alone cannot survive losing the host disk.
+The last command prints the sole active **server token**. Protect it from logs and screen sharing. This is a long-lived bearer credential for reading and appending encrypted snapshots. Running `pair` again invalidates the old token for everyone. The server saves only its hash.
 
-## Encryption and recovery
+On your **desktop**, first verify the SSH host key through a trusted channel and enroll it in OpenSSH's known hosts. Start [local forwarding](https://man.openbsd.org/ssh#L) and keep the terminal open.
 
-**The recovery code decrypts only the selected backup contents.** It cannot unlock a device’s local vault. A new pairing code grants server access. Losing the recovery code and every enrolled copy of its key makes existing snapshots unrecoverable.
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -L 127.0.0.1:8741:127.0.0.1:8741 user@backup.example.org
+```
 
-Generate an independent 256-bit backup key on the desktop with the [OS cryptographic random source](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#key-generation). Encode it as the recovery code. Persist the key and device token only in the selected credential store. In prompt-only mode keep both in memory for the operation and disable unattended backups. Profile records contain only secret references.
+Replace the login and hostname. If the local port is busy, change the first `8741` and use that port in HopTerm. Check that SSH [started the listener](https://man.openbsd.org/ssh_config#ExitOnForwardFailure) successfully before entering the token. The desktop client connects only to IPv4 loopback. Its binary protocol carries the bearer token in cleartext inside the [SSH tunnel](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2). Both endpoints and the listener must be trustworthy. Never publish the backup port publicly.
 
-Encrypt the whole snapshot in memory using [RustCrypto XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) with a [fresh random 24-byte nonce](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) per encryption. Bind the format version, vault ID, snapshot ID and revision as authenticated associated data. Reject invalid tags before parsing. Exclude secrets, headers and payloads from [diagnostic logs](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
+Choose **Remote database**, enter the local port, token and recovery code, then select **Create backup**. HopTerm fetches and decrypts the new revision before reporting success. Record its revision separately. If the connection drops, inspect history before retrying. The server may already have committed the upload.
 
-The server can observe timing, sizes and revisions. It could withhold or replay valid backups. Remember the last verified revision locally and warn on rollback. A fresh device needs an independent record to establish freshness. A compromised unlocked desktop can expose secrets. If a device is lost, revoke its token, start a new vault with a fresh key and rotate any exposed credentials.
+## Restore and maintain history
 
-## Restore and release checks
+On a second computer, establish fresh verified SSH access, use `pair` to rotate the token, and start the tunnel. Restore with the new token and the **original recovery code**. A local file or server export needs only its recovery code. For a remote restore, use **Restore revision** to select an exact snapshot or 0 for the latest. Choose **Preview restore** and check the list. **Import profiles** appends new entries and applies the saved theme and text size. Existing profiles and trusted fingerprints stay in place. Repeated imports can create duplicates. Password import is a separate checkbox. Set up and unlock the vault first to import into it. Without a vault the checkbox explicitly selects the OS keyring. Reconnect key files and verify SSH fingerprints independently before logging in. A restored password must still match its intended host key. Losing all copies of a recovery code makes those backups unrecoverable.
 
-**Restore from server** requires fresh verified SSH access, new device pairing and the independent recovery code entered locally. Validate the snapshot and preview changes. On a clean install, choose a new master-protected vault, explicitly choose OS storage or restore profiles without passwords. On an existing device, unlock its selected store before importing credentials. Preserve the current storage policy and keep existing profiles unless the user approves replacement. Never auto-connect or run imported commands.
+Run these administrative commands from `deploy/backup` on the server. Substitute a real revision for `3` and choose unused filenames.
 
-Stage new credentials under fresh secure-store IDs. Commit the updated profile references in one local database transaction. Keep the previous references for undo and clean up abandoned staged entries after failures. Leave automatic uploads off on a restored device until the owner transfers the writer role.
+```sh
+docker compose exec backup hopterm-backup history
+docker compose exec backup hopterm-backup export 3 /data/backup-3.hopbackup
+docker compose cp backup:/data/backup-3.hopbackup ./backup-3.hopbackup
+```
 
-Before shipping, demonstrate these cases with synthetic credentials.
+Move the encrypted export off the server and test a restore. A Docker volume cannot survive loss of the underlying disk. For an online copy of the entire database, use a tool implementing [SQLite's backup API](https://www.sqlite.org/backup.html).
 
-- Restore Windows → macOS → Linux → Windows, both with and without passwords. Verify that excluded secrets never appear in the decrypted export and included secrets never appear in server storage or logs as plaintext.
-- Lock the master vault with the OS store available. Scheduled backup, export and restore must leave it locked. Confirm that skipping setup saves no secrets and recovery on a fresh device imports only explicitly backed-up passwords.
-- Try a wrong code, a modified header, truncated data, an old revision, an unknown schema and a locked keyring. Preserve the existing workspace in each case.
-- Disconnect halfway through an upload, retry after a lost acknowledgment, fill the disk, revoke a device and interrupt a restore. Confirm that the last verified backup remains usable.
-- Recreate the container with its volume, then rebuild on a fresh host from the off-host copy. Verify recovery without the original desktop. Review the cryptographic format and recovery flow before enabling password backup.
+| Server command | Effect |
+| --- | --- |
+| `revoke` | Disable token access until the next `pair`. Existing copies remain readable with their recovery codes. |
+| `prune-before N` | Permanently remove database revisions earlier than N. Export and verify a separate copy first. The latest revision must remain. |
+| `serve` | Run the native binary on loopback without Docker. Set `HOPTERM_BACKUP_DB` to the same private database path for every command and optionally set `HOPTERM_BACKUP_PORT`. |
+
+The server limits each backup to 4 MiB of plaintext and retains up to 512 revisions or 256 MiB of encrypted payloads. It rejects further uploads at capacity until the operator prunes history. Concurrent writes to the same revision conflict. There is no automatic deletion or merging.
+
+## Security model and tests
+
+The [client](../crates/hopterm-backup/src/crypto.rs) generates an independent 256-bit key with the [OS random source](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#key-generation). Its checksummed recovery code starts with `htr1_`. The unrelated random server token starts with `hts1_`. The recovery code stays on the desktop.
+
+[RustCrypto XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) authenticates the format version, revision and [fresh 24-byte nonce](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) with each snapshot. The server sees timing, sizes and revision numbers. A malicious server can replay or withhold valid snapshots, and a stolen token can append unusable ones. An independent record of the expected revision helps detect rollback. Keep credentials and payloads out of [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
+
+Run `cargo test --locked -p hopterm-backup` to exercise file and loopback SQLite round trips, tamper rejection, restart, token rotation and revocation. Before relying on a deployment, test recovery after container recreation, a failed upload and loss of the original desktop.

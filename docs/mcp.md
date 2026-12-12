@@ -1,6 +1,6 @@
 # Give an agent read-only access to a server
 
-HopTerm MCP runs locally and starts a short SSH process for an approved measurement. The agent calls tools by alias. No HopTerm password, private key, arbitrary command, remote MCP listener or cloud account is required. **Without a configuration the host list is empty.** The server is a separate Rust executable. It works independently of the desktop preview.
+HopTerm MCP runs locally and starts a short SSH process for an approved measurement. The agent calls tools by alias. No HopTerm password, private key, arbitrary command, remote MCP listener or cloud account is required. **Without a configuration the host list is empty.** The server is a separate Rust executable. It works independently of the desktop app and its credential stores.
 
 ## Try it without a server
 

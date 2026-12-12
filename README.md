@@ -9,57 +9,56 @@
   &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">Feature research</a> · <a href="docs/architecture.md">Rust architecture</a>
 </p>
 
-HopTerm is an open-source desktop terminal project for people who work across several servers. Open a host, inspect its load and copy a file without losing your place in the shell.
+HopTerm is an open-source Rust terminal for working with several servers at once. Open a local shell or a pair of SSH sessions, check which host is busy and pull a log from the current directory without leaving the terminal.
 
-**Early development.** Try the offline workspace below or build the [read-only MCP server](docs/mcp.md). The Rust libraries already cover resource calculations, transfer destinations and an optional master-password vault. The native terminal, SFTP transport and backup service are still planned. There is no desktop download yet.
+**Desktop alpha** · Try it with disposable accounts and files. The [security model](docs/security.md) and recovery flow still need independent review. CI produces development snapshots. There is no signed installer or stable release yet.
 
-![Dark workspace with one remote file explorer beside the terminal and live resource graphs](design/terminal.png)
+![Two live SSH panes with a single server folder and CPU, memory, disk and network graphs](design/desktop.png)
 
-## Try the workspace
+*Windows desktop smoke test using two connections to a disposable SSH server. The active pane controls the explorer and graphs. The test server supplies sample metrics.*
 
-Download the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/heads/main.zip) and extract it, or clone the repository. Open [design/index.html](design/index.html) from the extracted folder in a browser. No server or dependencies are required.
+## Run the desktop app
 
-- **Follow the terminal.** Type `cd logs` in the sample prompt, then `cd ..`. The server folder follows each session by default. Uncheck **Follow terminal** or open a folder manually to pin it. Recheck it to catch up. The prompt simulates navigation and never executes system commands.
-- **Try a file.** Drop a test file or folder from your desktop onto the file list. Or focus the list and paste copied files with Ctrl+V or ⌘V. Select a file to drag it out or choose **Download**. Browser and OS support varies. **Upload** and **Download** work without drag or clipboard support.
-- **Switch machines.** Choose **Hosts** or press `/` outside the prompt. Split the terminal and click either side. The file path and resource strip follow the focused server.
-- **Change the look.** Dark is the default. Click **Light** in the menu bar or pick **Classic** in Settings. The browser remembers your theme if local storage is available.
-- **Review password choices.** Open **Settings → Saved passwords**. A master password is recommended for saving passwords and entirely optional. The preview never requests credentials.
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/heads/main.zip). From the project root, run
 
-The preview holds selected file references in the browser and simulates upload progress. Nothing goes to a server. Reload to clear the session. Downloads create local copies through your browser.
+```sh
+cargo run --locked -p hopterm
+```
 
-![Pinned remote path in the light theme while the shell changes directory](design/explorer.png)
+Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a commit you trust and download the `native-…` artifact matching your system. Extract the archive inside it. [Builds and releases](docs/releases.md) covers Windows x64, Linux x64, Apple Silicon and Intel Mac builds.
+
+## Try two sessions
+
+1. **Open a shell.** Work locally without a network or add an SSH profile. Connect with a password, key file or the first identity in your OpenSSH agent. Compare the SSH fingerprint with a trusted source before accepting it. Open another tab or split the view.
+2. **Watch the host.** On a Linux server, [live resources](docs/resources.md) reads CPU, memory, root filesystem usage and network rates over the existing SSH connection. The readings belong to the SSH tab even if you run another `ssh` inside that shell.
+3. **Follow the shell.** With Bash integration enabled, change directories in the terminal. The single [remote file explorer](docs/transfers.md) follows each tab independently. Open a folder manually to pin it. Check **Follow terminal** to catch up.
+4. **Move a file.** Drop local files or folders into Files, or focus the list and paste copied files with Ctrl+V or ⌘V. Check the destination before uploading. Use **Download** to save locally or **Copy file** to stage a copy for the OS file manager. Outgoing drag uses staged copies on Windows, macOS and supported Wayland desktops. On X11, use Copy file or Download. Native file dialogs are the fallback when a gesture is unavailable.
+5. **Choose what to save.** Enter passwords each time, explicitly use the OS credential store or set up the [optional master-password vault](crates/hopterm-vault). We strongly recommend a master password for saved credentials. The [backup guide](docs/backup.md) covers encrypted files and a self-hosted SQLite service reached through an SSH tunnel. Passwords are opt-in per profile.
 
 ## Connect an agent
 
-Build `cargo build --release --locked -p hopterm-mcp` and follow the [MCP setup guide](docs/mcp.md). The local server starts with no approved hosts. An operator can allow Linux health checks and selected systemd service lookups over SSH. Tools accept aliases and return a small set of fields. They have no vault or arbitrary shell access.
+Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a CI archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool.
 
-## Run the Rust code
+## Explore the design study
 
-Install [stable Rust](https://rustup.rs/) and run these commands from the checkout.
+These images show the separate **browser prototype**. Open [design/index.html](design/index.html) from an extracted checkout to explore the layout offline.
+
+![Dark design study with one remote file explorer beside the terminal and live resource graphs](design/terminal.png)
+
+In the simulated prompt, try `cd logs` and `cd ..`. Pin a folder, switch hosts or try the light theme. The preview keeps selected file references in the browser and can create local downloads. It never executes shell commands, requests credentials or sends files to a server.
+
+![Pinned remote path in the light design study while the shell changes directory](design/explorer.png)
+
+## Contributing
+
+Start with the [build and test guide](docs/releases.md). The [architecture](docs/architecture.md) maps the native app to its Rust crates. The [feature inventory](docs/mobaxterm.md) compares 57 MobaXterm workflows and the [roadmap](docs/roadmap.md) lists the next release checks.
 
 ```sh
 cargo test --locked --workspace
 cargo run --release --locked -p hopterm-resources --example measure
 ```
 
-[hopterm-resources](crates/hopterm-resources) has no external dependencies. It calculates CPU, RAM, disk usage and network rates from Linux samples. Tests exercise counter resets, invalid input, missing values and interface changes. Linux also reads its own kernel counters. The example measures parsing and calculation in memory.
-
-[hopterm-transfers](crates/hopterm-transfers) binds a pending drop, paste or file picker to the verified session and folder. [hopterm-vault](crates/hopterm-vault) encrypts password records and checks their account and server binding. The vault still needs independent review and desktop integration. Use synthetic credentials only. See [security and stability](docs/security.md).
-
-## What comes next
-
-| Work | What we want people to be able to do |
-| --- | --- |
-| [Native terminal](docs/architecture.md) | Open a local shell offline. Connect over SSH, verify the host and switch tabs without dropping input. |
-| [Live resources](docs/resources.md) | Read CPU, RAM, root disk and network rates for the focused SSH host. Pause collection when hidden. |
-| [File explorer](docs/transfers.md) | Transfer files and folders both ways, see the destination before dropping and recover safely from interruptions. |
-| [Optional backups](docs/backup.md) | Run a small service on a private server. Restore encrypted settings, host profiles and selected passwords on a new computer. |
-
-The [feature inventory](docs/mobaxterm.md) maps 57 MobaXterm workflows to HopTerm priorities. The [roadmap](docs/roadmap.md) sets out what must work before each release. The desktop will be written in Rust. The browser study stays separate from the application.
-
-## Contributing
-
-Start with the [build and test guide](docs/releases.md). CI targets Windows x64, Linux x64 and both Apple Silicon and Intel Macs. Future prereleases go through a manual draft and a clean-machine review.
+The benchmark measures parsing and calculations in [hopterm-resources](crates/hopterm-resources). [hopterm-transfers](crates/hopterm-transfers) checks the active session and folder before upload. The [SSH client](crates/hopterm-ssh) and [backup service](crates/hopterm-backup) have separate integration tests.
 
 [Open an issue](https://github.com/mclol0/Hopterm/issues/new) with your OS, steps to reproduce, expected result and actual result. Use sample hostnames and files. Remove credentials, private keys, terminal history and identifying server details before posting.
 

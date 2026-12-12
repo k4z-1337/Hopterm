@@ -56,7 +56,7 @@ jobs:
     name: Rust / ${{ matrix.target }}
     needs: repository
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +73,10 @@ jobs:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ inputs.release_version }}
       CARGO_TARGET_DIR: target
+      # Leave disk space for both test and optimized native builds.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         shell: bash
@@ -86,34 +90,44 @@ jobs:
           rustc +stable -vV | tr -d '\r' | grep -Fx "host: $TARGET"
       - if: runner.os == 'Linux'
         run: cargo +stable fmt --all -- --check
+      - name: Install Linux windowing and headless desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri \
+            python3-venv xauth xvfb
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - if: inputs.release_version == ''
-        run: cargo +stable build --locked --workspace
-      - if: inputs.release_version != ''
-        run: cargo +stable build --locked --release --package hopterm --bin hopterm
-      - name: Archive the native Unix binary
-        if: inputs.release_version != '' && runner.os != 'Windows'
+      - name: Test SSH and SFTP against a disposable loopback server
+        if: runner.os == 'Linux'
         run: |
-          name="hopterm-v$VERSION-$TARGET"
-          mkdir dist "$name"
-          test -x target/release/hopterm
-          cp target/release/hopterm README.md LICENSE* "$name/"
-          tar -czf "dist/$name.tar.gz" "$name"
-      - name: Archive the Windows binary
-        if: inputs.release_version != '' && runner.os == 'Windows'
-        shell: pwsh
+          python3 -m venv "$RUNNER_TEMP/ssh"
+          export HOPTERM_TEST_PYTHON="$RUNNER_TEMP/ssh/bin/python"
+          "$HOPTERM_TEST_PYTHON" -m pip install --only-binary=:all: asyncssh==2.24.2
+          cargo +stable test --locked -p hopterm-ssh --test loopback -- --ignored
+      - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp
+      - name: Smoke-test the desktop with local and SSH shells on X11
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          $name = "hopterm-v$env:VERSION-$env:TARGET"
-          New-Item -ItemType Directory -Path dist, $name
-          Copy-Item -Path target/release/hopterm.exe, README.md, LICENSE* -Destination $name
-          Compress-Archive -LiteralPath $name -DestinationPath "dist/$name.zip"
-      - name: Retain the archive for draft assembly
-        if: inputs.release_version != ''
+          out="$(mktemp -d)"
+          timeout --kill-after=5s 45s xvfb-run -a -s '-screen 0 1440x900x24' \
+            target/release/hopterm --smoke-test "$out/local"
+          test -s "$out/local/desktop.png"
+          xvfb-run -a -s '-screen 0 1440x900x24' "$RUNNER_TEMP/ssh/bin/python" \
+            scripts/desktop-smoke.py target/release/hopterm "$out/ssh"
+      - name: Package the desktop, MCP server and documentation
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/package.py
+      - name: Retain the snapshot or draft archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.target }}
-          path: dist/hopterm-v${{ inputs.release_version }}-${{ matrix.target }}.*
+          path: dist/hopterm-*-${{ matrix.target }}.*
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

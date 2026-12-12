@@ -1,33 +1,26 @@
 # Live resources
 
-**First release proposal** · Show the load on the machine behind the focused SSH pane while the user works. Ship the same view on Windows, macOS and Linux, starting with Linux SSH targets.
+The native desktop displays measurements from the connected Linux server on Windows, macOS and Linux. A profile enables monitoring by default. It uses an additional channel inside the same SSH connection.
 
 ```text
 prod-02    CPU 18%    RAM 3.2 / 8 GiB    / 64%    eth0  ↓ 1.2 MiB/s  ↑ 84 KiB/s
 ```
 
-[MobaXterm introduced this strip below SSH sessions](https://blog.mobatek.net/post/mobaxterm-new-release-10.6/). Its [release history](https://mobaxterm.mobatek.net/download-home-edition.html) also documents selectable metrics, multiple interfaces, information export and a global default enabled in 26.0. HopTerm should make monitoring visible at first connection and let users decide which hosts run it. See the [feature inventory](mobaxterm.md) for the wider comparison.
+[MobaXterm introduced this strip below SSH sessions](https://blog.mobatek.net/post/mobaxterm-new-release-10.6/). Its [release history](https://mobaxterm.mobatek.net/download-home-edition.html) also documents selectable metrics, multiple interfaces, information export and a global default enabled in 26.0. See the [feature inventory](mobaxterm.md) for the wider comparison.
 
 ## What runs today
 
-The dependency-free [Rust library](../crates/hopterm-resources/src/lib.rs) parses complete text samples. It computes CPU, RAM, root disk usage and per-interface throughput. Run `cargo test --workspace --locked` for deterministic counter fixtures and, on Linux, a live read of local kernel files. The SSH collector and native strip are planned.
+The dependency-free [Rust library](../crates/hopterm-resources/src/lib.rs) parses complete text samples. It computes CPU, RAM, root disk usage and per-interface throughput. Run `cargo test --workspace --locked` for deterministic counter fixtures and, on Linux, a live read of local kernel files. The [SSH collector](../crates/hopterm-ssh/src/monitor.rs) passes typed samples directly to the owning desktop tab.
 
 To time parsing and arithmetic, run `cargo run --release --locked -p hopterm-resources --example measure`. The [benchmark](../crates/hopterm-resources/examples/measure.rs) validates a known result, warms up once and reports the median of 15 batch means over 200,000 updates each. It uses a small, fixed sample with two network interfaces. Measure remote collection, network traffic and rendering separately.
 
-## Interaction
-
-- **Start.** Offer **Enable live resources** in the SSH footer and profile. Explain that HopTerm runs a read-only command on the server. Allow once or remember for this profile and verified host. A profile [restored from backup](backup.md) needs local approval before automatic collection.
-- **Read.** Keep one quiet row with fixed-width digits. At narrow widths retain host, CPU and RAM. Move the remaining values to a keyboard-accessible popover with 60 seconds of trends, exact readings, sample age, interface selection and a stop action. Pair warnings with text and respect reduced motion.
-- **Switch.** Follow pane focus immediately. Key samples to the authenticated connection and its generation. A nested `ssh` command inside the terminal leaves the original SSH host in the footer. Always show its name. Switching hosts must never relabel an old reading.
-- **Handle gaps.** Use a dash for unavailable values and **Sampling…** while establishing rates. Show **Stale** with the last sample age after three missed intervals. Preserve gaps in plots. Offer **Retry** after errors without interrupting the shell.
-
 ## Collection over SSH
 
-1. Open the interactive shell first. On approval, use a second session channel on the same authenticated connection, without a pseudo-terminal. [RFC 4254 §6.5](https://www.rfc-editor.org/rfc/rfc4254#section-6.5) permits one successful shell, exec or subsystem request per channel. In Rust, prototype [`channel_open_session`](https://docs.rs/russh/latest/russh/client/struct.Handle.html#method.channel_open_session) and [`exec`](https://docs.rs/russh/latest/russh/struct.Channel.html#method.exec) once per collector lifetime.
-2. Launch a fixed, reviewable `sh` program. It reads a small set of request tokens on standard input and exits on EOF. Each request produces one versioned, delimited response. Send no user-supplied commands, paths or interface names. No agent installation, elevated privileges, extra login, new listening port or input to the interactive shell.
-3. A cancellable Rust task requests a sample immediately, then every **2 seconds** while focused. Keep one request in flight and skip missed ticks. Request root capacity at startup and every **30 seconds**. Set a 6-second response deadline. If a disk request stalls, close the collector and retry once with disk omitted. Disable automatic retries for persistent failures. Let shell and SFTP take precedence when [OpenSSH limits session channels](https://man.openbsd.org/sshd_config#MaxSessions).
-4. Pause requests as soon as the pane is hidden or loses focus. Release the channel after 15 seconds idle, immediately on stop or disconnect. Restart with fresh counter baselines on resume. Bound each response to 64 KiB, drain diagnostics with a cap and reject malformed numbers and control characters. On oversized or unsolicited output close only the collector.
-5. Publish typed samples through [Tokio watch](https://docs.rs/tokio/latest/tokio/sync/watch/). Keep a bounded in-memory history for the popover. Never route collector output to the terminal renderer, logs or backups.
+1. After opening the interactive shell, the worker requests a separate [session channel](https://docs.rs/russh/latest/russh/client/struct.Handle.html#method.channel_open_session) and sends one [exec request](https://docs.rs/russh/latest/russh/struct.Channel.html#method.exec) without a PTY. This follows [RFC 4254 §6.5](https://www.rfc-editor.org/rfc/rfc4254#section-6.5). Server policy may limit [simultaneous channels](https://man.openbsd.org/sshd_config#MaxSessions).
+2. A fixed `sh` program reads two possible tokens on standard input. `tick` collects CPU, memory, uptime and network counters. `all` also collects root filesystem usage. No installation, elevated privileges, additional login or text injection into the interactive shell is required.
+3. Sampling begins immediately and repeats every **two seconds** while enabled. Every fifteenth sample includes disk usage, about every **30 seconds**. The collector keeps one request in flight and skips missed ticks. Each response has a six-second deadline and a 64 KiB limit including diagnostic bytes.
+4. The worker reports an unavailable monitor on failed setup, timeout or invalid framing. The shell runs independently. Choose **Pause** on the resource panel to stop the collector. **Resume** starts it again. Disconnecting stops collection. Restarting establishes fresh counter baselines.
+5. Each tab retains up to 60 readings in memory. A nested `ssh` command in the terminal leaves measurements tied to the original server. The first CPU and throughput rates require two usable readings. Snapshots exclude sample history.
 
 ## What the numbers mean
 
@@ -38,9 +31,11 @@ To time parsing and arithmetic, run `cargo run --release --locked -p hopterm-res
 | Root volume | Read the capacity percentage from [`LC_ALL=C df -Pk /`](https://man7.org/linux/man-pages/man1/df.1p.html). Label it **Root filesystem used**. Space reserved for privileged users can affect this percentage. Track freshness separately from the 2-second values. |
 | Network | Divide changes in receive and transmit bytes from [`/proc/net/dev`](https://docs.kernel.org/networking/statistics.html) by elapsed server [uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) in seconds. Arrows follow the server’s perspective. Initially select the busiest non-loopback interface over the first valid interval, then keep that selection stable. Avoid summing bridges and their members. Reset on interface changes, reboot, negative deltas or invalid elapsed time. |
 
-These readings reflect the system visible to the SSH account. A container’s [cgroup limits](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html) require separate accounting. Show **Unavailable** for restricted accounts or unsupported targets. Later providers can add macOS, BSD and Windows SSH targets and explicitly labeled local metrics via [`sysinfo`](https://docs.rs/sysinfo/latest/sysinfo/). Never substitute desktop readings for a remote host.
+These readings reflect the system visible to the SSH account. A container’s [cgroup limits](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html) require separate accounting. Restricted accounts and non-Linux targets may provide no data. Later providers can add macOS, BSD and Windows SSH targets and explicitly labeled local metrics via [`sysinfo`](https://docs.rs/sysinfo/latest/sysinfo/). Never substitute desktop readings for a remote host.
 
 ## Release checks
+
+These are acceptance targets. If expensive work builds up during UI stalls, compare the current event queue with a [Tokio watch channel](https://docs.rs/tokio/latest/tokio/sync/watch/) for coalescing the latest measurement.
 
 - Replay fixtures on all three desktop platforms. A 40-tick busy delta across 200 total ticks must yield 20%. Receiving 2 MiB over 2 seconds must show 1 MiB/s. Test reboots, counter resets, absent fields, fragmented responses, malformed labels and more than 16 interfaces.
 - Exercise Debian and Alpine SSH targets, restricted shells, a slow filesystem, a single-session server and concurrent SFTP. Confirm that command history and terminal output stay clean and no collector remains after a normal disconnect.

@@ -1,0 +1,642 @@
+use super::{model::*, style::*};
+use egui::*;
+use hopterm_backup as api;
+use hopterm_vault::Vault;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, path::PathBuf, sync::mpsc};
+use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
+
+const CHANGED: &str = "A selected password changed. Review your selection again.";
+type Selection = HashMap<Uuid, Uuid>; // profile ID -> approved credential ID
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    version: u8,
+    settings: Settings,
+    profiles: Vec<Portable>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Portable {
+    address: Address,
+    secret: Option<Password>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Password {
+    expected: String,
+    value: String,
+}
+impl Drop for Password {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
+}
+
+fn reveal(c: &Credential, a: &Address, vault: &mut Option<Vault>) -> Result<Password> {
+    let mut value = c.read(a, vault)?;
+    Ok(Password {
+        value: std::mem::take(&mut *value),
+        expected: c.fingerprint.clone(),
+    })
+}
+
+// Keep the unwrapped vault key on its owner thread. Only references to explicitly
+// selected OS credentials cross to the worker that talks to the keychain.
+struct Export {
+    data: Snapshot,
+    keychain: Vec<(usize, Credential)>,
+}
+impl Export {
+    fn capture(w: &Workspace, selected: &Selection, vault: &mut Option<Vault>) -> Result<Self> {
+        let mut profiles = Vec::with_capacity(w.hosts.len());
+        let mut keychain = Vec::new();
+        let mut outstanding = selected.clone();
+        for p in &w.hosts {
+            let mut secret = None;
+            if let Some(expected) = outstanding.remove(&p.id) {
+                let c = p
+                    .credential
+                    .as_ref()
+                    .filter(|c| c.id == expected)
+                    .ok_or(CHANGED)?;
+                if c.sealed.is_some() {
+                    secret = Some(reveal(c, &p.address, vault)?);
+                } else {
+                    keychain.push((profiles.len(), c.clone()));
+                }
+            }
+            profiles.push(Portable {
+                address: p.address.clone(),
+                secret,
+            });
+        }
+        if !outstanding.is_empty() {
+            return Err(CHANGED);
+        }
+        let mut data = Snapshot {
+            version: 1,
+            settings: w.settings.clone(),
+            profiles,
+        };
+        data.validate()?;
+        Ok(Self { data, keychain })
+    }
+
+    fn encode(mut self) -> Result<Zeroizing<Vec<u8>>> {
+        for (index, c) in self.keychain {
+            let p = &mut self.data.profiles[index];
+            p.secret = Some(reveal(&c, &p.address, &mut None)?);
+        }
+        // Apply the restore contract before writing any bytes, including to the server.
+        self.data.validate()?;
+        let bytes = serde_json::to_vec(&self.data).map_err(|_| "Cannot serialize backup.")?;
+        Ok(Zeroizing::new(bytes))
+    }
+}
+
+impl Snapshot {
+    fn validate(&mut self) -> Result<()> {
+        if self.version != 1
+            || self.profiles.len() > 4096
+            || !(10.0..=28.0).contains(&self.settings.font)
+        {
+            return Err("Unsupported backup format, profile count or text size.");
+        }
+        for p in &mut self.profiles {
+            p.address.normalize()?;
+            if let Some(secret) = &p.secret {
+                decode(&secret.expected)?;
+                if p.address.method != Method::Password
+                    || !(1..=16384).contains(&secret.value.len())
+                {
+                    return Err("Invalid credential in backup.");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut data: Self =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid HopTerm snapshot.")?;
+        data.validate()?;
+        Ok(data)
+    }
+
+    fn stage(&self, mut vault: Option<&mut Vault>, passwords: bool) -> Result<Import> {
+        let mut staged = Import {
+            profiles: Vec::new(),
+            settings: self.settings.clone(),
+        };
+        for p in &self.profiles {
+            let mut profile = Profile {
+                address: p.address.clone(),
+                ..Default::default()
+            };
+            if passwords && let Some(secret) = &p.secret {
+                profile.credential = Some(Credential::store(
+                    &p.address,
+                    secret.expected.clone(),
+                    &secret.value,
+                    vault.as_deref_mut(),
+                )?);
+            }
+            staged.profiles.push(profile);
+        }
+        Ok(staged)
+    }
+}
+
+// A failed keychain write or disconnected receiver must not strand earlier entries.
+struct Import {
+    profiles: Vec<Profile>,
+    settings: Settings,
+}
+impl Import {
+    fn apply(mut self, workspace: &mut Workspace) {
+        workspace.hosts.append(&mut self.profiles);
+        workspace.settings = self.settings.clone();
+    }
+}
+impl Drop for Import {
+    fn drop(&mut self) {
+        for p in &self.profiles {
+            if let Some(c) = &p.credential {
+                let _ = c.delete(&p.address);
+            }
+        }
+    }
+}
+
+pub fn secret_field(ui: &mut Ui, s: &mut Secret, hint: &str, show: bool) -> Response {
+    ui.add(
+        TextEdit::singleline(&mut **s)
+            .password(!show)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    )
+}
+enum Outcome {
+    Saved(String),
+    Loaded(Snapshot),
+    Imported(Import),
+}
+struct Task {
+    file: Option<PathBuf>,
+    token: Secret,
+    code: Secret,
+    port: u16,
+    revision: u64,
+    data: Option<Export>,
+}
+impl Task {
+    fn run(self) -> Result<Outcome> {
+        if let Some(data) = self.data {
+            let bytes = data.encode()?;
+            if let Some(file) = self.file {
+                api::save_file(&file, &self.code, &bytes)?;
+                return Ok(Outcome::Saved("Encrypted file saved and verified.".into()));
+            }
+            let rev = api::upload(self.port, &self.token, &self.code, &bytes)?;
+            Ok(Outcome::Saved(format!(
+                "Verified remote backup · revision {rev}"
+            )))
+        } else {
+            let bytes = Zeroizing::new(if let Some(file) = self.file {
+                api::load_file(&file, &self.code)?
+            } else {
+                api::restore(
+                    self.port,
+                    &self.token,
+                    &self.code,
+                    (self.revision != 0).then_some(self.revision),
+                )?
+            });
+            Ok(Outcome::Loaded(Snapshot::parse(&bytes)?))
+        }
+    }
+}
+pub struct Backup {
+    remote: bool,
+    token: Secret,
+    code: Secret,
+    show: bool,
+    port: u16,
+    revision: u64,
+    selected: Selection,
+    progress: Option<mpsc::Receiver<Result<Outcome>>>,
+    preview: Option<Snapshot>,
+    status: String,
+    error: Option<&'static str>,
+    include: bool,
+    confirmed: bool,
+}
+impl Default for Backup {
+    fn default() -> Self {
+        Self {
+            remote: false,
+            token: Secret::default(),
+            code: Secret::default(),
+            show: false,
+            port: api::DEFAULT_PORT,
+            revision: 0,
+            selected: Selection::new(),
+            progress: None,
+            preview: None,
+            status: String::new(),
+            error: None,
+            include: false,
+            confirmed: false,
+        }
+    }
+}
+impl Backup {
+    pub fn busy(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    fn run(&mut self, work: impl FnOnce() -> Result<Outcome> + Send + 'static) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("hopterm-backup".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+            })
+            .map_err(|_| "Unable to start the backup worker.")?;
+        self.progress = Some(rx);
+        self.preview = None;
+        self.include = false;
+        self.selected.clear();
+        self.status.clear();
+        self.error = None;
+        self.show = false;
+        Ok(())
+    }
+
+    fn start(&mut self, w: &Workspace, v: &mut Option<Vault>, save: bool) -> Result<()> {
+        api::validate_recovery_code(&self.code)?;
+        if save && !self.confirmed {
+            return Err("Save the recovery code separately before continuing.");
+        }
+        if self.remote && self.token.is_empty() {
+            return Err("Enter the server token printed by hopterm-backup pair.");
+        }
+        let file = if self.remote {
+            None
+        } else {
+            let dialog = rfd::FileDialog::new().add_filter("HopTerm backup", &["hopbackup"]);
+            let path = if save {
+                dialog.set_file_name("HopTerm.hopbackup").save_file()
+            } else {
+                dialog.pick_file()
+            };
+            let Some(path) = path else { return Ok(()) };
+            Some(path)
+        };
+        let task = Task {
+            file,
+            code: self.code.clone(),
+            token: self.token.clone(),
+            port: self.port,
+            revision: self.revision,
+            data: if save {
+                Some(Export::capture(w, &self.selected, v)?)
+            } else {
+                None
+            },
+        };
+        self.run(move || task.run())
+    }
+
+    fn import(&mut self, w: &mut Workspace, v: &mut Option<Vault>) -> Result<bool> {
+        if self.include && v.is_none() {
+            if w.header.is_some() {
+                return Err("Unlock your vault before importing passwords.");
+            }
+            let preview = self.preview.take().ok_or("Preview a backup first.")?;
+            self.run(move || preview.stage(None, true).map(Outcome::Imported))?;
+            return Ok(false);
+        }
+        let preview = self.preview.as_ref().ok_or("Preview a backup first.")?;
+        preview.stage(v.as_mut(), self.include)?.apply(w);
+        self.leave_preview();
+        Ok(true)
+    }
+
+    fn leave_preview(&mut self) {
+        self.include = false;
+        self.preview = None;
+        self.error = None;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, w: &mut Workspace, v: &mut Option<Vault>) -> bool {
+        ui.heading("Encrypted backups");
+        if let Some(rx) = &self.progress {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Backup worker stopped."),
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Processing snapshot…");
+                    });
+                    return false;
+                }
+            };
+            self.progress = None;
+            match result {
+                Ok(Outcome::Saved(s)) => self.status = s,
+                Ok(Outcome::Loaded(s)) => self.preview = Some(s),
+                Ok(Outcome::Imported(staged)) => {
+                    staged.apply(w);
+                    return true;
+                }
+                Err(msg) => self.error = Some(msg),
+            }
+        }
+        if let Some(reason) = self.error {
+            ui.colored_label(ui.visuals().warn_fg_color, reason);
+        } else if !self.status.is_empty() {
+            ui.colored_label(accent(ui), &self.status);
+        }
+        if let Some(preview) = &self.preview {
+            ui.label("Restore theme and text size. Add profiles as new entries. Existing profiles and host trust stay unchanged.");
+            ScrollArea::vertical().max_height(160.).show(ui, |ui| {
+                for p in &preview.profiles {
+                    ui.label(format!(
+                        "{}   ·   {}{}",
+                        p.address.name,
+                        p.address.target(),
+                        if p.secret.is_some() {
+                            "   ·   password"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            });
+            if preview.profiles.iter().any(|p| p.secret.is_some()) {
+                ui.checkbox(
+                    &mut self.include,
+                    if v.is_some() || w.header.is_some() {
+                        "Import included passwords into my vault (unlock required)"
+                    } else {
+                        "Import included passwords into the system keychain"
+                    },
+                );
+                ui.weak("Passwords remain bound to their original server fingerprint.");
+            }
+            return ui
+                .horizontal(|ui| {
+                    if primary(ui, "Import profiles").clicked() {
+                        match self.import(w, v) {
+                            Ok(applied) => return applied,
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                    if ui.button("Back").clicked() {
+                        self.leave_preview();
+                    }
+                    false
+                })
+                .inner;
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.remote, false, "Encrypted file");
+            ui.selectable_value(&mut self.remote, true, "Remote database");
+        });
+        if self.remote {
+            ui.weak("Start the SSH tunnel before entering the server token.");
+            ui.horizontal(|ui| {
+                ui.monospace("127.0.0.1");
+                ui.add(DragValue::new(&mut self.port).range(1..=65535));
+                ui.label("Restore revision");
+                ui.add(DragValue::new(&mut self.revision));
+                ui.weak("0 = latest");
+            });
+            secret_field(ui, &mut self.token, "Server token", false);
+        }
+        rule(ui);
+        ui.strong("Recovery code");
+        if secret_field(
+            ui,
+            &mut self.code,
+            "Enter a code or generate a new one",
+            self.show,
+        )
+        .changed()
+        {
+            self.confirmed = false;
+            self.status.clear();
+            self.error = None;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Generate").clicked() {
+                match api::generate_recovery_code() {
+                    Ok(s) => {
+                        self.code = Secret::new(s);
+                        self.show = true;
+                        self.confirmed = false;
+                        self.status.clear();
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            ui.checkbox(&mut self.show, "Show");
+            ui.checkbox(&mut self.confirmed, "Saved separately");
+        });
+        ui.weak("Keep the original code for each backup. A lost code cannot be reset.");
+        rule(ui);
+        ui.strong(format!(
+            "{} profiles and appearance settings",
+            w.hosts.len()
+        ));
+        ui.weak("Private keys and local paths stay on this device.");
+        let saved = w
+            .hosts
+            .iter()
+            .filter_map(|p| p.credential.as_ref().map(|c| (p, c)));
+        if saved.clone().next().is_some() {
+            ui.label(format!(
+                "Include saved passwords · {} selected",
+                self.selected.len()
+            ));
+            ScrollArea::vertical().max_height(88.).show(ui, |ui| {
+                for (p, c) in saved {
+                    let mut include = self.selected.get(&p.id) == Some(&c.id);
+                    if ui
+                        .checkbox(
+                            &mut include,
+                            format!("{}   ·   {}", p.address.name, p.address.target()),
+                        )
+                        .changed()
+                    {
+                        if include {
+                            self.selected.insert(p.id, c.id);
+                        } else {
+                            self.selected.remove(&p.id);
+                        }
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let save = primary(ui, "Create backup").clicked();
+            let restore = ui.button("Preview restore").clicked();
+            if (save || restore)
+                && let Err(reason) = self.start(w, v, save)
+            {
+                self.error = Some(reason);
+            }
+        });
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn test_workspace() -> Workspace {
+        let mut w = Workspace::default();
+        w.hosts.push(Profile {
+            address: Address {
+                host: "atlas".into(),
+                user: "alex".into(),
+                port: 22,
+                method: Method::Key,
+                ..Default::default()
+            },
+            key: PathBuf::from("sensitive-path"),
+            ..Default::default()
+        });
+        w.trust.insert("atlas".into(), "pin".into());
+        w
+    }
+
+    #[test]
+    fn snapshot_drops_paths_and_trust() {
+        let w = test_workspace();
+        let data = Export::capture(&w, &Selection::new(), &mut None)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let encoded = std::str::from_utf8(&data).unwrap();
+        assert!(!encoded.contains("sensitive-path") && !encoded.contains("pin"));
+        let mut fresh = Workspace::default();
+        Snapshot::parse(&data)
+            .unwrap()
+            .stage(None, false)
+            .unwrap()
+            .apply(&mut fresh);
+        assert!(fresh.trust.is_empty());
+        assert_ne!(w.hosts[0].id, fresh.hosts[0].id);
+    }
+
+    #[test]
+    fn file_task_round_trip_preserves_existing_profiles_and_requires_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.hopbackup");
+        let code = Secret::new(api::generate_recovery_code().unwrap());
+        let task = |data| Task {
+            file: Some(path.clone()),
+            token: Secret::default(),
+            code: code.clone(),
+            port: 0,
+            revision: 0,
+            data,
+        };
+        let mut source = test_workspace();
+        source.settings.font = 19.;
+        let export = Export::capture(&source, &Selection::new(), &mut None).unwrap();
+        let mut dialog = Backup {
+            code: code.clone(),
+            ..Default::default()
+        };
+        assert!(dialog.start(&source, &mut None, true).is_err());
+        assert!(!dialog.busy());
+        assert!(matches!(task(Some(export)).run(), Ok(Outcome::Saved(_))));
+        let Ok(Outcome::Loaded(preview)) = task(None).run() else {
+            panic!("Expected a verified restore preview");
+        };
+        let mut target = test_workspace();
+        let current = target.hosts[0].id;
+        dialog.preview = Some(preview);
+        assert_eq!(target.hosts.len(), 1);
+        assert_eq!(target.settings.font, 15.);
+        assert!(dialog.import(&mut target, &mut None).unwrap());
+        assert_eq!(target.hosts.len(), 2);
+        assert_eq!(target.hosts[0].id, current);
+        assert_eq!(target.settings.font, 19.);
+        assert!(target.hosts[1].key.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn rejects_unrestorable_input_before_creation() {
+        let mut w = test_workspace();
+        w.settings.font = 29.;
+        assert!(Export::capture(&w, &Selection::new(), &mut None).is_err());
+        w.settings.font = 14.;
+        w.hosts.resize(4097, Profile::default());
+        assert!(Export::capture(&w, &Selection::new(), &mut None).is_err());
+    }
+
+    #[test]
+    fn export_and_import_each_require_an_explicit_choice() {
+        let mut w = test_workspace();
+        let mut vault = Some(Vault::create("synthetic local vault".into()).unwrap());
+        let p = &mut w.hosts[0];
+        p.address.method = Method::Password;
+        let hash = format!("SHA256:{}", "A".repeat(43));
+        let c =
+            Credential::store(&p.address, hash.clone(), "sample password", vault.as_mut()).unwrap();
+        let approved = Selection::from([(p.id, c.id)]);
+        let stale = Selection::from([(p.id, Uuid::new_v4())]);
+        p.credential = Some(c);
+        assert!(Export::capture(&w, &stale, &mut vault).is_err());
+        let data = Export::capture(&w, &approved, &mut vault)
+            .unwrap()
+            .encode()
+            .unwrap();
+        vault.as_mut().unwrap().lock();
+        assert!(Export::capture(&w, &approved, &mut vault).is_err());
+        let omitted = Export::capture(&w, &Selection::new(), &mut vault)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(
+            Snapshot::parse(&omitted).unwrap().profiles[0]
+                .secret
+                .is_none()
+        );
+        let mut fresh = Workspace::default();
+        let mut dialog = Backup {
+            preview: Some(Snapshot::parse(&data).unwrap()),
+            include: true,
+            ..Default::default()
+        };
+        assert!(dialog.import(&mut fresh, &mut vault).is_err());
+        assert!(fresh.hosts.is_empty());
+        dialog.leave_preview();
+        assert!(!dialog.include);
+        dialog.preview = Some(Snapshot::parse(&data).unwrap());
+        assert!(dialog.import(&mut fresh, &mut vault).unwrap());
+        assert!(fresh.hosts[0].credential.is_none());
+        let mut other = Some(Vault::create("different synthetic vault".into()).unwrap());
+        Snapshot::parse(&data)
+            .unwrap()
+            .stage(other.as_mut(), true)
+            .unwrap()
+            .apply(&mut fresh);
+        let restored = &fresh.hosts[1];
+        let c = restored.credential.as_ref().unwrap();
+        assert_eq!(c.fingerprint, hash);
+        assert_eq!(
+            c.read(&restored.address, &mut other).unwrap().as_str(),
+            "sample password"
+        );
+    }
+}
