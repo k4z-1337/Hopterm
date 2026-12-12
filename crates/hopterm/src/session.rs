@@ -1,8 +1,10 @@
 use crate::model::{Profile, Secret, decode};
+use crate::uploads::{Journal, Receipt};
 use hopterm_ssh::{self as ssh, Command, Entry, Event, Metrics};
 use hopterm_terminal::{LocalShell, Terminal, TerminalEvent};
 use hopterm_transfers::{Connection, Explorer};
 use std::{collections::VecDeque, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+use uuid::Uuid;
 
 #[cfg(test)]
 mod file_events;
@@ -40,6 +42,9 @@ pub enum Direction {
 }
 pub struct Job {
     pub id: u64,
+    pub token: Option<Uuid>,
+    pub cancelling: bool,
+    pub checking_partial: bool,
     pub direction: Direction,
     pub remote: String,
     pub local: PathBuf,
@@ -105,6 +110,9 @@ impl Files {
 
 pub struct Tab {
     pub id: u64,
+    pub journal: Option<Journal>,
+    pub recover_uploads: bool,
+    pub show_recovery: bool,
     pub name: String,
     pub profile: Option<Profile>,
     pub terminal: Terminal,
@@ -132,6 +140,9 @@ impl Tab {
     pub(super) fn empty(id: u64, name: String) -> Self {
         Self {
             id,
+            journal: None,
+            recover_uploads: false,
+            show_recovery: false,
             name,
             profile: None,
             terminal: Terminal::new(100, 32),
@@ -285,24 +296,76 @@ impl Tab {
         f.error = None;
     }
     pub fn transfer(&mut self, direction: Direction, local: PathBuf, remote: String) -> u64 {
+        self.queue(direction, local, remote, None)
+    }
+    pub fn resume(&mut self, item: Receipt) {
+        self.queue(Direction::Upload, item.local, item.remote, Some(item.token));
+    }
+    fn queue(
+        &mut self,
+        direction: Direction,
+        local: PathBuf,
+        remote: String,
+        resume: Option<Uuid>,
+    ) -> u64 {
+        let mut token = resume;
+        let mut failure = None;
+        if direction == Direction::Upload && self.recover_uploads && resume.is_none() {
+            match self
+                .journal
+                .as_ref()
+                .ok_or("Recovery unavailable. Check pending-uploads.json.")
+                .and_then(|journal| journal.begin(self, &local, &remote))
+            {
+                Ok(record) => token = record,
+                Err(msg) => failure = Some(msg.to_owned()),
+            }
+        }
         let f = &mut self.files;
         f.next_job += 1;
         let id = f.next_job;
         f.jobs.push(Job {
             id,
+            token,
+            cancelling: false,
+            checking_partial: resume.is_some(),
             direction,
             remote: remote.clone(),
             local: local.clone(),
             bytes: 0,
-            done: false,
-            error: None,
+            done: failure.is_some(),
+            error: failure.clone(),
         });
-        self.send(if direction == Direction::Upload {
+        if failure.is_some() {
+            f.error = failure;
+            return id;
+        }
+        self.send(if let Some(token) = token {
+            Command::UploadResumable {
+                id,
+                local,
+                remote,
+                token,
+                resume: resume.is_some(),
+            }
+        } else if direction == Direction::Upload {
             Command::Upload { id, local, remote }
         } else {
             Command::Download { id, remote, local }
         });
         id
+    }
+    pub fn checkpoint(&self) {
+        if let Some(journal) = &self.journal {
+            for job in &self.files.jobs {
+                if !job.done
+                    && !job.checking_partial
+                    && let Some(token) = job.token
+                {
+                    let _ = journal.progress(token, job.bytes, true);
+                }
+            }
+        }
     }
     pub fn handle(&mut self, event: TerminalEvent) {
         if self.state != State::Live {
@@ -349,6 +412,7 @@ impl Tab {
         }
     }
     fn close(&mut self) {
+        self.checkpoint();
         self.state = State::Closed;
         self.pending = None;
         self.challenge = None;
@@ -395,9 +459,26 @@ impl Tab {
                 error,
             } => {
                 if let Some(j) = self.files.jobs.iter_mut().find(|j| j.id == id) {
+                    let first_ack = j.bytes == 0 && bytes != 0;
+                    if bytes != 0 {
+                        j.checking_partial = false;
+                    }
                     j.bytes = bytes;
                     j.done = done || error.is_some();
                     j.error = error;
+                    if let (Some(token), Some(journal)) = (j.token, &self.journal) {
+                        let result = if j.done && (j.error.is_none() || j.cancelling) {
+                            journal.forget(token)
+                        } else if j.checking_partial {
+                            // A refusal during verification isn't a zero-byte upload.
+                            Ok(())
+                        } else {
+                            journal.progress(token, j.bytes, j.done || first_ack)
+                        };
+                        if let Err(reason) = result {
+                            self.files.error = Some(reason.to_owned());
+                        }
+                    }
                     if j.done && j.direction == Direction::Upload {
                         self.refresh()
                     }

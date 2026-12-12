@@ -63,7 +63,7 @@ jobs:
           pattern: native-*
           merge-multiple: true
           digest-mismatch: error
-      - name: Check the four archives and compute SHA-256
+      - name: Verify the four installers and portable archives, then compute SHA-256
         shell: bash
         working-directory: dist
         run: |
@@ -72,6 +72,10 @@ jobs:
             "hopterm-$TAG-x86_64-pc-windows-msvc.zip"
             "hopterm-$TAG-aarch64-apple-darwin.tar.gz"
             "hopterm-$TAG-x86_64-apple-darwin.tar.gz"
+            "hopterm-$TAG-x86_64-unknown-linux-gnu.deb"
+            "hopterm-$TAG-x86_64-pc-windows-msvc-setup.exe"
+            "hopterm-$TAG-aarch64-apple-darwin.dmg"
+            "hopterm-$TAG-x86_64-apple-darwin.dmg"
           )
           for file in "${archives[@]}"; do
             [[ -s "$file" && -f "$file" && ! -L "$file" ]] || exit 1
@@ -90,8 +94,8 @@ jobs:
             exit 1
           fi
           mapfile -t files < <(awk '{print $2}' SHA256SUMS)
-          [[ ${#files[@]} -eq 4 ]]
+          [[ ${#files[@]} -eq 8 ]]
           gh release create "$TAG" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "HopTerm $TAG" --draft --prerelease --latest=false \
-            --notes "Unsigned prerelease binaries built from $GITHUB_SHA. Review and test before publishing."
+            --notes "Installers and portable archives built from $GITHUB_SHA. No publisher signatures. Review checksums and docs/compatibility.md before publishing."

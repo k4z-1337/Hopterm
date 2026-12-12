@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 /// Idle time since the last trusted user interaction.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(300);
-const MAX_SECRET: usize = 16 * 1024;
+pub const MAX_SECRET: usize = 16 * 1024;
 type Key = Zeroizing<Vec<u8>>;
 
 /// Failures deliberately carry no sensitive inputs or diagnostic strings.
@@ -78,6 +78,12 @@ impl Vault {
         &self.header.0
     }
 
+    /// Rotation may replace the wrapping key and salt but must keep the vault ID.
+    /// This only checks identity. The passphrase still authenticates the envelope.
+    pub fn same_identity(&self, header: &[u8]) -> bool {
+        Header::parse(header).is_ok_and(|other| other.id() == self.header.id())
+    }
+
     /// Always drop the previous session first. Failure leaves the vault locked.
     pub fn unlock(&mut self, passphrase: String) -> Result<(), Error> {
         let passphrase = Zeroizing::new(passphrase);
@@ -90,6 +96,12 @@ impl Vault {
     /// Wipe the unwrapped key immediately.
     pub fn lock(&mut self) {
         self.key = None;
+    }
+
+    /// Recheck the idle deadline before authorizing a password export. This
+    /// must not reset the deadline or expose the data encryption key.
+    pub fn is_unlocked(&mut self) -> bool {
+        self.key().is_ok()
     }
 
     /// Send periodic ticks even with no pending requests. Background work
@@ -141,6 +153,18 @@ impl Vault {
         Ok(record)
     }
 
+    /// Check version and length before accepting a persisted record. Only
+    /// with_password verifies the ciphertext and its binding after unlock.
+    pub fn validate_record(record: &[u8]) -> Result<(), Error> {
+        let body = record
+            .strip_prefix(format::RECORD)
+            .ok_or(Error::InvalidFormat)?;
+        if !(1..=MAX_SECRET).contains(&body.len().saturating_sub(crypto::OVERHEAD)) {
+            return Err(Error::InvalidLength);
+        }
+        Ok(())
+    }
+
     /// Authenticate before passing a temporary view to the SSH client.
     /// The caller must keep any downstream copies short-lived and unlogged.
     pub fn with_password<T>(
@@ -150,12 +174,8 @@ impl Vault {
         use_password: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, Error> {
         self.key()?;
-        let sealed = record
-            .strip_prefix(format::RECORD)
-            .ok_or(Error::InvalidFormat)?;
-        if !(1..=MAX_SECRET).contains(&sealed.len().saturating_sub(crypto::OVERHEAD)) {
-            return Err(Error::InvalidLength);
-        }
+        Self::validate_record(record)?;
+        let sealed = &record[format::RECORD.len()..];
         let aad = binding.aad(self.header.id())?;
         let password = crypto::open(self.key()?, &aad, sealed)?;
         Ok(use_password(&password))

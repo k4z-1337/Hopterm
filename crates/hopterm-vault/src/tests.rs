@@ -100,6 +100,8 @@ fn rewrap_requires_old_password_and_preserves_records() {
     );
     assert_eq!(vault.header(), first);
     vault.change_passphrase(MASTER.into(), NEW.into()).unwrap();
+    assert!(vault.same_identity(&first));
+    assert!(vault.is_unlocked());
     assert_eq!(&vault.header()[..20], &first[..20]);
     assert_ne!(&vault.header()[20..36], &first[20..36]);
     let mut reopened = Vault::from_header(vault.header()).unwrap();
@@ -127,6 +129,7 @@ fn corrupted_header_never_opens() {
     let mut changed = vault.header().to_vec();
     changed[4] ^= 1;
     let mut tampered = Vault::from_header(&changed).unwrap();
+    assert!(!tampered.same_identity(vault.header()));
     assert_eq!(tampered.unlock(MASTER.into()), Err(Error::Authentication));
     assert_eq!(tampered.seal(&HOST, vec![1]), Err(Error::Locked));
 }
@@ -148,6 +151,7 @@ fn os_signals_and_expiry_remove_the_key() {
             now += IDLE_LIMIT;
         }
         session.on_event_at(event, now);
+        assert!(!session.is_unlocked());
         assert!(session.key.is_none());
         assert_eq!(session.seal(&HOST, vec![1]), Err(Error::Locked));
     }

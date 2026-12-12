@@ -8,6 +8,7 @@ use super::{
 };
 use egui::*;
 use hopterm_vault::Vault;
+mod recovery;
 use std::{sync::mpsc, time::Instant};
 use uuid::Uuid;
 
@@ -25,6 +26,7 @@ pub enum Dialog {
     Close(usize),
     Quit,
     Transfers,
+    Recover(Option<Uuid>),
     Upload(files::Review),
     Manage {
         tab: u64,
@@ -40,6 +42,7 @@ pub enum Dialog {
 pub struct Editor {
     pub profile: Profile,
     pub reconnect: Option<u64>,
+    pub show_recovery: bool,
     first: bool,
     pub pass: Secret,
     pub save: bool,
@@ -55,6 +58,7 @@ impl Editor {
         Self {
             original,
             reconnect: None,
+            show_recovery: false,
             first: true,
             path,
             profile,
@@ -80,6 +84,19 @@ pub struct Master {
     resume: Option<Box<Editor>>,
 }
 impl Master {
+    pub(super) fn cancel_unlock(&mut self) {
+        // Drop the receiver too. A KDF finishing after a lock must never
+        // restore access, even if focus returns before the next frame.
+        if self.worker.take().is_some() {
+            self.message = "Unlock interrupted. Enter your passphrase again.".into();
+        }
+        self.old = Secret::default();
+        self.new = Secret::default();
+        self.repeat = Secret::default();
+        if let Some(e) = &mut self.resume {
+            e.pass = Secret::default();
+        }
+    }
     fn start(&mut self, header: Option<Vec<u8>>) {
         if (header.is_none() || self.rotate)
             && (self.new != self.repeat
@@ -123,6 +140,19 @@ enum Action {
     AcceptUpload,
     Run(crate::actions::CommandId),
 }
+
+#[test]
+fn delayed_unlock_is_discarded_when_focus_is_lost() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = Master {
+        worker: Some(rx),
+        old: Secret::new("test".into()),
+        ..Default::default()
+    };
+    state.cancel_unlock();
+    assert!(tx.send(Err("late result")).is_err());
+    assert!(state.old.is_empty() && state.worker.is_none());
+}
 fn warn(ui: &mut Ui, text: &str) {
     if !text.is_empty() {
         ui.colored_label(ui.visuals().warn_fg_color, text);
@@ -142,11 +172,13 @@ impl App {
         let action = Modal::new(Id::new("hopterm-modal"))
             .frame(popup)
             .show(ctx, |ui| {
-                ui.set_width(if matches!(dialog, Dialog::Transfers) {
-                    595.
-                } else {
-                    454.
-                });
+                ui.set_width(
+                    if matches!(dialog, Dialog::Transfers | Dialog::Recover(_)) {
+                        595.
+                    } else {
+                        454.
+                    },
+                );
                 ui.spacing_mut().item_spacing.y = 8.;
                 ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 72.).max(200.))
@@ -254,9 +286,9 @@ impl App {
                     &mut self.work,
                     &mut self.vault,
                     self.tabs.get(self.active),
+                    self.store.as_ref(),
                 ) {
                     style(ctx, self.work.settings.theme);
-                    self.save();
                     self.tell("Backup imported. Review restored profiles before connecting.");
                     return Action::Close;
                 }
@@ -306,6 +338,9 @@ impl App {
                 if t.files.count() != 0 {
                     warn(ui, "Pending transfers in this tab will be interrupted.")
                 }
+                if t.files.jobs.iter().any(|j| !j.done && j.token.is_some()) {
+                    ui.label("Open Transfers to continue individual uploads after reconnecting.");
+                }
                 if primary(ui, "Close session").clicked() {
                     self.close_tab(*i, ctx);
                     return Action::Close;
@@ -318,7 +353,17 @@ impl App {
             Dialog::Quit => {
                 ui.heading("Disconnect and quit?");
                 ui.label("This closes all terminals and interrupts pending transfers.");
+                if self
+                    .tabs
+                    .iter()
+                    .any(|t| t.files.jobs.iter().any(|j| !j.done && j.token.is_some()))
+                {
+                    ui.label("HopTerm will ask about unfinished file uploads on your next launch. Downloads and folder transfers must be restarted.");
+                }
                 if primary(ui, "Quit HopTerm").clicked() {
+                    for tab in &self.tabs {
+                        tab.checkpoint();
+                    }
                     self.quit = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return Action::Close;
@@ -334,13 +379,10 @@ impl App {
                     "This also removes its stored login password. Open sessions stay connected.",
                 );
                 if primary(ui, "Remove").clicked() {
-                    if let Some(index) = self.work.hosts.iter().position(|p| p.id == *id) {
-                        let p = self.work.hosts.remove(index);
-                        if self.save()
-                            && let Some(c) = p.credential
-                            && let Err(e) = c.delete(&p.address)
-                        {
-                            self.tell(e)
+                    if let Some(store) = &self.store {
+                        match store.remove_profile(&mut self.work, *id) {
+                            Ok(None) => {}
+                            Ok(Some(warning)) | Err(warning) => self.tell(warning),
                         }
                     }
                     return Action::Close;
@@ -355,8 +397,12 @@ impl App {
                 ui.monospace(&*endpoint);
                 ui.label("Verify the replacement fingerprint independently before reconnecting. Saved passwords remain bound to the original key.");
                 if primary(ui, "Forget key").clicked() {
-                    self.work.trust.remove(endpoint);
-                    self.save();
+                    if let Some(hash) = self.work.trust.remove(endpoint)
+                        && let Err(e) = self.persist()
+                    {
+                        self.work.trust.insert(endpoint.clone(), hash);
+                        self.tell(e);
+                    }
                     return Action::Close;
                 }
                 if cancel(ui) {
@@ -429,6 +475,18 @@ impl App {
                         }
                     });
                 ui.weak("Existing names are skipped with an error. No files will be overwritten.");
+                let tab = &mut self.tabs[self.active];
+                if tab.journal.is_some() {
+                    ui.checkbox(
+                        &mut tab.recover_uploads,
+                        "Offer to resume interrupted file uploads",
+                    );
+                    if tab.recover_uploads {
+                        ui.weak("Keeps paths and progress on this computer and a hidden partial on the server. Folders restart from the beginning.");
+                    }
+                } else {
+                    warn(ui, "Upload recovery is unavailable for this workspace.");
+                }
                 if primary(ui, "Upload").clicked() {
                     return Action::AcceptUpload;
                 }
@@ -438,6 +496,7 @@ impl App {
                 Action::Stay
             }
             Dialog::Transfers => self.transfers(ui),
+            Dialog::Recover(remove) => self.recovery(ui, remove),
         }
     }
     fn editor(&mut self, ui: &mut Ui, e: &mut Box<Editor>) -> Action {
@@ -558,6 +617,9 @@ impl App {
         }
         e.first = false;
         warn(ui, &e.message);
+        if e.save && a.method == Method::Password && !e.pass.is_empty() {
+            ui.weak("Save only keeps the profile. A new password can be saved after a successful connection.");
+        }
         if setup {
             return Action::Show(Dialog::Master(Master {
                 resume: Some(std::mem::replace(
@@ -585,8 +647,10 @@ impl App {
                         if p.address.method != Method::Key {
                             p.key.clear()
                         }
-                        self.save_profile(p);
-                        action = Action::Close
+                        match self.save_profile(p) {
+                            Ok(()) => action = Action::Close,
+                            Err(msg) => e.message = msg.into(),
+                        }
                     }
                     Err(s) => e.message = s.into(),
                 }
@@ -612,11 +676,23 @@ impl App {
         if let Some(rx) = &m.worker {
             match rx.try_recv() {
                 Ok(Ok(v)) => {
-                    self.work.header = Some(v.header().to_vec());
+                    if !ui.input(|i| i.focused) {
+                        m.cancel_unlock();
+                        return Action::Stay;
+                    }
+                    if (!exists || m.rotate)
+                        && self
+                            .store
+                            .as_ref()
+                            .is_none_or(|s| s.save_vault(&mut self.work, &v).is_err())
+                    {
+                        m.worker = None;
+                        m.message = "Could not save the vault. No change was made. Check disk space and try again.".into();
+                        return Action::Stay;
+                    }
                     self.vault = Some(v);
                     self.unlocked = true;
                     self.last_activity = Instant::now();
-                    self.save();
                     if let Some(mut e) = m.resume.take() {
                         e.remember = Remember::Vault;
                         e.message.clear();
@@ -678,6 +754,7 @@ impl App {
     fn settings(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Settings");
         let mut action = Action::Stay;
+        let previous = self.work.settings.clone();
         let settings = &mut self.work.settings;
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -698,8 +775,7 @@ impl App {
             )
             .changed();
         if changed {
-            style(ui.ctx(), settings.theme);
-            self.save();
+            self.save_settings(ui.ctx(), previous);
         }
         rule(ui);
         ui.strong("Master key");
@@ -740,13 +816,34 @@ impl App {
                 ui.monospace(hash);
             }
         });
-        ui.collapsing("Keyboard shortcuts",|ui|{
-   ui.label("Ctrl / Cmd + Shift + N  ·  SSH\nCtrl / Cmd + Shift + T  ·  Local shell\nCtrl / Cmd + Shift + D  ·  Split view\nCtrl + Tab  ·  Next tab\nCtrl / Cmd + Shift + W  ·  Close tab");
-  });
-        ui.collapsing("Agent access",|ui|{
-   ui.label("MCP is off by default. The separate hopterm-mcp tool limits agents to a list of approved hosts and operations. Service restarts require local confirmation.");
-   ui.hyperlink_to("Open setup guide","https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md");
-  });
+        ui.collapsing("Keyboard shortcuts", |ui| {
+            let mod_key = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+            Grid::new("settings-keys").num_columns(2).show(ui, |ui| {
+                for (key, action) in [
+                    ("Mod+K", "Commands and hosts"),
+                    ("Mod+Shift+N", "SSH connection"),
+                    ("Mod+Shift+T", "Local shell"),
+                    ("Mod+Shift+D", "Split view"),
+                    ("Ctrl+Tab", "Next tab"),
+                    ("Ctrl+Shift+Tab", "Previous tab"),
+                    ("F6", "Switch between Files and the terminal"),
+                    ("Mod+Shift+F", "Find in terminal"),
+                    ("Mod+Shift+W", "Close tab"),
+                ] {
+                    ui.monospace(key.replace("Mod", mod_key));
+                    ui.label(action);
+                    ui.end_row();
+                }
+            });
+        });
+        ui.collapsing("Agent access", |ui| {
+            ui.label("MCP is off by default. The separate hopterm-mcp tool limits agents to a list of approved hosts and operations. Service restarts require local confirmation.");
+            ui.hyperlink_to("Open setup guide", "https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md");
+        });
         rule(ui);
         ui.weak(format!(
             "HopTerm   ·   {}   ·   MIT or Apache-2.0",
@@ -759,7 +856,17 @@ impl App {
     }
     fn transfers(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Transfers");
-        if self.tabs.iter().all(|t| t.files.jobs.is_empty()) {
+        let paused = self.interrupted();
+        if !paused.is_empty()
+            && primary(
+                ui,
+                &format!("Review interrupted uploads ({})", paused.len()),
+            )
+            .clicked()
+        {
+            return Action::Show(Dialog::Recover(None));
+        }
+        if paused.is_empty() && self.tabs.iter().all(|t| t.files.jobs.is_empty()) {
             ui.weak("No file transfers in this window.");
         }
         let mut notice = None;
@@ -770,25 +877,40 @@ impl App {
             }
             ui.strong(format!("{}   ·   #{}", t.title(), t.id));
             rule(ui);
-            for j in t.files.jobs.iter().rev() {
+            let mut cancel_id = None;
+            for j in t.files.jobs.iter_mut().rev() {
                 ui.horizontal(|ui| {
                     ui.label(match j.direction {
                         super::session::Direction::Upload => "Upload",
                         super::session::Direction::Download => "Download",
                         super::session::Direction::Stage => "Copy",
                     });
-                    ui.label(j.name()).on_hover_text(format!(
-                        "{}\n{}",
-                        j.remote,
-                        j.local.display()
-                    ));
-                    ui.weak(size(j.bytes));
+                    ui.add_sized([170., 20.], Label::new(j.name()).truncate())
+                        .on_hover_text(format!("{}\n{}", j.remote, j.local.display()));
+                    if !j.done && j.checking_partial {
+                        ui.weak("Checking partial…");
+                    } else {
+                        ui.weak(size(j.bytes));
+                    }
                     if !j.done {
-                        if ui.button("Cancel").clicked() {
-                            t.send(Command::Cancel(j.id));
+                        if ui
+                            .add_enabled(!j.cancelling, Button::new("Cancel"))
+                            .clicked()
+                        {
+                            j.cancelling = true;
+                            cancel_id = Some(j.id);
                         }
                     } else if let Some(reason) = &j.error {
-                        if t.state == State::Live && ui.button("Retry…").clicked() {
+                        if j.token
+                            .is_some_and(|token| paused.iter().any(|p| p.token == token))
+                        {
+                            if ui.button("Review…").clicked() {
+                                next = Some(Dialog::Recover(None));
+                            }
+                        } else if j.token.is_none()
+                            && t.state == State::Live
+                            && ui.button("Retry…").clicked()
+                        {
                             next = Some(Dialog::Retry {
                                 tab: t.id,
                                 job: j.id,
@@ -809,6 +931,9 @@ impl App {
                         ui.colored_label(accent(ui), "Complete");
                     }
                 });
+            }
+            if let Some(id) = cancel_id {
+                t.send(Command::Cancel(id));
             }
             if ui.button("Clear completed").clicked() {
                 t.files.jobs.retain(|j| !j.done)

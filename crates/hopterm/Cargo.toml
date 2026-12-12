@@ -1,6 +1,6 @@
 [package]
 name = "hopterm"
-version = "0.1.0-alpha.2"
+version = "1.0.0-rc.1"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -12,7 +12,7 @@ hopterm-ssh = { path = "../hopterm-ssh" }
 hopterm-backup = { path = "../hopterm-backup", default-features = false }
 hopterm-vault = { path = "../hopterm-vault" }
 hopterm-transfers = { path = "../hopterm-transfers" }
-eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
 egui = "0.33.3"
 rfd = "0.15"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

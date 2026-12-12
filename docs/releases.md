@@ -2,7 +2,7 @@
 
 ## Try a CI snapshot
 
-Sign into GitHub and open a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a trusted commit on the main branch. Under [Artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts), download the entry for your system. Extract the download and then unpack the archive inside it. Snapshots expire after seven days.
+Sign into GitHub and open a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a trusted commit on the main branch. Under [Artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts), download the entry for your system. Extract the GitHub download. Choose the installer or unpack the inner portable archive. See [Installation and upgrades](compatibility.md). Snapshots expire after seven days.
 
 | CI runner | Artifact | Open after extraction |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Sign into GitHub and open a successful [CI run](https://github.com/mclol0/Hopter
 | macOS 15 Apple Silicon | `native-aarch64-apple-darwin` | `HopTerm.app` from the extracted tarball |
 | macOS 15 Intel | `native-x86_64-apple-darwin` | `HopTerm.app` from the extracted tarball |
 
-The [packager](../scripts/package.py) names snapshots `hopterm-snapshot-<12-character-commit>-<target>` and includes the desktop, [MCP server](mcp.md), both licenses, README, icon, MCP and [security](security.md) guides. Full documentation lives in the source tree. These are alpha builds without developer signing. The Mac bundle has an ad hoc signature only and lacks notarization. If system policy blocks a build, use a trusted source checkout. The [backup server](backup.md) is built separately.
+The [packager](../scripts/package.py) names snapshots `hopterm-snapshot-<12-character-commit>-<target>` and includes the desktop, [MCP server](mcp.md), both licenses, README, icon, MCP and [security](security.md) guides. Full documentation lives in the source tree. Each artifact also contains a native installer and a SHA-256 manifest for both files. These are development builds without a publisher signature. The Mac bundle has an ad hoc signature only and lacks notarization. If system policy blocks a build, use a trusted source checkout. The [backup server](backup.md) is built separately.
 
 ## Build the desktop
 
@@ -39,6 +39,8 @@ cargo +stable build --release --locked -p hopterm -p hopterm-mcp
 
 Pushes and pull requests run [offline checks](../scripts/check_repo.py) for required files, local links, PNG signatures and common private key headers. Linux checks formatting. All four [native runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) run Clippy, tests and builds with the committed lockfile.
 
+Windows uses NSIS 3 and tests a private installation, upgrade, blocked update and removal. The macOS jobs create a DMG, mount it read-only and verify the app, architecture, checksums and Applications shortcut. Linux builds a Debian package with dpkg-dev, validates its desktop entry with desktop-file-utils, unpacks the package and compares payload hashes.
+
 The Linux job also installs `python3-venv`, `xauth` and `xvfb`. It runs the SSH integration suite and exercises the native desktop with local and SSH shells under Xvfb. Each desktop run has a 45-second timeout and must produce a screenshot. [Resource calculations](resources.md) have deterministic fixtures. The [backup tests](../crates/hopterm-backup/tests/roundtrip.rs) use an isolated SQLite database on loopback.
 
 ## Smoke-test the desktop
@@ -48,9 +50,12 @@ Run the [SSH and SFTP integration tests](../crates/hopterm-ssh/tests/loopback.rs
 ```sh
 python -m pip install --only-binary=:all: asyncssh==2.24.2
 cargo test --locked -p hopterm-ssh --test loopback -- --ignored --nocapture
+cargo test --locked -p hopterm recovery_tests -- --ignored --nocapture
 target/release/hopterm --smoke-test local-smoke
 python scripts/desktop-smoke.py target/release/hopterm ssh-smoke
 ```
+
+The crash test deliberately exits a child process after its first acknowledged upload data. A second process opens the workspace, checks for a recovery prompt, authorizes continuation and compares the final download. The loopback test server rejects attempts to overwrite previous bytes. A separate [Compose test](../crates/hopterm-backup/tests/deployment.rs) uses a disposable CI project to verify recovery after container replacement and token rotation.
 
 Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions to check prompt following and a file round trip. It also captures the light theme, split panes, connection editor, settings, backups and command palette. Inspect screenshots for sensitive information before sharing.
 
@@ -70,12 +75,12 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 ## Prepare a desktop prerelease
 
 1. Keep both license files at the project root. The workspace must contain a package and executable both named `hopterm`. Choose an unused version ending in `-alpha.N`, `-beta.N` or `-rc.N`.
-2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `0.1.0-alpha.1`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
+2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.1`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
 3. The [release workflow](../.github/workflows/release.yml) checks [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html), repeats CI and builds the optimized executable. Only the final job has repository write access. It checks all four archives and rejects existing tags or releases before creating an [unpublished draft](https://cli.github.com/manual/gh_release_create) for the tested commit.
 
 ## Review before publishing
 
-- Download the four prerelease archives and `SHA256SUMS`. Verify the checksums and inspect the binary, README and license files. A failed upload can leave a partial draft.
+- Download the four installers, four portable archives and `SHA256SUMS`. Verify the checksums and inspect the binary, README and license files. A failed upload can leave a partial draft.
 - Test clean machines on each architecture. Open, resize and close a local shell offline. Exercise keyboard input, IME, display scaling and Linux Wayland and X11. Record results against the [desktop acceptance tests](architecture.md).
 - For supported features, test changed SSH keys, [transfer cancellation](transfers.md), [resource monitoring during reconnect](resources.md) and [backup recovery on a second device](backup.md). Review dependencies, notices and known issues.
 - Before general availability, add signed Windows packages and signed, notarized macOS bundles. Recompute checksums for final artifacts. A maintainer reviews and publishes each release separately.

@@ -250,6 +250,16 @@ pub fn icon(ui: &Ui, name: &str, center: Pos2, tint: C) {
 }
 pub fn ghost(ui: &mut Ui, r: Rect, id: &str) -> Response {
     let resp = ui.interact(r, ui.id().with(id), Sense::click());
+    let label = match id {
+        "commands" => "Open command palette",
+        "theme" => "Switch light and dark themes",
+        "hide" => "Hide sidebar",
+        "open" => "Show sidebar",
+        "split" => "Toggle split view",
+        "new-tab" => "Open a session",
+        title => title,
+    };
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     if resp.hovered() || resp.has_focus() {
         ui.painter()
             .rect_filled(r, 3., ui.visuals().widgets.hovered.bg_fill);
@@ -348,7 +358,8 @@ pub fn caption(ui: &mut Ui, logo: TextureId, label: &str) {
             let b = ui
                 .interact(area, ui.id().with(hint), Sense::click())
                 .on_hover_text(hint);
-            if b.hovered() {
+            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), hint));
+            if b.hovered() || b.has_focus() {
                 p.rect_filled(
                     area,
                     0.,

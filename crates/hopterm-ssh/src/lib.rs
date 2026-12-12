@@ -121,6 +121,16 @@ pub enum Command {
         local: PathBuf,
         remote: String,
     },
+    /// Persist one regular upload across session shutdown. The caller binds
+    /// the random job token to the original endpoint, account, fingerprint,
+    /// paths and source metadata, and obtains consent before each resume.
+    UploadResumable {
+        id: u64,
+        local: PathBuf,
+        remote: String,
+        token: uuid::Uuid,
+        resume: bool,
+    },
     Download {
         id: u64,
         remote: String,

@@ -6,13 +6,19 @@ Our acceptance test follows one everyday task. Connect to two hosts, identify th
 
 | Stage | Deliverable | Evidence required to move on |
 | --- | --- | --- |
-| Desktop alpha · current | [Native terminal](architecture.md), local shell, SSH tabs and split view, [live resources](resources.md), one remote [SFTP explorer](transfers.md), [optional password vault](../crates/hopterm-vault), [encrypted backups](backup.md) and [agent tools](mcp.md). | Test Linux, Windows and both Mac builds. Run the two-host exercise, check [directory following](architecture.md#follow-the-terminal-directory), compare file hashes and restore to a clean second machine. |
+| Desktop alpha | [Native terminal](architecture.md), local shell, SSH tabs and split view, [live resources](resources.md), one remote [SFTP explorer](transfers.md), [optional password vault](../crates/hopterm-vault), [encrypted backups](backup.md) and [agent tools](mcp.md). | Test Linux, Windows and both Mac builds. Run the two-host exercise, check [directory following](architecture.md#follow-the-terminal-directory), compare file hashes and restore to a clean second machine. |
 | Beta | Test reconnects and transfer retries on unreliable networks. Improve keyboard navigation, accessibility and cross-platform lock handling. | Simulate dropped connections, lock during unlock, a missing keyring, interrupted restore and a failed disk write. Verify that no data is silently replaced or misdirected. Complete independent security review. |
-| Desktop 1.0 | Installation, upgrades, reviewed packages and documented platform limits. | Complete the [release checklist](releases.md). Publish checksums, compatibility results and known issues with each release. |
+| Desktop 1.0 · candidate | [Installers and upgrades](compatibility.md), recovery of interrupted file uploads, keyboard navigation and documented platform limits. | Complete the [release checklist](releases.md). Publish checksums, compatibility results and known issues with each release. |
 
 The [interactive preview](../design/index.html) remains an independent design study. The [resource calculations](../crates/hopterm-resources) and [transfer planner](../crates/hopterm-transfers) have isolated tests. Native gesture acceptance still needs Explorer, Finder, GNOME Files and Dolphin on real desktops. Test Linux X11 and Wayland separately, and record which combinations require a file dialog.
 
 **Security gate.** Exercise [three password choices](architecture.md#local-secrets-and-recovery) with disposable accounts. A master password is optional and strongly recommended for saved credentials. Changing modes must never unlock a protected record. Exercise screen lock, suspend, idle expiry, changed SSH keys, failed writes and recovery after interruption.
+
+## Candidate verification
+
+The [desktop crash test](../crates/hopterm/src/recovery_tests.rs) exercises restart and consent across processes. [SSH tests](../crates/hopterm-ssh/tests/loopback.rs) cover network loss, cancelled copies, a stalled subsystem, a second active connection, partial corruption and occupied paths. The [workspace tests](../crates/hopterm/src/model.rs) exercise failed writes and keyring availability. Restore tests create an independent workspace with a new vault. This simulates a second device on one computer.
+
+The remaining release checks include manual desktop gestures, screen lock and suspend on each platform, an independent security review, clean-machine installation and recovery, publisher signatures and notarization. Keep those results separate from the [automated build status](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml).
 
 ## Agent access
 

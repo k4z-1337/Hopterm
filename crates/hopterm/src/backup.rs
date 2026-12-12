@@ -56,6 +56,14 @@ struct Export {
 }
 impl Export {
     fn capture(w: &Workspace, selected: &Selection, vault: &mut Option<Vault>) -> Result<Self> {
+        if !selected.is_empty()
+            && let Some(header) = &w.header
+            && !vault
+                .as_mut()
+                .is_some_and(|v| v.header() == header && v.is_unlocked())
+        {
+            return Err("Unlock your workspace vault before backing up passwords.");
+        }
         let mut profiles = Vec::with_capacity(w.hosts.len());
         let mut keychain = Vec::new();
         let mut outstanding = selected.clone();
@@ -105,7 +113,7 @@ impl Export {
 impl Snapshot {
     fn validate(&mut self) -> Result<()> {
         if self.version != 1
-            || self.profiles.len() > 4096
+            || self.profiles.len() > MAX_PROFILES
             || !(10.0..=28.0).contains(&self.settings.font)
         {
             return Err("Unsupported backup format, profile count or text size.");
@@ -115,7 +123,7 @@ impl Snapshot {
             if let Some(secret) = &p.secret {
                 decode(&secret.expected)?;
                 if p.address.method != Method::Password
-                    || !(1..=16384).contains(&secret.value.len())
+                    || !(1..=hopterm_vault::MAX_SECRET).contains(&secret.value.len())
                 {
                     return Err("Invalid credential in backup.");
                 }
@@ -142,12 +150,19 @@ impl Snapshot {
                 ..Default::default()
             };
             if passwords && let Some(secret) = &p.secret {
-                profile.credential = Some(Credential::store(
+                let saved = Credential::store(
                     &p.address,
                     secret.expected.clone(),
                     &secret.value,
                     vault.as_deref_mut(),
-                )?);
+                );
+                match saved {
+                    Ok(c) => profile.credential = Some(c),
+                    Err(e) => {
+                        staged.cleanup()?;
+                        return Err(e);
+                    }
+                }
             }
             staged.profiles.push(profile);
         }
@@ -161,28 +176,48 @@ struct Import {
     settings: Settings,
 }
 impl Import {
-    fn apply(mut self, workspace: &mut Workspace) {
+    fn apply(mut self, workspace: &mut Workspace, store: &Store) -> Result<()> {
+        let previous = workspace.hosts.len();
+        let old = std::mem::replace(&mut workspace.settings, self.settings.clone());
         workspace.hosts.append(&mut self.profiles);
-        workspace.settings = self.settings.clone();
+        if store.save(workspace).is_err() {
+            workspace.settings = old;
+            self.profiles = workspace.hosts.split_off(previous);
+            self.cleanup()?;
+            return Err(
+                "Restore cancelled. Could not save workspace.json. The previous workspace is unchanged.",
+            );
+        }
+        Ok(())
+    }
+    fn cleanup(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        for p in self.profiles.drain(..) {
+            if let Some(c) = p.credential
+                && c.delete(&p.address).is_err()
+            {
+                result = Err(CLEANUP_FAILED);
+            }
+        }
+        result
     }
 }
 impl Drop for Import {
     fn drop(&mut self) {
-        for p in &self.profiles {
-            if let Some(c) = &p.credential {
-                let _ = c.delete(&p.address);
-            }
-        }
+        let _ = self.cleanup();
     }
 }
 
 pub fn secret_field(ui: &mut Ui, s: &mut Secret, hint: &str, show: bool) -> Response {
-    ui.add(
-        TextEdit::singleline(&mut **s)
-            .password(!show)
-            .hint_text(hint)
-            .desired_width(f32::INFINITY),
-    )
+    let mut output = TextEdit::singleline(&mut **s)
+        .password(!show)
+        .hint_text(hint)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    // egui remembers plain text in the undo buffer, including for password
+    // widgets. A future dialog may reuse the same widget ID.
+    output.state.clear_undoer();
+    output.response
 }
 enum Outcome {
     Saved(String),
@@ -374,17 +409,20 @@ impl Backup {
         self.run(move || task.run())
     }
 
-    fn import(&mut self, w: &mut Workspace, v: &mut Option<Vault>) -> Result<bool> {
+    fn import(&mut self, w: &mut Workspace, v: &mut Option<Vault>, store: &Store) -> Result<bool> {
+        let preview = self.preview.as_ref().ok_or("Preview a backup first.")?;
+        if w.hosts.len().saturating_add(preview.profiles.len()) > MAX_PROFILES {
+            return Err("Import would exceed 4,096 saved profiles. Remove unused profiles first.");
+        }
+        if self.include && v.as_ref().map(Vault::header) != w.header.as_deref() {
+            return Err("Unlock the workspace vault before importing passwords.");
+        }
         if self.include && v.is_none() {
-            if w.header.is_some() {
-                return Err("Unlock your vault before importing passwords.");
-            }
             let preview = self.preview.take().ok_or("Preview a backup first.")?;
             self.run(move || preview.stage(None, true).map(Outcome::Imported))?;
             return Ok(false);
         }
-        let preview = self.preview.as_ref().ok_or("Preview a backup first.")?;
-        preview.stage(v.as_mut(), self.include)?.apply(w);
+        preview.stage(v.as_mut(), self.include)?.apply(w, store)?;
         self.leave_preview();
         Ok(true)
     }
@@ -401,8 +439,13 @@ impl Backup {
         w: &mut Workspace,
         v: &mut Option<Vault>,
         active: Option<&Tab>,
+        store: Option<&Store>,
     ) -> bool {
         ui.heading("Encrypted backups");
+        let Some(store) = store else {
+            ui.label("Open a writable workspace to use backups.");
+            return false;
+        };
         if let Some(rx) = &self.progress {
             let result = match rx.try_recv() {
                 Ok(result) => result,
@@ -419,10 +462,10 @@ impl Backup {
             match result {
                 Ok(Outcome::Saved(s)) => self.status = s,
                 Ok(Outcome::Loaded(s)) => self.preview = Some(s),
-                Ok(Outcome::Imported(staged)) => {
-                    staged.apply(w);
-                    return true;
-                }
+                Ok(Outcome::Imported(staged)) => match staged.apply(w, store) {
+                    Ok(()) => return true,
+                    Err(e) => self.error = Some(e),
+                },
                 Err(msg) => self.error = Some(msg),
             }
         }
@@ -461,7 +504,7 @@ impl Backup {
             return ui
                 .horizontal(|ui| {
                     if primary(ui, "Import profiles").clicked() {
-                        match self.import(w, v) {
+                        match self.import(w, v, store) {
                             Ok(applied) => return applied,
                             Err(e) => self.error = Some(e),
                         }
@@ -616,7 +659,8 @@ mod tests {
             key: PathBuf::from("sensitive-path"),
             ..Default::default()
         });
-        w.trust.insert("atlas".into(), "pin".into());
+        w.trust
+            .insert("[atlas]:22".into(), format!("SHA256:{}", "A".repeat(43)));
         w
     }
 
@@ -628,13 +672,15 @@ mod tests {
             .encode()
             .unwrap();
         let encoded = std::str::from_utf8(&data).unwrap();
-        assert!(!encoded.contains("sensitive-path") && !encoded.contains("pin"));
-        let mut fresh = Workspace::default();
+        assert!(!encoded.contains("sensitive-path") && !encoded.contains("SHA256:"));
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut fresh) = Store::open(dir.path()).unwrap();
         Snapshot::parse(&data)
             .unwrap()
             .stage(None, false)
             .unwrap()
-            .apply(&mut fresh);
+            .apply(&mut fresh, &store)
+            .unwrap();
         assert!(fresh.trust.is_empty());
         assert_ne!(w.hosts[0].id, fresh.hosts[0].id);
     }
@@ -670,7 +716,8 @@ mod tests {
         dialog.preview = Some(preview);
         assert_eq!(target.hosts.len(), 1);
         assert_eq!(target.settings.font, original_font);
-        assert!(dialog.import(&mut target, &mut None).unwrap());
+        let (store, _) = Store::open(dir.path()).unwrap();
+        assert!(dialog.import(&mut target, &mut None, &store).unwrap());
         assert_eq!(target.hosts.len(), 2);
         assert_eq!(target.hosts[0].id, current);
         assert_eq!(target.settings.font, 19.);
@@ -713,6 +760,7 @@ mod tests {
     fn export_and_import_each_require_an_explicit_choice() {
         let mut w = test_workspace();
         let mut vault = Some(Vault::create("synthetic local vault".into()).unwrap());
+        w.header = vault.as_ref().map(|v| v.header().to_vec());
         let p = &mut w.hosts[0];
         p.address.method = Method::Password;
         let hash = format!("SHA256:{}", "A".repeat(43));
@@ -728,6 +776,16 @@ mod tests {
             .unwrap();
         vault.as_mut().unwrap().lock();
         assert!(Export::capture(&w, &approved, &mut vault).is_err());
+        // An OS-store credential must not bypass the workspace's locked vault on export.
+        let mut system = test_workspace();
+        system.header = w.header.clone();
+        let p = &mut system.hosts[0];
+        p.address.method = Method::Password;
+        let c = Credential::store(&p.address, hash.clone(), "example OS entry", None).unwrap();
+        let include = Selection::from([(p.id, c.id)]);
+        p.credential = Some(c);
+        assert!(Export::capture(&system, &include, &mut vault).is_err());
+        test_keychain::reset();
         let omitted = Export::capture(&w, &Selection::new(), &mut vault)
             .unwrap()
             .encode()
@@ -737,31 +795,137 @@ mod tests {
                 .secret
                 .is_none()
         );
-        let mut fresh = Workspace::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut fresh) = Store::open(dir.path()).unwrap();
+        fresh.header = w.header.clone();
         let mut dialog = Backup {
             preview: Some(Snapshot::parse(&data).unwrap()),
             include: true,
             ..Default::default()
         };
-        assert!(dialog.import(&mut fresh, &mut vault).is_err());
+        assert!(dialog.import(&mut fresh, &mut vault, &store).is_err());
         assert!(fresh.hosts.is_empty());
         dialog.leave_preview();
         assert!(!dialog.include);
         dialog.preview = Some(Snapshot::parse(&data).unwrap());
-        assert!(dialog.import(&mut fresh, &mut vault).unwrap());
+        assert!(dialog.import(&mut fresh, &mut vault, &store).unwrap());
         assert!(fresh.hosts[0].credential.is_none());
-        let mut other = Some(Vault::create("different synthetic vault".into()).unwrap());
-        Snapshot::parse(&data)
-            .unwrap()
-            .stage(other.as_mut(), true)
-            .unwrap()
-            .apply(&mut fresh);
-        let restored = &fresh.hosts[1];
+        // Copy just the encrypted file to an independent workspace. Import
+        // into a fresh vault, then close everything and log in after restart.
+        let backup = dir.path().join("portable.hopbackup");
+        let code = api::generate_recovery_code().unwrap();
+        api::save_file(&backup, &code, &data).unwrap();
+        let destination = dir.path().join("other");
+        let (dest, mut target) = Store::open(&destination).unwrap();
+        let phrase = "different synthetic vault";
+        let mut other = Some(Vault::create(phrase.into()).unwrap());
+        dest.save_vault(&mut target, other.as_ref().unwrap())
+            .unwrap();
+        dialog.preview = Some(Snapshot::parse(&api::load_file(&backup, &code).unwrap()).unwrap());
+        dialog.include = true;
+        assert!(dialog.import(&mut target, &mut other, &dest).unwrap());
+        drop((dest, target, other));
+        let (_, reopened) = Store::open(&destination).unwrap();
+        let mut other = Some(Vault::from_header(reopened.header.as_ref().unwrap()).unwrap());
+        assert!(reopened.trust.is_empty());
+        let restored = &reopened.hosts[0];
         let c = restored.credential.as_ref().unwrap();
         assert_eq!(c.fingerprint, hash);
+        assert_ne!(c.id, w.hosts[0].credential.as_ref().unwrap().id);
+        assert!(c.read(&restored.address, &mut other).is_err());
+        other.as_mut().unwrap().unlock(phrase.into()).unwrap();
         assert_eq!(
             c.read(&restored.address, &mut other).unwrap().as_str(),
             "sample password"
+        );
+        let text = std::fs::read_to_string(destination.join("workspace.json")).unwrap();
+        assert!(!text.contains("sample password") && !text.contains(phrase));
+        let mut changed = restored.address.clone();
+        changed.user = "different".into();
+        assert!(c.read(&changed, &mut other).is_err());
+    }
+
+    fn synthetic_passwords() -> Snapshot {
+        Snapshot {
+            version: 1,
+            settings: Settings {
+                font: 24.,
+                ..Default::default()
+            },
+            profiles: ["one", "two"]
+                .iter()
+                .map(|host| Portable {
+                    address: Address {
+                        host: (*host).into(),
+                        user: "guest".into(),
+                        port: 22,
+                        method: Method::Password,
+                        ..Default::default()
+                    },
+                    secret: Some(Password {
+                        expected: format!("SHA256:{}", "A".repeat(43)),
+                        value: "fake login".into(),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn keychain_rollback_on_partial_staging_discard_and_failed_save() {
+        test_keychain::reset();
+        test_keychain::fail_after(1);
+        let snapshot = synthetic_passwords();
+        assert!(snapshot.stage(None, true).is_err());
+        assert_eq!(test_keychain::count(), 0);
+        test_keychain::reset();
+        let staged = snapshot.stage(None, true).unwrap();
+        assert_eq!(test_keychain::count(), 2);
+        drop(staged);
+        assert_eq!(test_keychain::count(), 0);
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = Store::open(dir.path()).unwrap();
+        std::fs::create_dir(dir.path().join("workspace.json")).unwrap();
+        let old_font = w.settings.font;
+        assert!(
+            snapshot
+                .stage(None, true)
+                .unwrap()
+                .apply(&mut w, &store)
+                .is_err()
+        );
+        assert!(w.hosts.is_empty());
+        assert_eq!(w.settings.font, old_font);
+        assert_eq!(test_keychain::count(), 0);
+        test_keychain::fail_after(1);
+        test_keychain::refuse_delete();
+        assert!(matches!(snapshot.stage(None, true), Err(CLEANUP_FAILED)));
+        test_keychain::reset();
+    }
+
+    #[test]
+    fn missing_selected_keyring_value_never_produces_a_partial_backup() {
+        test_keychain::reset();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = Store::open(dir.path()).unwrap();
+        synthetic_passwords()
+            .stage(None, true)
+            .unwrap()
+            .apply(&mut w, &store)
+            .unwrap();
+        let selected: Selection = w
+            .hosts
+            .iter()
+            .map(|p| (p.id, p.credential.as_ref().unwrap().id))
+            .collect();
+        let export = Export::capture(&w, &selected, &mut None).unwrap();
+        test_keychain::reset();
+        assert!(export.encode().is_err());
+        assert!(
+            Export::capture(&w, &Selection::new(), &mut None)
+                .unwrap()
+                .encode()
+                .is_ok()
         );
     }
 }

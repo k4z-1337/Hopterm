@@ -213,31 +213,38 @@ async fn open(config: Config, verifier: Verifier) -> Outcome<(Transport, Stream)
     )
     .await
     .map_err(|_| "SSH authentication timed out")??;
+    let shell = timeout(
+        SETUP,
+        open_shell(&session, config.cols, config.rows, config.shell_integration),
+    )
+    .await
+    .map_err(|_| "SSH shell setup timed out")??;
+    Ok((Arc::new(session), shell))
+}
+
+async fn open_shell(
+    session: &client::Handle<Verifier>,
+    cols: u32,
+    rows: u32,
+    integration: bool,
+) -> Outcome<Stream> {
     let mut shell = session
         .channel_open_session()
         .await
         .map_err(|_| "SSH session unavailable")?;
     shell
-        .request_pty(
-            true,
-            "xterm-256color",
-            config.cols.max(1),
-            config.rows.max(1),
-            0,
-            0,
-            &[],
-        )
+        .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
         .await
         .map_err(|_| "PTY request failed")?;
     accepted(&mut shell).await?;
-    if config.shell_integration {
+    if integration {
         shell.exec(true, include_str!("bash.txt")).await
     } else {
         shell.request_shell(true).await
     }
     .map_err(|_| "Shell request failed")?;
     accepted(&mut shell).await?;
-    Ok((Arc::new(session), shell))
+    Ok(shell)
 }
 
 async fn serve(
@@ -249,6 +256,7 @@ async fn serve(
     let mut trust = Some(trust);
     let prompted = Arc::new(AtomicBool::new(false));
     let monitor_enabled = config.monitor;
+    let pinned = config.known_fingerprint.is_some();
     let verifier = Verifier {
         known: config.known_fingerprint.clone(),
         trust: Some(choice),
@@ -273,36 +281,46 @@ async fn serve(
     events
         .send(Event::Connected)
         .map_err(|_| "Session closed")?;
-    let mut files = files::Manager::new(transport.clone(), events.clone());
+    let mut files = files::Manager::new(transport.clone(), events.clone(), pinned);
     // Separate lifetime from the transport used to drain outstanding file transfers.
     let live = crate::backup::Live::new(transport.clone());
     let mut monitor = monitor::Sampler::new(transport.clone(), events.clone());
     monitor.set_enabled(monitor_enabled);
-    loop {
+    let result = loop {
         tokio::select! {
             msg=shell.wait()=>match msg {
                 Some(ChannelMsg::Data{data} | ChannelMsg::ExtendedData{data,..})=>{
-                    if events.send(Event::Data(data.to_vec())).is_err(){break}
+                    if events.send(Event::Data(data.to_vec())).is_err(){break Ok(())}
                 }
-                Some(ChannelMsg::Close|ChannelMsg::Eof)|None=>break,
+                Some(ChannelMsg::Close|ChannelMsg::Eof)|None=>break Ok(()),
                 _=>(),
             },
             command=commands.recv()=> match command {
-                None | Some(Command::Close) => break,
+                None | Some(Command::Close) => break Ok(()),
                 Some(Command::Trust(_))=>(),
-                Some(Command::Input(bytes))=>shell.data_bytes(bytes).await.map_err(|_|"SSH input failed")?,
-                Some(Command::Resize{cols,rows})=>shell.window_change(cols.max(1),rows.max(1),0,0).await.map_err(|_|"PTY resize failed")?,
+                Some(Command::Input(bytes))=>{
+                    if !matches!(timeout(SETUP, shell.data_bytes(bytes)).await, Ok(Ok(()))) {
+                        break Err("SSH input failed or timed out");
+                    }
+                }
+                Some(Command::Resize{cols,rows})=>{
+                    if !matches!(timeout(SETUP, shell.window_change(cols.max(1),rows.max(1),0,0)).await, Ok(Ok(()))) {
+                        break Err("PTY resize failed or timed out");
+                    }
+                }
                 Some(Command::Monitor(on))=>monitor.set_enabled(on),
                 Some(Command::Backup(request))=>request.grant(&live),
                 Some(command)=>files.submit(command),
             }
         }
-    }
+    };
     drop(live);
     monitor.set_enabled(false);
-    let _ = timeout(Duration::from_secs(3), files.stop()).await;
-    let _ = transport
-        .disconnect(Disconnect::ByApplication, "Session closed", "en")
-        .await;
-    Ok(())
+    files.stop().await;
+    let _ = timeout(
+        Duration::from_secs(2),
+        transport.disconnect(Disconnect::ByApplication, "Session closed", "en"),
+    )
+    .await;
+    result
 }

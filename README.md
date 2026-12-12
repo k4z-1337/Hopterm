@@ -15,7 +15,9 @@ HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a loc
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png)
 
-**Desktop alpha** · Use test accounts and disposable files. The [security model](docs/security.md) and recovery flow still need independent review. CI produces development snapshots. There is no signed installer or stable release yet.
+**Desktop 1.0 release candidate** · [Install or upgrade](docs/compatibility.md) · [Download a CI build](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml)
+
+Try the candidate with disposable accounts first. The packages lack publisher signatures, and the [security model](docs/security.md) still needs independent review.
 
 ## Run the desktop app
 
@@ -34,6 +36,10 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 **Compare two servers.** Open another tab and press **Ctrl+Shift+D** to split the view. Click either pane to switch the [live resources](docs/resources.md) and file list. On Linux hosts you can see CPU, memory, root filesystem usage and network rates. To find a line in terminal history, press **Ctrl+Shift+F**. Enter moves to an older match, Shift+Enter to a newer one.
 
 **Fetch or upload a file.** With Bash integration enabled, try `cd` in the shell. The [remote explorer](docs/transfers.md) follows that tab. Browse manually to pin a folder and recheck **Follow terminal** to catch up. Drag in local files or folders, or click the list and paste copied files with Ctrl+V. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
+
+**Pick up an interrupted upload.** Leave recovery checked when you approve an upload. Reopen HopTerm, reconnect to the same server and choose **Resume**. HopTerm compares the partial file against the local source before sending the remaining bytes. **Later** keeps the item in **Tools → Transfers**. [See recovery limits](docs/transfers.md#resume-an-upload).
+
+**Stay on the keyboard.** F6 switches between Files and the SSH shell. Use the arrows to select an item, Enter to open it, Ctrl+L to edit the path, Ctrl+F to filter and F5 to refresh. Ctrl+Shift+Tab selects the previous tab.
 
 ## Save and restore
 

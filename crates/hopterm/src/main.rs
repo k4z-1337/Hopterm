@@ -11,6 +11,7 @@ mod model;
 mod session;
 mod smoke;
 mod style;
+mod uploads;
 mod window;
 
 use dialogs::{Dialog, Editor};
@@ -19,7 +20,7 @@ use hopterm_ssh::{Auth, Command};
 use hopterm_vault::{Event, Vault};
 use model::*;
 use session::{PendingPassword, Remember, State, Tab};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const ICON: &[u8] = include_bytes!("../../../design/hopterm.png");
 fn main() -> eframe::Result {
@@ -51,10 +52,12 @@ fn main() -> eframe::Result {
 
 struct App {
     store: Option<Store>,
+    journal: Option<uploads::Journal>,
     work: Workspace,
     vault: Option<Vault>,
     unlocked: bool,
     last_activity: Instant,
+    last_frame: SystemTime,
     tabs: Vec<Tab>,
     active: usize,
     split: Option<usize>,
@@ -90,16 +93,23 @@ impl App {
                 app.smoke = Some(probe);
             } else {
                 app.local(ctx);
+                app.offer_recovery();
             }
         }
         app
     }
+    fn offer_recovery(&mut self) {
+        if !self.interrupted().is_empty() {
+            self.dialog = Some(Dialog::Recover(None));
+        }
+    }
     fn open(ctx: &Context, dir: Option<std::path::PathBuf>) -> Self {
-        let (store,work,fatal)=match dir.and_then(|dir|Store::open(&dir).ok()){
-            Some((store,settings))=>(Some(store),settings,None),
-            None=>(None,Workspace::default(),Some(
-                "Cannot open the workspace. Close any older HopTerm window first, then check permissions and workspace.json. No files were replaced.".into()
-            )),
+        let (store, work, fatal) = match dir.as_deref().and_then(|path| Store::open(path).ok()) {
+            Some((store, settings)) => (Some(store), settings, None),
+            None => (
+                None, Workspace::default(),
+                Some("Cannot open the workspace. Close any older HopTerm window first, then check permissions and workspace.json. No files were replaced.".into()),
+            ),
         };
         let vault = work
             .header
@@ -113,6 +123,16 @@ impl App {
             fatal
         };
         style::install_fonts(ctx);
+        let mut notice = None;
+        let journal = dir.as_deref().filter(|_| fatal.is_none()).and_then(|d| {
+            match uploads::Journal::open(d) {
+                Ok(journal) => Some(journal),
+                Err(reason) => {
+                    notice = Some((reason.to_owned(), Instant::now()));
+                    None
+                }
+            }
+        });
         style::style(ctx, work.settings.theme);
         let logo = image::load_from_memory(ICON)
             .unwrap()
@@ -128,10 +148,12 @@ impl App {
         );
         Self {
             store,
+            journal,
             work,
             vault,
             unlocked: false,
             last_activity: Instant::now(),
+            last_frame: SystemTime::now(),
             tabs: Vec::new(),
             active: 0,
             split: None,
@@ -145,7 +167,7 @@ impl App {
             scroll_tab: true,
             filter: String::new(),
             dialog: None,
-            notice: None,
+            notice,
             fatal,
             smoke: None,
             quit: false,
@@ -154,22 +176,29 @@ impl App {
             linux: Default::default(),
         }
     }
-    fn save(&mut self) -> bool {
-        if self
-            .store
+    fn persist(&self) -> Result<()> {
+        self.store
             .as_ref()
-            .is_some_and(|store| store.save(&self.work).is_ok())
-        {
-            true
-        } else {
-            self.fatal=Some("Unable to save workspace.json. The previous copy has been preserved. Free space or restore write access and retry.".into());
-            false
+            .ok_or("Workspace unavailable")?
+            .save(&self.work)
+            .map_err(|_| "Could not save the change. Check free space and workspace permissions.")
+    }
+    fn save_settings(&mut self, ctx: &Context, previous: Settings) {
+        if let Err(e) = self.persist() {
+            self.work.settings = previous;
+            self.tell(e);
         }
+        style::style(ctx, self.work.settings.theme);
     }
     fn tell(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
     }
-    fn add(&mut self, tab: Tab) {
+    fn attach_journal(&self, tab: &mut Tab) {
+        tab.journal = self.journal.clone();
+        tab.recover_uploads = tab.journal.is_some();
+    }
+    fn add(&mut self, mut tab: Tab) {
+        self.attach_journal(&mut tab);
         self.serial = self.serial.max(tab.id);
         self.tabs.push(tab);
         self.select(self.tabs.len() - 1);
@@ -204,6 +233,7 @@ impl App {
         self.tabs[self.active].terminal.request_focus();
     }
     fn close_tab(&mut self, i: usize, ctx: &Context) {
+        self.tabs[i].checkpoint();
         let target = if i == self.active {
             self.split.unwrap_or(i)
         } else {
@@ -238,25 +268,12 @@ impl App {
         }
         self.unlocked = false;
     }
-    fn save_profile(&mut self, profile: Profile) {
-        let old = if let Some(p) = self.work.hosts.iter_mut().find(|h| h.id == profile.id) {
-            Some(std::mem::replace(p, profile))
-        } else {
-            self.work.hosts.push(profile);
-            None
-        };
-        if self.save()
-            && let Some(old) = old
-            && let Some(c) = old.credential
-            && !self
-                .work
-                .hosts
-                .iter()
-                .any(|h| h.credential.as_ref().is_some_and(|s| s.id == c.id))
-            && let Err(reason) = c.delete(&old.address)
-        {
-            self.tell(reason)
+    fn save_profile(&mut self, profile: Profile) -> Result<()> {
+        let store = self.store.as_ref().ok_or("Workspace unavailable")?;
+        if let Some(warning) = store.save_profile(&mut self.work, profile)? {
+            self.tell(warning);
         }
+        Ok(())
     }
     fn open_profile(&mut self, profile: Profile) {
         let mut edit = Editor::new(profile);
@@ -345,9 +362,10 @@ impl App {
             if e.unchanged() && p.address.method == Method::Password {
                 updated.credential = e.profile.credential.clone();
             }
-            self.save_profile(updated);
+            self.save_profile(updated)?;
         }
         let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending);
+        fresh.show_recovery = e.show_recovery;
         if let Some(i) = self.tabs.iter().position(|old| {
             e.reconnect == Some(old.id)
                 && old.state == State::Closed
@@ -357,6 +375,7 @@ impl App {
             // Only the same verified endpoint can retry the old transfer queue.
             // A new terminal and session id invalidate all old input and gestures.
             fresh.files.recover(&mut self.tabs[i].files);
+            self.attach_journal(&mut fresh);
             self.serial = fresh.id;
             self.tabs[i] = fresh;
             self.select(i);
@@ -371,7 +390,7 @@ impl App {
         };
         let p = self.tabs[i].profile.as_ref().unwrap();
         let endpoint = p.address.endpoint();
-        let allowed = accept
+        let mut allowed = accept
             && decode(&fingerprint).is_ok()
             && p.credential
                 .as_ref()
@@ -382,9 +401,19 @@ impl App {
                 .get(&endpoint)
                 .is_none_or(|stored| stored == &fingerprint);
         if allowed {
-            self.work.trust.insert(endpoint, fingerprint.clone());
-            self.tabs[i].key = Some(fingerprint);
-            self.save();
+            if !self.work.trust.contains_key(&endpoint) {
+                self.work
+                    .trust
+                    .insert(endpoint.clone(), fingerprint.clone());
+                if self.persist().is_err() {
+                    self.work.trust.remove(&endpoint);
+                    self.tell("Host key could not be saved. Authentication cancelled.");
+                    allowed = false;
+                }
+            }
+            if allowed {
+                self.tabs[i].key = Some(fingerprint);
+            }
         } else if accept {
             self.tell("Server key differs from saved identity. Authentication refused.")
         }
@@ -412,7 +441,7 @@ impl App {
         }
         p = existing.clone();
         let vault = if secret.save == Remember::Vault {
-            if !self.unlocked {
+            if !self.unlocked || self.vault.is_none() {
                 self.tell(
                     "Connected, but the master key was locked before the password could be saved.",
                 );
@@ -425,36 +454,65 @@ impl App {
         match Credential::store(&p.address, key, &secret.value, vault) {
             Ok(c) => {
                 p.credential = Some(c);
-                t.profile = Some(p.clone());
-                self.save_profile(p);
+                match self.save_profile(p.clone()) {
+                    Ok(()) => self.tabs[i].profile = Some(p),
+                    Err(e) => self.tell(e),
+                }
             }
             Err(e) => self.tell(e),
         }
     }
-    fn poll(&mut self, ctx: &Context) {
-        if self.unlocked {
-            let (focused, input) = ctx.input(|i| {
-                (
-                    i.focused,
-                    i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            egui::Event::Key { pressed: true, .. }
-                                | egui::Event::PointerButton { pressed: true, .. }
-                                | egui::Event::Text(_)
-                        )
-                    }),
-                )
-            });
-            if !focused || self.last_activity.elapsed() >= hopterm_vault::IDLE_LIMIT {
-                self.lock()
-            } else if input {
-                self.last_activity = Instant::now();
-                if let Some(v) = &mut self.vault {
-                    v.on_event(Event::UserActivity)
+    /// Check *before* applying a completed unlock or handling any queued input.
+    /// Instant can pause during sleep. A large or backwards wall-clock jump
+    /// between frames is a conservative fallback on all three desktops.
+    fn guard_secrets(&mut self, focused: bool, input: bool, now: SystemTime) {
+        let previous = std::mem::replace(&mut self.last_frame, now);
+        let interrupted = now
+            .duration_since(previous)
+            .map_or(true, |d| d >= Duration::from_secs(15));
+        let idle = self.last_activity.elapsed() >= hopterm_vault::IDLE_LIMIT;
+        if !focused || interrupted || idle {
+            self.lock();
+            match &mut self.dialog {
+                Some(Dialog::Master(master)) => master.cancel_unlock(),
+                Some(Dialog::Editor(editor)) if idle || interrupted => {
+                    editor.pass = Secret::default()
                 }
+                Some(Dialog::Backup(_)) if idle || interrupted => {
+                    self.dialog = None;
+                    self.tell("Closed inactive backup. Check history for any pending upload.");
+                }
+                _ => {}
             }
         }
+        if focused && input {
+            self.last_activity = Instant::now();
+            if self.unlocked
+                && let Some(v) = &mut self.vault
+            {
+                v.on_event(Event::UserActivity)
+            }
+        }
+    }
+    fn poll(&mut self, ctx: &Context) {
+        let (focused, input) = ctx.input(|i| {
+            (
+                i.focused
+                    && !i
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::WindowFocused(false))),
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                            | egui::Event::Text(_)
+                    )
+                }),
+            )
+        });
+        self.guard_secrets(focused, input, SystemTime::now());
 
         for i in 0..self.tabs.len() {
             let t = &mut self.tabs[i];
@@ -468,6 +526,15 @@ impl App {
             && let Some(i) = self.tabs.iter().position(|t| t.challenge.is_some())
         {
             self.dialog = Some(Dialog::Trust(i));
+        }
+        if self.dialog.is_none() && !self.tabs.is_empty() {
+            let t = &mut self.tabs[self.active];
+            if t.state == State::Live
+                && std::mem::take(&mut t.show_recovery)
+                && !self.interrupted().is_empty()
+            {
+                self.dialog = Some(Dialog::Recover(None));
+            }
         }
         if self
             .notice
@@ -495,9 +562,6 @@ impl eframe::App for App {
                 ui.label(reason);
                 if ui.button("Close window").clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-                if self.store.is_some() && ui.button("Retry save").clicked() && self.save() {
-                    self.fatal = None;
                 }
             });
             return;
@@ -554,5 +618,7 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod ui_tests;

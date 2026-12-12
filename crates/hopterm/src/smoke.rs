@@ -319,7 +319,7 @@ impl Smoke {
     }
 }
 
-fn fixture(id: u64) -> Tab {
+pub(super) fn fixture(id: u64) -> Tab {
     let fingerprint =
         env::var("HOPTERM_TEST_FINGERPRINT").expect("Missing SSH fixture fingerprint");
     decode(&fingerprint).expect("Invalid SSH fixture fingerprint");

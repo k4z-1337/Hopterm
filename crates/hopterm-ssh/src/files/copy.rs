@@ -18,6 +18,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod resume;
+
 const LOCAL: &str = "Local file access failed";
 const CHANGED: &str = "File changed or incomplete during transfer";
 const UNSUPPORTED: &str = "Links and special files are not copied";
@@ -119,7 +121,7 @@ pub(super) async fn tree(
             let meta = local_meta(&local).await?;
             vacant(sftp, &remote).await?;
             if meta.is_file() {
-                upload_file(sftp, job, &local, &remote).await?;
+                upload_file(sftp, job, &local, &remote, None).await?;
                 continue;
             }
             let mut children = fs::read_dir(&local).await.map_err(local_error)?;
@@ -189,18 +191,58 @@ pub(super) async fn tree(
     Ok(())
 }
 
-async fn upload_file(sftp: &Sftp, job: &mut Progress, local: &Path, remote: &str) -> Outcome<()> {
+pub(super) async fn resumable(
+    sftp: &Sftp,
+    job: &mut Progress,
+    local: &Path,
+    remote: &str,
+    token: Uuid,
+    resume: bool,
+) -> Outcome<()> {
+    let _lease = resume::Lease::claim(token)?;
+    job.check()?;
+    if !local_meta(local).await?.is_file()
+        || !local_meta(local.parent().ok_or(INVALID)?).await?.is_dir()
+    {
+        return Err("Only regular files support resume");
+    }
+    vacant(sftp, remote).await?;
+    upload_file(sftp, job, local, remote, Some((token, resume))).await
+}
+
+async fn upload_file(
+    sftp: &Sftp,
+    job: &mut Progress,
+    local: &Path,
+    remote: &str,
+    persistent: Option<(Uuid, bool)>,
+) -> Outcome<()> {
     let mut input = fs::File::open(local).await.map_err(local_error)?;
     let before = input.metadata().await.map_err(local_error)?;
     if !before.is_file() {
         return Err(UNSUPPORTED);
     }
+    if persistent.is_some() {
+        resume::check_source(local, &before).await?;
+    }
     let parent = remote.rsplit_once('/').ok_or(INVALID)?.0;
-    let staging = format!("{parent}/.hopterm-{}.part", Uuid::new_v4());
+    let (token, resume) = persistent.unwrap_or_else(|| (Uuid::new_v4(), false));
+    let staging = format!("{parent}/.hopterm-{token}.part");
+    let saved = if resume {
+        resume::settled(sftp, job, &staging, before.len()).await?
+    } else {
+        None
+    };
+    let flags = if saved.is_some() {
+        OpenFlags::READ | OpenFlags::WRITE | OpenFlags::APPEND
+    } else {
+        OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE
+    };
+    job.check()?;
     let h = sftp
         .open(
             &staging[..],
-            OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+            flags,
             FileAttributes {
                 permissions: Some(0o600),
                 ..Default::default()
@@ -209,9 +251,18 @@ async fn upload_file(sftp: &Sftp, job: &mut Progress, local: &Path, remote: &str
         .await
         .map_err(sftp_error)?
         .handle;
+    let mut owned = saved.is_none();
     let sent = async {
+        let mut offset = if let Some(expected) = saved {
+            let verified = resume::verify(sftp, job, &mut input, &h, &staging, &expected).await?;
+            resume::check_source(local, &before).await?;
+            owned = true;
+            job.count(verified);
+            verified
+        } else {
+            0
+        };
         let mut buf = vec![0u8; CHUNK];
-        let mut offset = 0;
         let mut pending = VecDeque::new();
         loop {
             job.check()?;
@@ -231,12 +282,12 @@ async fn upload_file(sftp: &Sftp, job: &mut Progress, local: &Path, remote: &str
                 && let Some((ack, n)) = pending.pop_front()
             {
                 ack.await.map_err(sftp_error)?;
-                job.count(n);
+                job.count(n as u64);
             }
         }
         for (ack, n) in pending {
             ack.await.map_err(sftp_error)?;
-            job.count(n);
+            job.count(n as u64);
         }
         let after = input.metadata().await.map_err(local_error)?;
         if before.len() != offset
@@ -248,13 +299,33 @@ async fn upload_file(sftp: &Sftp, job: &mut Progress, local: &Path, remote: &str
         Ok(())
     }
     .await;
+    // Tie publication and explicit cancellation to the file we actually
+    // opened. Never clean up an unverified or replaced path on a retry.
+    let handle_attrs =
+        if persistent.is_some() && owned && matches!(sent, Ok(()) | Err(super::CANCELLED)) {
+            Some(
+                sftp.fstat(h.clone())
+                    .await
+                    .map(|reply| reply.attrs)
+                    .map_err(sftp_error),
+            )
+        } else {
+            None
+        };
     let closed = sftp.close(h).await.map_err(sftp_error);
     let publish = async {
         sent?;
         closed?;
+        if persistent.is_some() {
+            resume::check_source(local, &before).await?;
+            super::verify_parent(sftp, super::parent_for_change(remote)?).await?;
+        }
         let staged = sftp.lstat(&staging[..]).await.map_err(sftp_error)?.attrs;
         if !staged.file_type().is_file() || staged.size != Some(before.len()) {
             return Err(CHANGED);
+        }
+        if let Some(attrs) = &handle_attrs {
+            resume::check_closed(&staged, attrs.as_ref().map_err(|e| *e)?)?;
         }
         vacant(sftp, remote).await?;
         job.check()?;
@@ -265,7 +336,17 @@ async fn upload_file(sftp: &Sftp, job: &mut Progress, local: &Path, remote: &str
         Ok(())
     }
     .await;
-    if publish.is_err() {
+    let remove = if persistent.is_none() {
+        publish.is_err()
+    } else if publish == Err(super::CANCELLED)
+        && let Some(Ok(opened)) = handle_attrs
+        && let Ok(Some(current)) = resume::inspect(sftp, &staging, before.len()).await
+    {
+        resume::check_closed(&current, &opened).is_ok()
+    } else {
+        false
+    };
+    if remove {
         let _ = sftp.remove(&staging[..]).await;
     }
     publish
@@ -303,7 +384,7 @@ async fn download_file(
             }
             output.write_all(&data).await.map_err(local_error)?;
             offset += data.len() as u64;
-            job.count(data.len());
+            job.count(data.len() as u64);
         }
         output.flush().await.map_err(local_error)?;
         output.sync_all().await.map_err(local_error)?;

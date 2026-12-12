@@ -15,6 +15,7 @@ pub enum CommandId {
     Sidebar,
     Split,
     Switch,
+    Previous,
     Theme,
     Monitor,
     Commands,
@@ -35,6 +36,7 @@ const SESSION: &[(Cmd, &str, &str)] = &[
     (Cmd::Duplicate, "Duplicate session", ""),
     (Cmd::Reconnect, "Reconnect", ""),
     (Cmd::Switch, "Next tab", "Ctrl+Tab"),
+    (Cmd::Previous, "Previous tab", "Ctrl+Shift+Tab"),
     (Cmd::Close, "Close tab", "Ctrl+Shift+W"),
 ];
 const VIEW: &[(Cmd, &str, &str)] = &[
@@ -180,7 +182,7 @@ impl App {
         match cmd {
             Cmd::Files => t.profile.is_some(),
             Cmd::Monitor => t.profile.is_some() && t.state == State::Live,
-            Cmd::Switch => self.tabs.len() > 1,
+            Cmd::Switch | Cmd::Previous => self.tabs.len() > 1,
             Cmd::Reconnect => t.state == State::Closed,
             _ => true,
         }
@@ -226,6 +228,7 @@ impl App {
                 }
             }
             Cmd::Switch => self.select((self.active + 1) % self.tabs.len()),
+            Cmd::Previous => self.select((self.active + self.tabs.len() - 1) % self.tabs.len()),
             Cmd::Host(i) => {
                 if let Some(p) = self.work.hosts.get(i) {
                     self.open_profile(p.clone())
@@ -243,17 +246,29 @@ impl App {
             }
             Cmd::Monitor => self.collapsed = !self.collapsed,
             Cmd::Theme => {
+                let previous = self.work.settings.clone();
                 self.work.settings.theme = if self.work.settings.theme == Theme::Paper {
                     Theme::Midnight
                 } else {
                     Theme::Paper
                 };
-                style(ctx, self.work.settings.theme);
-                self.save();
+                self.save_settings(ctx, previous);
             }
         }
     }
     pub fn shortcuts(&mut self, ctx: &Context) {
+        if self.enabled(Cmd::Files)
+            && ctx.input_mut(|i| i.modifiers.is_none() && i.consume_key(Modifiers::NONE, Key::F6))
+        {
+            if self.files && self.sidebar && self.files_focus {
+                self.files_focus = false;
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.tabs[self.active].terminal.request_focus();
+            } else {
+                self.run(Cmd::Files, ctx);
+            }
+            return;
+        }
         let both = Modifiers::COMMAND | Modifiers::SHIFT;
         for (m, key, cmd) in [
             (both, Key::N, Cmd::New),
@@ -261,6 +276,7 @@ impl App {
             (both, Key::W, Cmd::Close),
             (both, Key::D, Cmd::Split),
             (Modifiers::COMMAND, Key::Comma, Cmd::Settings),
+            (Modifiers::CTRL | Modifiers::SHIFT, Key::Tab, Cmd::Previous),
             (Modifiers::CTRL, Key::Tab, Cmd::Switch),
             (Modifiers::COMMAND, Key::K, Cmd::Commands),
             (Modifiers::NONE, Key::F1, Cmd::Help),
@@ -277,7 +293,7 @@ impl App {
                 self.work
                     .hosts
                     .iter()
-                    .find(|item| item.id == p.id)
+                    .find(|item| item.id == p.id && item.address.target() == p.address.target())
                     .cloned()
                     .unwrap_or(p),
             );

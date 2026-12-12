@@ -4,7 +4,7 @@ Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux fil
 
 ## Move files
 
-| Action | How it works in the desktop alpha |
+| Action | How it works in the desktop app |
 | --- | --- |
 | Browse | Double-click a directory, move up, or enter an absolute path. The arrow beside an unchanged path refreshes it. Click the account or the **Name / Size** header for filters, hidden files, new folders and same-directory renames. Hover over the account to see the port. |
 | Upload | Drop local files or folders into Files. A detected folder under the pointer becomes the target. Otherwise check the displayed path in the upload review. **Upload → Choose files** or **Choose folder** uses [native pickers](https://docs.rs/rfd/latest/rfd/struct.FileDialog.html). |
@@ -16,11 +16,29 @@ Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux fil
 
 Staging requires free disk space and writes a temporary plaintext copy on your computer. Keep the tab open until the file manager finishes copying. A completed staging operation confirms the download to temporary storage only. For changing files, use **Download** to obtain a fresh copy.
 
-## Recover a failed transfer
+## Keyboard controls
+
+Press F6 in an SSH session to focus Files. F6 returns to the terminal. Use Tab to move between the path, filter and list. Arrow keys, Home, End and Page Up or Page Down move the selection. Hold Shift to select a range. Enter opens the selection. Backspace goes up one level. Use F2 for rename, F5 for refresh and Shift+F10 for options. Esc clears the filter or selection.
+
+Ctrl+L edits the path, Ctrl+F filters, Ctrl+N creates a folder, Ctrl+U opens Upload and Ctrl+D downloads. On macOS use ⌘. Toggle hidden files with Ctrl+H on Windows and Linux or ⌘+Shift+. on macOS.
+
+## Resume an upload
+
+Leave **Offer to resume interrupted file uploads** checked when approving an upload. Individual files get a recovery record, including each regular file in a multiple-file selection. If you uncheck it, subsequent uploads on this tab use ordinary temporary files until you turn it back on.
+
+1. If a transfer stops, reopen HopTerm. Choose **Later** to dismiss the prompt. The same list is available under **Tools → Transfers → Review interrupted uploads**.
+2. Review the local path, server account, port, fingerprint and destination. Connect to that account, or switch to its verified tab. No connection or transfer starts when the prompt appears.
+3. Choose **Resume** for the file. HopTerm checks the source size and modification time, waits for the partial to stop changing, then reads it back to verify the saved prefix byte for byte. It appends only missing data. If the partial disappeared it starts at byte zero. Changed data, links, changed host keys and occupied destinations stop the operation. Keep only one uploader active for that destination.
+
+The progress shown on restart is the last recorded estimate. The [local journal](../crates/hopterm/src/uploads.rs) stores paths, identity, size, modification time, progress and a random job identifier in `pending-uploads.json`. It contains no passwords or file contents and stays out of encrypted backups. A hidden `.hopterm-<identifier>.part` file holds plaintext on the server. **Forget entry** removes the local record only. Check the remote file before cleaning it up. **Cancel** attempts to remove an owned, verified partial while the server is still reachable.
+
+An interruption during the final rename can leave a completed file and an old receipt. Inspect the destination before forgetting the entry. Resume assumes trusted, stable local and remote directories. It cannot protect against another process deliberately changing a file while it is being checked.
+
+## Recover other transfers
 
 Open **Tools → Transfers** or click the status line below the file list to inspect progress, cancel a job or review an error. If the connection closed, choose **Session → Reconnect**. Reconnecting alone never starts another copy.
 
-For a failed upload or download, choose **Retry**. HopTerm requires the original account, server, port and trusted SSH key fingerprint. Check both full paths in the confirmation, even if you have since browsed to a different folder. A confirmed retry reads the current source from the beginning. It cannot resume a partial file, merge directories or overwrite an existing name.
+For ordinary uploads and downloads, choose **Retry** on the original tab. Check both full paths in the confirmation. A retry reads the source from the beginning. Folder transfers cannot merge into an existing folder. Start a new transfer for a failed clipboard copy.
 
 A failed folder copy can leave completed files and new directories behind. A lost connection may leave a remote `.hopterm-….part` file. Inspect the destination first. If the destination name already exists, start a new transfer into a different folder. Repeat the original gesture for a failed temporary copy.
 

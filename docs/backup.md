@@ -2,7 +2,7 @@
 
 HopTerm works offline. A manual backup can go to a local file or to a private server you operate. Both use the same encrypted format. The server stores a history of complete snapshots in SQLite. There is no account, scheduled upload or live synchronization.
 
-**Alpha software.** Try a restore with test accounts first. The vault and backup format still need independent review. Keep a separate copy of important data.
+**Release candidate.** Try a restore with test accounts first. The vault and backup format still need independent review. Keep a separate copy of important data.
 
 ## Make a local backup first
 

@@ -23,6 +23,10 @@ impl Server {
     }
 
     fn fixture(backup: bool) -> (Self, Option<String>) {
+        Self::with_fault(backup, "")
+    }
+
+    fn with_fault(backup: bool, fault: &str) -> (Self, Option<String>) {
         let secret = Uuid::new_v4().to_string();
         let python = std::env::var_os("HOPTERM_TEST_PYTHON").unwrap_or_else(|| "python".into());
         let mut child = Process::new(python)
@@ -30,6 +34,8 @@ impl Server {
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ssh-smoke.py"))
             .env("HOPTERM_TEST_PASSWORD", &secret)
             .env("HOPTERM_TEST_BACKUP", if backup { "1" } else { "0" })
+            .env("HOPTERM_TEST_SFTP_FAULT", fault)
+            .env("HOPTERM_TEST_APPEND_ONLY", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -74,6 +80,13 @@ impl Server {
             monitor,
             shell_integration: monitor,
         })
+    }
+
+    fn pinned(&self, monitor: bool) -> Session {
+        let session = self.open(Some(self.fingerprint.clone()), monitor);
+        assert!(matches!(next(&session), Event::Connected));
+        sees(&session, "\x1b]7;file:///srv/app\x07");
+        session
     }
 }
 impl Drop for Server {
@@ -146,6 +159,10 @@ fn transfer(
         Command::Download { id, remote, local }
     };
     session.tx.send(command).unwrap();
+    completed(session, id)
+}
+
+fn completed(session: &Session, id: u64) -> Result<u64, String> {
     let event = until(
         session,
         |e| matches!(e,Event::Transfer{id:i,done:true,..} if *i==id),
@@ -154,6 +171,341 @@ fn transfer(
         unreachable!()
     };
     error.map_or(Ok(bytes), Err)
+}
+
+fn upload(id: u64, source: &Path, dest: &str, token: Uuid, resume: bool) -> Command {
+    Command::UploadResumable {
+        id,
+        local: source.into(),
+        remote: dest.into(),
+        token,
+        resume,
+    }
+}
+
+fn first_bytes(session: &Session, id: u64) -> u64 {
+    let event = until(
+        session,
+        |e| matches!(e, Event::Transfer {id:i, bytes, done, ..} if *i == id && (*bytes != 0 || *done)),
+    );
+    let Event::Transfer {
+        bytes, done: false, ..
+    } = event
+    else {
+        panic!("Expected upload progress, got {event:?}");
+    };
+    bytes
+}
+
+fn interrupted(session: &Session, id: u64, close: bool) {
+    let start = Instant::now();
+    let mut progress = false;
+    let mut failed = false;
+    loop {
+        let e = session
+            .rx
+            .recv_timeout(Duration::from_secs(6))
+            .expect("hung after interruption");
+        match e {
+            Event::Transfer {
+                id: job,
+                bytes,
+                done,
+                error,
+            } => {
+                assert_eq!(id, job);
+                assert!(!failed, "transfer event after completion");
+                if done {
+                    assert!(error.is_some(), "interrupted transfer reported success");
+                    failed = true;
+                } else if bytes > 0 && !progress {
+                    progress = true;
+                    if close {
+                        // Allow multiple chunks through before closing.
+                        std::thread::sleep(Duration::from_millis(150));
+                        session.tx.send(Command::Close).unwrap();
+                    }
+                }
+            }
+            Event::Closed => break,
+            _ => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(6), "unbounded close");
+    }
+    assert!(
+        progress && failed,
+        "missing progress or completion before Closed"
+    );
+    assert!(session.rx.recv_timeout(Duration::from_secs(2)).is_err());
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn resume_checks_every_prefix_byte_before_appending_after_abrupt_loss() {
+    let (server, _) = Server::with_fault(false, "disconnect-write,link-prefix,corrupt-prefix");
+    let sender = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let payload: Vec<u8> = (0..512_131).map(|i| (i % 251) as u8).collect();
+    let source = temp.path().join("report.bin");
+    fs::write(&source, &payload).unwrap();
+    let token = Uuid::new_v4();
+    let part = format!(".hopterm-{token}.part");
+    let remote = "/srv/app/report.bin";
+    let send = |session: &Session, id, resume| {
+        session
+            .tx
+            .send(upload(id, &source, remote, token, resume))
+            .unwrap();
+    };
+    send(&sender, 1, false);
+    interrupted(&sender, 1, false);
+
+    let session = server.pinned(false);
+    let pending = |session: &Session| {
+        let files = list(session, "/srv/app");
+        assert!(files.contains(&part));
+        assert!(!files.iter().any(|p| p == "report.bin"));
+    };
+    pending(&session);
+    // A fresh job cannot claim the staging file of an older one.
+    send(&session, 2, false);
+    assert!(completed(&session, 2).is_err());
+    send(&session, 8, true);
+    assert!(completed(&session, 8).unwrap_err().contains("type"));
+    fs::write(&source, b"too short").unwrap();
+    send(&session, 3, true);
+    assert!(completed(&session, 3).unwrap_err().contains("size"));
+    fs::write(&source, &payload).unwrap();
+    // The fixture corrupts only the last byte of the second 32 KiB read.
+    send(&session, 4, true);
+    assert!(completed(&session, 4).unwrap_err().contains("differs"));
+    pending(&session);
+
+    let unpinned = server.open(None, false);
+    until(&unpinned, |e| matches!(e, Event::HostKey { .. }));
+    unpinned.tx.send(Command::Trust(true)).unwrap();
+    until(&unpinned, |e| matches!(e, Event::Connected));
+    send(&unpinned, 1, true);
+    assert!(completed(&unpinned, 1).unwrap_err().contains("fingerprint"));
+    unpinned.tx.send(Command::Close).unwrap();
+
+    send(&session, 5, true);
+    // These bytes are verified, never rewritten. The fixture rejects writes
+    // below the existing end of file.
+    assert!(first_bytes(&session, 5) >= 96 * 1024);
+    assert_eq!(completed(&session, 5).unwrap(), payload.len() as u64);
+    assert!(!list(&session, "/srv/app").contains(&part));
+    fs::write(&source, b"do not overwrite").unwrap();
+    send(&session, 6, true);
+    assert!(completed(&session, 6).unwrap_err().contains("exists"));
+    let received = temp.path().join("received");
+    transfer(&session, 7, false, &received, remote).unwrap();
+    assert_eq!(fs::read(received).unwrap(), payload);
+    session.tx.send(Command::Close).unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn complete_partial_requires_verification_and_only_retries_publication() {
+    let (server, _) = Server::with_fault(false, "deny-publish,short-read");
+    let first = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("bundle");
+    let remote = "/srv/app/bundle";
+    let token = Uuid::new_v4();
+    let payload: Vec<u8> = (0..(768 * 1024 + 5)).map(|i| (i % 251) as u8).collect();
+    fs::write(&source, &payload).unwrap();
+    first
+        .tx
+        .send(upload(1, &source, remote, token, false))
+        .unwrap();
+    assert!(completed(&first, 1).unwrap_err().contains("denied"));
+    first.tx.send(Command::Close).unwrap();
+    until(&first, |e| matches!(e, Event::Closed));
+
+    let retry = server.pinned(false);
+    let mut modified = payload.clone();
+    *modified.last_mut().unwrap() ^= 1;
+    fs::write(&source, modified).unwrap();
+    retry
+        .tx
+        .send(upload(1, &source, remote, token, true))
+        .unwrap();
+    assert!(completed(&retry, 1).unwrap_err().contains("differs"));
+    fs::write(&source, &payload).unwrap();
+    retry
+        .tx
+        .send(upload(2, &source, remote, token, true))
+        .unwrap();
+    assert_eq!(first_bytes(&retry, 2), payload.len() as u64);
+    assert_eq!(completed(&retry, 2).unwrap(), payload.len() as u64);
+    let copy = temp.path().join("copy");
+    transfer(&retry, 3, false, &copy, remote).unwrap();
+    assert_eq!(fs::read(copy).unwrap(), payload);
+    retry.tx.send(Command::Close).unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn clean_close_preserves_partial_cancel_removes_it_and_missing_partial_restarts() {
+    let (server, _) = Server::with_fault(false, "slow-write");
+    let sender = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("media.bin");
+    let remote = "/srv/app/media.bin";
+    fs::write(&source, vec![42; 8 * 1024 * 1024]).unwrap();
+    let token = Uuid::new_v4();
+    let part = format!(".hopterm-{token}.part");
+    sender
+        .tx
+        .send(upload(1, &source, remote, token, false))
+        .unwrap();
+    interrupted(&sender, 1, true);
+    let session = server.pinned(false);
+    assert!(list(&session, "/srv/app").contains(&part));
+    session
+        .tx
+        .send(upload(2, &source, remote, token, true))
+        .unwrap();
+    assert!(first_bytes(&session, 2) >= 32768);
+    session.tx.send(Command::Cancel(2)).unwrap();
+    assert!(completed(&session, 2).unwrap_err().contains("cancel"));
+    let files = list(&session, "/srv/app");
+    assert!(!files.contains(&part) && !files.iter().any(|f| f == "media.bin"));
+
+    session
+        .tx
+        .send(upload(3, temp.path(), remote, token, true))
+        .unwrap();
+    assert!(completed(&session, 3).unwrap_err().contains("regular"));
+    fs::write(&source, b"missing partial").unwrap();
+    session
+        .tx
+        .send(upload(4, &source, remote, token, true))
+        .unwrap();
+    assert_eq!(completed(&session, 4).unwrap(), 15);
+    let copy = temp.path().join("copy");
+    transfer(&session, 5, false, &copy, remote).unwrap();
+    assert_eq!(fs::read(copy).unwrap(), b"missing partial");
+    session.tx.send(Command::Close).unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn interrupted_upload_and_download_retry_on_fresh_pinned_sessions() {
+    let (server, _) = Server::with_fault(false, "disconnect-write,disconnect-read");
+    let peer = server.pinned(true);
+    let sender = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let payload: Vec<u8> = (0..512_131).map(|i| (i % 251) as u8).collect();
+    let src = temp.path().join("report.bin");
+    fs::write(&src, &payload).unwrap();
+    let remote = "/srv/app/report.bin";
+    sender
+        .tx
+        .send(Command::Upload {
+            id: 1,
+            local: src.clone(),
+            remote: remote.into(),
+        })
+        .unwrap();
+    interrupted(&sender, 1, false);
+    assert!(!list(&peer, "/srv/app").iter().any(|p| p == "report.bin"));
+    assert_eq!(fs::read(&src).unwrap(), payload);
+    peer.tx.send(Command::Input(b"cd logs\r".to_vec())).unwrap();
+    sees(&peer, "\x1b]7;file:///srv/app/logs\x07");
+
+    let retry = server.pinned(false);
+    assert!(!list(&retry, "/srv/app").iter().any(|p| p == "report.bin"));
+    assert_eq!(
+        transfer(&retry, 1, true, &src, remote).unwrap(),
+        payload.len() as u64
+    );
+    // A second explicit retry cannot replace a completed destination.
+    fs::write(&src, b"changed").unwrap();
+    assert!(transfer(&retry, 2, true, &src, remote).is_err());
+    let downloads = temp.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    let dst = downloads.join("received.bin");
+    retry
+        .tx
+        .send(Command::Download {
+            id: 3,
+            remote: remote.into(),
+            local: dst.clone(),
+        })
+        .unwrap();
+    interrupted(&retry, 3, false);
+    assert_eq!(
+        fs::read_dir(&downloads).unwrap().count(),
+        0,
+        "local staging file leaked"
+    );
+
+    let receiver = server.pinned(false);
+    assert!(!dst.exists());
+    assert_eq!(
+        transfer(&receiver, 1, false, &dst, remote).unwrap(),
+        payload.len() as u64
+    );
+    assert_eq!(fs::read(&dst).unwrap(), payload);
+    assert!(transfer(&receiver, 2, false, &dst, remote).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), payload);
+    assert!(list(&peer, "/srv/app").iter().any(|p| p == "report.bin"));
+    until(&peer, |e| matches!(e, Event::Metrics(m) if m.cpu.is_some()));
+    for session in [peer, receiver] {
+        session.tx.send(Command::Close).unwrap();
+        until(&session, |e| matches!(e, Event::Closed));
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn channel_loss_does_not_poison_the_next_sftp_operation() {
+    let (server, _) = Server::with_fault(false, "drop-sftp");
+    let session = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("sample.dat");
+    let dst = temp.path().join("copy.dat");
+    fs::write(&src, vec![17; 256 * 1024]).unwrap();
+    let remote = "/srv/app/sample.dat";
+    transfer(&session, 1, true, &src, remote).unwrap();
+    assert!(transfer(&session, 2, false, &dst, remote).is_err());
+    assert!(!dst.exists());
+    session
+        .tx
+        .send(Command::Input(b"cd public\r".to_vec()))
+        .unwrap();
+    sees(&session, "\x1b]7;file:///srv/app/public\x07");
+    assert!(list(&session, "/srv/app").iter().any(|s| s == "sample.dat"));
+    transfer(&session, 3, false, &dst, remote).unwrap();
+    assert_eq!(fs::read(src).unwrap(), fs::read(dst).unwrap());
+    session.tx.send(Command::Close).unwrap();
+    until(&session, |e| matches!(e, Event::Closed));
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn close_during_stalled_sftp_read_finishes_before_closed() {
+    let (server, _) = Server::with_fault(false, "stall-read");
+    let session = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("test.bin");
+    let dst = temp.path().join("out.bin");
+    fs::write(&src, vec![3; 256 * 1024]).unwrap();
+    let remote = "/srv/app/stall.bin";
+    transfer(&session, 1, true, &src, remote).unwrap();
+    session
+        .tx
+        .send(Command::Download {
+            id: 2,
+            remote: remote.into(),
+            local: dst.clone(),
+        })
+        .unwrap();
+    interrupted(&session, 2, true);
+    assert!(!dst.exists());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
 }
 
 #[test]

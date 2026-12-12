@@ -2,6 +2,8 @@
 
 **Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Independent review and cross-platform lock testing remain release requirements.
 
+Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seconds or a backwards clock jump between frames before applying an unlock. This fallback can trigger during a long native dialog. After idle expiry or a long pause it closes backup previews. An already approved server write may still finish. Check history before retrying. [Upload recovery](transfers.md#resume-an-upload) stores local and remote file paths outside the vault.
+
 ## Choose how to sign in
 
 | Choice | Desktop behavior |

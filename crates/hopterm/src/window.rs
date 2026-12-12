@@ -231,7 +231,20 @@ impl App {
             let active = self.files == (index == 1);
             let available = self.enabled(*cmd);
             let b = ui.interact(rect, ui.id().with(label), Sense::click());
-            bevel(ui, rect, active, b.hovered() && available);
+            b.widget_info(|| {
+                WidgetInfo::selected(
+                    WidgetType::SelectableLabel,
+                    available && ui.is_enabled(),
+                    active,
+                    *label,
+                )
+            });
+            bevel(
+                ui,
+                rect,
+                active,
+                (b.hovered() || b.has_focus()) && available,
+            );
             let ink = if available {
                 ui.visuals().text_color()
             } else {
@@ -375,6 +388,18 @@ impl App {
                         let mut collapsed = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
                         let (a, b) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+                        b.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::CollapsingHeader,
+                                ui.is_enabled(),
+                                !collapsed,
+                                if group.is_empty() {
+                                    "Saved hosts"
+                                } else {
+                                    group.as_str()
+                                },
+                            )
+                        });
                         if b.clicked() {
                             collapsed = !collapsed;
                             ui.data_mut(|d| d.insert_temp(id, collapsed));
@@ -415,8 +440,9 @@ impl App {
                         .tabs
                         .iter()
                         .filter(|t| {
-                            t.profile.as_ref().is_some_and(|x| x.id == p.id)
-                                && t.state == State::Live
+                            t.profile.as_ref().is_some_and(|x| {
+                                x.id == p.id && x.address.target() == p.address.target()
+                            }) && t.state == State::Live
                         })
                         .count();
                     let info = if live == 0 {
@@ -449,7 +475,14 @@ impl App {
                     let b = ui
                         .interact(opt, ui.id().with(("edit", p.id)), Sense::click())
                         .on_hover_text("Edit profile");
-                    if b.hovered() {
+                    b.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::Button,
+                            ui.is_enabled(),
+                            format!("Edit {}", p.address.name),
+                        )
+                    });
+                    if b.hovered() || b.has_focus() {
                         ui.painter()
                             .rect_filled(opt, 3., ui.visuals().widgets.hovered.bg_fill);
                     }
@@ -467,7 +500,10 @@ impl App {
         }
         let new = box_at(r.left_bottom(), 0., -33., r.width(), 31.);
         let b = ui.interact(new, ui.id().with("new"), Sense::click());
-        bevel(ui, new, false, b.hovered());
+        b.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "New SSH connection")
+        });
+        bevel(ui, new, false, b.hovered() || b.has_focus());
         icon(
             ui,
             "plus",
@@ -544,6 +580,14 @@ impl App {
                         let top = if active { 4. } else { 8. };
                         let rect = box_at(space.min, 0., top, width, 40. - top);
                         let resp = ui.interact(rect, ui.id().with(t.id), Sense::click());
+                        resp.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::SelectableLabel,
+                                ui.is_enabled(),
+                                active,
+                                format!("Tab {} · {}", t.id, t.title()),
+                            )
+                        });
                         if active && self.scroll_tab {
                             resp.scroll_to_me(None);
                         }
@@ -564,7 +608,7 @@ impl App {
                         };
                         p.rect_filled(rect, corner, color(base));
                         if !active {
-                            if resp.hovered() {
+                            if resp.hovered() || resp.has_focus() {
                                 p.rect_filled(rect, corner, ui.visuals().widgets.hovered.bg_fill);
                             } else {
                                 gradient(
@@ -636,6 +680,13 @@ impl App {
                             );
                             let x =
                                 ui.interact(close_btn, ui.id().with(("x", t.id)), Sense::click());
+                            x.widget_info(|| {
+                                WidgetInfo::labeled(
+                                    WidgetType::Button,
+                                    ui.is_enabled(),
+                                    format!("Close {}", t.name),
+                                )
+                            });
                             icon(
                                 ui,
                                 "close",

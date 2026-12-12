@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import stat
 import sys
 import tempfile
 from urllib.parse import quote
@@ -38,6 +39,69 @@ def access_log(color=False):
 
 
 class LocalFiles(asyncssh.SFTPServer):
+    def __init__(self, channel, root, faults, stopping, active):
+        super().__init__(channel, chroot=str(root))
+        self.faults = faults
+        self.stopping = stopping
+        self.active = active
+        self.disconnected = False
+        active.add(self)
+
+    def exit(self):
+        self.active.discard(self)
+
+    async def interrupt(self, direction, offset):
+        # One fault per test server, after several acknowledged chunks. This
+        # affects only the selected connection, never the listening socket.
+        if self.disconnected:
+            # Discard outstanding pipelined requests after the cutoff.
+            raise asyncssh.SFTPFailure("Connection closed")
+        if offset < 96 * 1024:
+            return
+        fault = f"disconnect-{direction}"
+        if fault in self.faults:
+            self.faults.remove(fault)
+            self.disconnected = True
+            self.connection.abort()
+            raise asyncssh.SFTPFailure("Interrupted test connection")
+        if direction == "write" and "slow-write" in self.faults:
+            self.faults.remove("slow-write")
+            await asyncio.sleep(0.4)
+        if direction == "read" and "drop-sftp" in self.faults:
+            self.faults.remove("drop-sftp")
+            self.channel.abort()
+            raise asyncssh.SFTPFailure("Interrupted test subsystem")
+        if direction == "read" and "stall-read" in self.faults:
+            self.faults.remove("stall-read")
+            try:
+                await asyncio.wait_for(self.stopping.wait(), timeout=13)
+            except asyncio.TimeoutError:
+                pass
+
+    async def read(self, file_obj, offset, size):
+        await self.interrupt("read", offset)
+        if offset == 32768 and "short-read" in self.faults:
+            self.faults.remove("short-read")
+            size = min(73, size)
+        data = super().read(file_obj, offset, size)
+        if data and offset >= 32768 and "corrupt-prefix" in self.faults:
+            self.faults.remove("corrupt-prefix")
+            return data[:-1] + bytes([data[-1] ^ 1])
+        return data
+
+    def lstat(self, path):
+        if path.endswith(b".part") and "link-prefix" in self.faults:
+            self.faults.remove("link-prefix")
+            # Return symlink attributes without creating a real filesystem link.
+            return asyncssh.SFTPAttrs(size=1, permissions=stat.S_IFLNK | 0o600)
+        return super().lstat(path)
+
+    def rename(self, oldpath, newpath):
+        if oldpath.endswith(b".part") and "deny-publish" in self.faults:
+            self.faults.remove("deny-publish")
+            raise asyncssh.SFTPPermissionDenied("Publish denied for this test")
+        return super().rename(oldpath, newpath)
+
     def symlink(self, oldpath, newpath):
         raise asyncssh.SFTPPermissionDenied("Links disabled")
 
@@ -47,6 +111,10 @@ class LocalFiles(asyncssh.SFTPServer):
     async def write(self, file_obj, offset, data):
         # Enough latency to exercise cancellation after acknowledged writes.
         await asyncio.sleep(0.002)
+        await self.interrupt("write", offset)
+        if (os.environ.get("HOPTERM_TEST_APPEND_ONLY") == "1"
+                and offset < file_obj.seek(0, os.SEEK_END)):
+            raise asyncssh.SFTPFailure("Partial data cannot be overwritten")
         return super().write(file_obj, offset, data)
 
 
@@ -172,6 +240,7 @@ async def main():
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     user = "mira"
     backup_enabled = os.environ.pop("HOPTERM_TEST_BACKUP", "") == "1"
+    faults = set(os.environ.pop("HOPTERM_TEST_SFTP_FAULT", "").split(","))
     backup_key = os.urandom(32)
     snapshot = None
 
@@ -241,10 +310,12 @@ async def main():
             else:
                 process.exit(127)
 
+        stopping = asyncio.Event()
+        active = set()
         listener = await asyncssh.create_server(
             Server, "127.0.0.1", 0, server_host_keys=[host_key],
             process_factory=respond, encoding=None, line_editor=False,
-            sftp_factory=lambda channel: LocalFiles(channel, chroot=str(root)),
+            sftp_factory=lambda channel: LocalFiles(channel, root, faults, stopping, active),
         )
         async with listener:
             details = {
@@ -257,6 +328,13 @@ async def main():
                 details["token"] = "hts1_" + base64.urlsafe_b64encode(backup_key + check).decode()
             print(json.dumps(details), flush=True)
             await asyncio.to_thread(sys.stdin.buffer.read, 1)
+            # Release any delayed response and let AsyncSSH close handles
+            # before TemporaryDirectory removes the fixture on Windows.
+            stopping.set()
+            for _ in range(100):
+                if not active:
+                    break
+                await asyncio.sleep(0.01)
 
 
 if __name__ == "__main__":

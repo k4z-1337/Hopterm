@@ -168,7 +168,10 @@ pub fn row(ui: &mut Ui, kind: &str, name: &str, right: &str, selected: bool) -> 
     let (r, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 33.), Sense::click_and_drag());
     let p = ui.painter();
-    if selected || response.hovered() {
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, name)
+    });
+    if selected || response.hovered() || response.has_focus() {
         let inside = r.shrink2(vec2(0., 0.5));
         p.rect_filled(
             inside,

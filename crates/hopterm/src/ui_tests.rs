@@ -146,3 +146,55 @@ fn session_menu_opens_ssh_and_minimum_size_layout_paints() {
     h.draw(vec![]);
     assert!(h.app.tabs[0].terminal.has_focus());
 }
+
+#[test]
+fn focus_and_reverse_tab_shortcuts_target_the_selected_pane() {
+    let mut h = Harness::new();
+    h.key(Key::F6, Modifiers::NONE);
+    assert!(h.app.files && h.app.sidebar && h.app.files_focus);
+    assert!(!h.app.tabs[0].terminal.has_focus());
+    h.key(Key::F6, Modifiers::NONE);
+    assert!(!h.app.files_focus && h.app.tabs[0].terminal.has_focus());
+    h.app.add(Tab::empty(3, "third".into()));
+    h.key(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(h.app.active, 1);
+    h.key(Key::Tab, Modifiers::CTRL);
+    assert_eq!(h.app.active, 2);
+}
+
+#[test]
+fn failed_workspace_write_cannot_accept_a_new_host_or_switch_theme() {
+    let mut h = Harness::new();
+    // A directory in place of the file fails atomically even as administrator.
+    std::fs::create_dir(h.dir.path().join("workspace.json")).unwrap();
+    let hash = format!("SHA256:{}", "A".repeat(43));
+    let t = &mut h.app.tabs[0];
+    t.challenge = Some(("ssh-ed25519".into(), hash));
+    h.app.authenticate(0, true);
+    assert!(h.app.work.trust.is_empty() && h.app.tabs[0].key.is_none());
+    assert!(h.app.notice.as_ref().unwrap().0.contains("cancelled"));
+    h.app.run(actions::CommandId::Theme, &h.ctx);
+    assert!(h.app.work.settings.theme == Theme::Midnight);
+    assert!(h.app.fatal.is_none());
+}
+
+#[test]
+fn resume_idle_and_clock_rollback_discard_secrets_before_input() {
+    let mut h = Harness::new();
+    let now = SystemTime::now();
+    for gap in [now + Duration::from_secs(20), now - Duration::from_secs(1)] {
+        h.app.last_frame = now;
+        h.app.dialog = Some(Dialog::Backup(Box::default()));
+        h.app.guard_secrets(true, true, gap);
+        assert!(h.app.dialog.is_none());
+    }
+    let mut editor = Editor::new(Profile::default());
+    editor.pass = Secret::new("disposable".into());
+    h.app.dialog = Some(Dialog::Editor(Box::new(editor)));
+    h.app.last_activity = Instant::now() - hopterm_vault::IDLE_LIMIT;
+    h.app.guard_secrets(true, true, now);
+    let Some(Dialog::Editor(e)) = &h.app.dialog else {
+        panic!("editor closed")
+    };
+    assert!(e.pass.is_empty());
+}

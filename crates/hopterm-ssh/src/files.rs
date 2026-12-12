@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{Mutex, OnceCell, Semaphore},
+    sync::{Mutex, Semaphore},
     task::JoinSet,
     time::timeout,
 };
@@ -25,58 +25,93 @@ use tokio::{
 mod copy;
 const MAX_ITEMS: usize = 50_000;
 const SFTP_UNAVAILABLE: &str = "SFTP is unavailable for this session";
+const SFTP_FAILED: &str = "SFTP communication failed";
+const SFTP_TIMEOUT: &str = "SFTP request timed out";
 const INVALID: &str = "Unsafe or unsupported path";
 const EXISTS: &str = "Destination already exists. Choose a different name.";
 const CANCELLED: &str = "Transfer cancelled";
+const INTERRUPTED: &str = "Transfer interrupted. Check the destination before retrying.";
+
+enum Operation {
+    Upload,
+    Download,
+    Resumable { token: uuid::Uuid, resume: bool },
+}
+
+#[derive(Default)]
+struct Stop {
+    cancelled: AtomicBool,
+    interrupted: AtomicBool,
+}
 
 pub(crate) struct Manager {
     shared: Arc<Shared>,
     tasks: JoinSet<()>,
-    cancelled: HashMap<u64, Weak<AtomicBool>>,
+    pending: HashMap<u64, Weak<Stop>>,
 }
 struct Shared {
     transport: Transport,
-    channel: OnceCell<Sftp>,
+    channel: Mutex<Option<Arc<Sftp>>>,
     events: Events,
     browse: Mutex<()>,
     transfers: Semaphore,
+    pinned: bool,
 }
 
 impl Shared {
-    async fn sftp(&self) -> Outcome<&Sftp> {
-        self.channel
-            .get_or_try_init(|| async {
-                timeout(Duration::from_secs(12), async {
-                    let mut channel = self
-                        .transport
-                        .channel_open_session()
-                        .await
-                        .map_err(|_| SFTP_UNAVAILABLE)?;
-                    channel
-                        .request_subsystem(true, "sftp")
-                        .await
-                        .map_err(|_| SFTP_UNAVAILABLE)?;
-                    if connection::accepted(&mut channel).await.is_err() {
-                        let _ = channel.close().await;
-                        return Err(SFTP_UNAVAILABLE);
-                    }
-                    let session = Sftp::new(channel.into_stream());
-                    if session.init().await.map_err(sftp_error)?.version != 3 {
-                        return Err("Unsupported SFTP protocol version");
-                    }
-                    Ok(session)
-                })
-                .await
-                .map_err(|_| SFTP_UNAVAILABLE)?
-            })
+    async fn open_sftp(&self) -> Outcome<Arc<Sftp>> {
+        let mut channel = self
+            .transport
+            .channel_open_session()
             .await
+            .map_err(|_| SFTP_UNAVAILABLE)?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|_| SFTP_UNAVAILABLE)?;
+        if connection::accepted(&mut channel).await.is_err() {
+            let _ = channel.close().await;
+            return Err(SFTP_UNAVAILABLE);
+        }
+        let session = Sftp::new(channel.into_stream());
+        if session.init().await.map_err(sftp_error)?.version != 3 {
+            return Err("Unsupported SFTP protocol version");
+        }
+        Ok(Arc::new(session))
     }
 
-    async fn list(&self, requested: &str) -> Outcome<Event> {
+    // Serialize channel setup only. Reopen a failed subsystem for the next
+    // request on this same pinned SSH transport. Never replay an operation.
+    async fn with_sftp<T>(&self, operation: impl AsyncFnOnce(&Sftp) -> Outcome<T>) -> Outcome<T> {
+        let active = {
+            let mut slot = self.channel.lock().await;
+            if let Some(ready) = slot.as_ref() {
+                ready.clone()
+            } else {
+                let opened = timeout(Duration::from_secs(12), self.open_sftp())
+                    .await
+                    .map_err(|_| SFTP_UNAVAILABLE)??;
+                *slot = Some(opened.clone());
+                opened
+            }
+        };
+        let result = operation(&active).await;
+        if matches!(result, Err(SFTP_FAILED | SFTP_TIMEOUT)) {
+            let mut slot = self.channel.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &active))
+            {
+                slot.take();
+            }
+        }
+        result
+    }
+
+    async fn list(sftp: &Sftp, requested: &str) -> Outcome<Event> {
         if requested != "." {
             check_path(requested)?;
         }
-        let sftp = self.sftp().await?;
         let mut names = sftp.realpath(requested).await.map_err(sftp_error)?.files;
         if names.len() != 1 {
             return Err(INVALID);
@@ -88,7 +123,7 @@ impl Shared {
         Ok(Event::Directory { path, entries })
     }
 
-    async fn change(&self, command: Command) -> Outcome<()> {
+    async fn change(sftp: &Sftp, command: Command) -> Outcome<()> {
         let (from, to) = match command {
             Command::Mkdir(path) => (None, path),
             Command::Rename { from, to } => (Some(from), to),
@@ -100,11 +135,7 @@ impl Shared {
         {
             return Err("Rename must stay within the same folder");
         }
-        let sftp = self.sftp().await?;
-        let canonical = sftp.realpath(parent).await.map_err(sftp_error)?.files;
-        if canonical.len() != 1 || canonical[0].filename != parent {
-            return Err("The remote folder changed or contains a link");
-        }
+        verify_parent(sftp, parent).await?;
         copy::vacant(sftp, &to).await?;
         if let Some(source) = from {
             let kind = sftp
@@ -132,6 +163,14 @@ impl Shared {
     }
 }
 
+async fn verify_parent(sftp: &Sftp, parent: &str) -> Outcome<()> {
+    let canonical = sftp.realpath(parent).await.map_err(sftp_error)?.files;
+    if canonical.len() != 1 || canonical[0].filename != parent {
+        return Err("The remote folder changed or contains a link");
+    }
+    Ok(())
+}
+
 fn parent_for_change(path: &str) -> Outcome<&str> {
     check_path(path)?;
     let (parent, name) = path.rsplit_once('/').ok_or(INVALID)?;
@@ -142,28 +181,29 @@ fn parent_for_change(path: &str) -> Outcome<&str> {
 }
 
 impl Manager {
-    pub(crate) fn new(transport: Transport, events: Events) -> Self {
+    pub(crate) fn new(transport: Transport, events: Events, pinned: bool) -> Self {
         Self {
             shared: Arc::new(Shared {
                 transport,
                 events,
-                channel: OnceCell::new(),
+                channel: Mutex::new(None),
                 browse: Mutex::new(()),
                 transfers: Semaphore::new(2),
+                pinned,
             }),
             tasks: JoinSet::new(),
-            cancelled: HashMap::new(),
+            pending: HashMap::new(),
         }
     }
 
     pub(crate) fn submit(&mut self, command: Command) {
         while self.tasks.try_join_next().is_some() {}
-        self.cancelled.retain(|_, flag| flag.strong_count() > 0);
+        self.pending.retain(|_, flag| flag.strong_count() > 0);
         let shared = self.shared.clone();
-        let (id, upload, local, remote) = match command {
+        let (id, operation, local, remote) = match command {
             Command::Cancel(id) => {
-                if let Some(flag) = self.cancelled.get(&id).and_then(Weak::upgrade) {
-                    flag.store(true, Ordering::Release);
+                if let Some(flag) = self.pending.get(&id).and_then(Weak::upgrade) {
+                    flag.cancelled.store(true, Ordering::Release);
                 }
                 return;
             }
@@ -171,7 +211,7 @@ impl Manager {
                 self.tasks.spawn(async move {
                     let _guard = shared.browse.lock().await;
                     let reply = shared
-                        .list(&requested)
+                        .with_sftp(async |sftp| Shared::list(sftp, &requested).await)
                         .await
                         .unwrap_or_else(|reason| Event::ListFailed(reason.into()));
                     let _ = shared.events.send(reply);
@@ -181,43 +221,66 @@ impl Manager {
             Command::Mkdir(_) | Command::Rename { .. } => {
                 self.tasks.spawn(async move {
                     let _guard = shared.browse.lock().await;
-                    let result = shared.change(command).await.map_err(str::to_owned);
+                    let result = shared
+                        .with_sftp(async |sftp| Shared::change(sftp, command).await)
+                        .await
+                        .map_err(str::to_owned);
                     let _ = shared.events.send(Event::Changed(result));
                 });
                 return;
             }
-            Command::Upload { id, local, remote } => (id, true, local, remote),
-            Command::Download { id, local, remote } => (id, false, local, remote),
+            Command::Upload { id, local, remote } => (id, Operation::Upload, local, remote),
+            Command::Download { id, local, remote } => (id, Operation::Download, local, remote),
+            Command::UploadResumable {
+                id,
+                local,
+                remote,
+                token,
+                resume,
+            } => (id, Operation::Resumable { token, resume }, local, remote),
             _ => return,
         };
-        if self.cancelled.contains_key(&id) {
+        if self.pending.contains_key(&id) {
             let _ = shared
                 .events
                 .send(Event::Error("Duplicate transfer ID".into()));
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancelled.insert(id, Arc::downgrade(&cancel));
+        let stop = Arc::new(Stop::default());
+        self.pending.insert(id, Arc::downgrade(&stop));
+        // Own the completion guard before spawning, including for queued
+        // transfers which may never get a first poll during shutdown.
+        let mut job = Progress {
+            id,
+            stop,
+            bytes: 0,
+            events: shared.events.clone(),
+            last: Instant::now(),
+            finished: false,
+        };
+        job.report(false, None);
         self.tasks.spawn(async move {
-            let mut job = Progress {
-                id,
-                cancel,
-                bytes: 0,
-                events: shared.events.clone(),
-                last: Instant::now(),
-            };
-            job.report(false, None);
-            let result = job.run(&shared, upload, local, remote).await;
+            let result = job.run(&shared, operation, local, remote).await;
+            job.finished = true;
             job.report(true, result.err());
         });
     }
 
     pub(crate) async fn stop(&mut self) {
-        for flag in self.cancelled.values().filter_map(Weak::upgrade) {
-            flag.store(true, Ordering::Release);
+        for flag in self.pending.values().filter_map(Weak::upgrade) {
+            flag.interrupted.store(true, Ordering::Release);
         }
-        while self.tasks.join_next().await.is_some() {}
-        if let Some(sftp) = self.shared.channel.get() {
+        // Give healthy channels a chance to close handles and remove staging
+        // files. A stuck reply must not outlive the session's Closed event.
+        if timeout(Duration::from_secs(3), async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            self.tasks.shutdown().await;
+        }
+        if let Some(sftp) = self.shared.channel.lock().await.take() {
             let _ = sftp.close_session();
         }
     }
@@ -225,10 +288,19 @@ impl Manager {
 
 struct Progress {
     id: u64,
-    cancel: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     bytes: u64,
     events: Events,
     last: Instant,
+    finished: bool,
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.report(true, Some(INTERRUPTED));
+        }
+    }
 }
 impl Progress {
     fn report(&self, done: bool, reason: Option<&str>) {
@@ -240,17 +312,19 @@ impl Progress {
         });
     }
     fn check(&self) -> Outcome<()> {
-        if self.cancel.load(Ordering::Acquire) {
+        if self.stop.cancelled.load(Ordering::Acquire) {
             Err(CANCELLED)
+        } else if self.stop.interrupted.load(Ordering::Acquire) {
+            Err(INTERRUPTED)
         } else {
             Ok(())
         }
     }
-    fn count(&mut self, n: usize) {
+    fn count(&mut self, n: u64) {
         // Wake the UI on the first acknowledged chunk, even if a fast transfer
         // finishes before the normal progress interval.
         let first = self.bytes == 0 && n != 0;
-        self.bytes = self.bytes.saturating_add(n as u64);
+        self.bytes = self.bytes.saturating_add(n);
         if first || self.last.elapsed() >= Duration::from_millis(100) {
             self.report(false, None);
             self.last = Instant::now();
@@ -259,19 +333,39 @@ impl Progress {
     async fn run(
         &mut self,
         shared: &Shared,
-        upload: bool,
+        operation: Operation,
         local: PathBuf,
         remote: String,
     ) -> Outcome<()> {
         self.check()?;
         let _permit = shared.transfers.acquire().await.map_err(|_| CANCELLED)?;
         self.check()?;
-        check_path(&remote)?;
-        if remote == "/" || !copy::valid_local_path(&local) {
+        if !copy::valid_local_path(&local) {
             return Err(INVALID);
         }
-        let sftp = shared.sftp().await?;
-        copy::tree(sftp, self, upload, local, remote).await
+        if matches!(operation, Operation::Resumable { resume: true, .. }) && !shared.pinned {
+            return Err("Resume requires the previously verified SSH fingerprint");
+        }
+        shared
+            .with_sftp(async |sftp| {
+                verify_parent(sftp, parent_for_change(&remote)?).await?;
+                match operation {
+                    Operation::Resumable { token, resume } => {
+                        copy::resumable(sftp, self, &local, &remote, token, resume).await
+                    }
+                    other => {
+                        copy::tree(
+                            sftp,
+                            self,
+                            matches!(other, Operation::Upload),
+                            local,
+                            remote,
+                        )
+                        .await
+                    }
+                }
+            })
+            .await
     }
 }
 
@@ -301,10 +395,11 @@ fn sftp_error(err: Error) -> &'static str {
             StatusCode::NoSuchFile => "Remote file or directory not found",
             StatusCode::PermissionDenied => "SFTP permission denied",
             StatusCode::OpUnsupported => "SFTP operation unsupported",
+            StatusCode::NoConnection | StatusCode::ConnectionLost => SFTP_FAILED,
             _ => "Remote filesystem rejected the operation",
         },
-        Error::Timeout => "SFTP request timed out",
-        _ => "SFTP communication failed",
+        Error::Timeout => SFTP_TIMEOUT,
+        _ => SFTP_FAILED,
     }
 }
 

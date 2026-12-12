@@ -1,5 +1,5 @@
 use crate::{
-    chrome::{bevel, bold, child, icon, keycap, silver},
+    chrome::{bevel, bold, icon, keycap, silver},
     model::Result,
     session::{Direction, Files, Listing, State, Tab},
     style::*,
@@ -7,6 +7,9 @@ use crate::{
 use egui::*;
 use hopterm_transfers::{Focus, Gesture, Offer, PendingUpload};
 use std::path::{Path, PathBuf};
+
+mod keyboard;
+use keyboard::{Action, ROW};
 
 pub struct Review {
     pub tab: u64,
@@ -16,7 +19,19 @@ pub struct Review {
 impl Review {
     pub fn submit(self, t: &mut Tab) -> Result<()> {
         let x = t.files.explorer.as_ref().ok_or("Explorer closed")?;
-        if t.id != self.tab || t.state != State::Live || t.files.listing.is_some() {
+        let folder = &self.pending.destination().directory;
+        let current = &x.destination().directory;
+        // A same-path refresh can remove a hovered child or replace it with a link.
+        let still_here = current == folder
+            || t.files.entries.iter().any(|entry| {
+                entry.is_dir && !entry.is_link && t.files.child(&entry.name) == *folder
+            });
+        if t.id != self.tab
+            || t.state != State::Live
+            || t.files.listing.is_some()
+            || current != &t.files.path
+            || !still_here
+        {
             return Err("Destination changed. Check the active folder and try again.");
         }
         let plan = self
@@ -254,7 +269,11 @@ fn command(ui: &Ui, rect: Rect, glyph: &str, label: &str, enabled: bool) -> Resp
         WidgetInfo::labeled(
             WidgetType::Button,
             enabled,
-            if label.is_empty() { glyph } else { label },
+            match glyph {
+                "up" => "Parent folder",
+                "right" => "Go to path or refresh",
+                _ => label,
+            },
         )
     });
     response
@@ -369,7 +388,9 @@ fn table_header(ui: &Ui, header: Rect) -> Response {
     if response.hovered() || response.has_focus() {
         icon(ui, "more", header.right_center() - vec2(52., 0.), muted(ui));
     }
-    response.on_hover_text("Folder options")
+    response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Folder options"));
+    response.on_hover_text("Folder options  ·  Shift+F10")
 }
 
 fn visible(entry: &hopterm_ssh::Entry, hidden: bool, query: &str) -> bool {
@@ -476,6 +497,23 @@ fn download_selected(t: &mut Tab) -> Option<Request> {
     None
 }
 
+fn option(ui: &mut Ui, enabled: bool, label: &str, shortcut: &str) -> bool {
+    let shortcut = if cfg!(target_os = "macos") {
+        shortcut.replace("Ctrl", "Cmd")
+    } else {
+        shortcut.to_owned()
+    };
+    if ui
+        .add_enabled(enabled, Button::new(label).shortcut_text(shortcut))
+        .clicked()
+    {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
 fn footnote(ui: &Ui, rect: Rect, f: &Files) -> Option<Request> {
     let dim = if ui.visuals().dark_mode {
         color(0x9baec4)
@@ -487,6 +525,7 @@ fn footnote(ui: &Ui, rect: Rect, f: &Files) -> Option<Request> {
         ui.make_persistent_id("file-transfers"),
         Sense::click(),
     );
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Transfers"));
     let (text, ink) = if let Some(err) = &f.error {
         (err.clone(), ui.visuals().warn_fg_color)
     } else if f.selection.len() > 1 {
@@ -568,11 +607,115 @@ pub fn panel(
     let mut stage_file = None;
     let mut selected = None;
     let mut hovered = None;
+    let mut reveal = false;
+    let list_id = ui.make_persistent_id(("file-list", t.id));
+    let path_id = ui.make_persistent_id(("file-path", t.id));
+    let filter_id = ui.make_persistent_id(("file-filter", t.id));
+    let popup = Popup::is_any_open(ui.ctx());
+    let leaving = ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Tab));
+    let editing = |id| ui.memory(|m| m.has_focus(id) || (leaving && m.had_focus_last_frame(id)));
+    let in_path = editing(path_id);
+    let in_filter = f.options && editing(filter_id);
+    let accepts_keys = *focused && ui.is_enabled() && !popup;
+    let editing = in_path || in_filter;
+    let action = if accepts_keys {
+        keyboard::read(ui, editing)
+    } else {
+        None
+    };
+    let parent = || {
+        f.path
+            .rsplit_once('/')
+            .map(|(p, _)| p)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("/")
+            .to_owned()
+    };
+    let up = command(ui, at(0., 32., 30., 31.), "up", "", ready)
+        .on_hover_text("Parent folder  ·  Alt+Up");
+    if ready && (up.clicked() || action == Some(Action::Parent)) {
+        go = Some(parent());
+    }
+    select(f, None);
+    if let Some(action) = action {
+        match action {
+            Action::Refresh if live => refresh = true,
+            Action::Escape if in_path => {
+                f.edit.clone_from(&f.path);
+                ui.memory_mut(|m| m.request_focus(list_id));
+            }
+            Action::Escape if f.options => {
+                f.options = false;
+                f.search.clear();
+                ui.memory_mut(|m| m.request_focus(list_id));
+            }
+            Action::Escape => {
+                f.anchor = None;
+                f.selection.clear();
+                f.selected = None;
+            }
+            Action::Path if ready => keyboard::focus_text(ui, path_id, &f.edit),
+            Action::Filter if ready => {
+                f.options = true;
+                keyboard::focus_text(ui, filter_id, &f.search);
+            }
+            Action::Cycle(back) if ready => {
+                if (!editing && !back) || (in_filter && back) || (!editing && !f.options) {
+                    keyboard::focus_text(ui, path_id, &f.edit);
+                } else if f.options && ((in_path && !back) || (!editing && back)) {
+                    keyboard::focus_text(ui, filter_id, &f.search);
+                } else {
+                    ui.memory_mut(|m| m.request_focus(list_id));
+                }
+            }
+            Action::Enter if editing => {
+                if ready && in_path {
+                    go = Some(f.edit.clone());
+                }
+                ui.memory_mut(|m| m.request_focus(list_id));
+            }
+            Action::Move(key, extend) if ready => {
+                let height = bounds.height() - 243. - if f.options { 30. } else { 0. };
+                keyboard::navigate(f, key, extend, height);
+                reveal = true;
+            }
+            Action::SelectAll if ready => select(f, Some(Selection::All)),
+            Action::Hidden => {
+                f.hidden = !f.hidden;
+                select(f, None);
+            }
+            Action::NewFolder if ready => request = Some(Request::Manage(None)),
+            Action::Rename if ready && f.selection.len() == 1 => {
+                request = Some(Request::Manage(f.selected.clone()))
+            }
+            Action::Download if ready => download = true,
+            Action::Enter | Action::Open if ready => {
+                if f.selection.len() == 1
+                    && let Some(name) = &f.selected
+                    && f.entries
+                        .iter()
+                        .any(|e| &e.name == name && e.is_dir && !e.is_link)
+                {
+                    go = Some(f.child(name));
+                } else if action == Action::Enter {
+                    download = true;
+                }
+            }
+            _ => {}
+        }
+    }
 
     let host = at(0., 0., width, 24.);
     let host_response = ui
         .interact(host, ui.make_persistent_id("file-host"), Sense::click())
         .on_hover_text(format!("{}\nFolder options", address.target()));
+    host_response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            ui.is_enabled(),
+            format!("Folder options for {}", address.target()),
+        )
+    });
     icon(
         ui,
         "lock",
@@ -598,24 +741,12 @@ pub fn panel(
     if host_response.hovered() || host_response.has_focus() {
         icon(ui, "more", host.right_center() - vec2(45., 0.), muted(ui));
     }
-    if command(ui, at(0., 32., 30., 31.), "up", "", ready)
-        .on_hover_text("Parent folder")
-        .clicked()
-    {
-        go = Some(
-            f.path
-                .rsplit_once('/')
-                .map(|(p, _)| if p.is_empty() { "/" } else { p })
-                .unwrap_or("/")
-                .to_owned(),
-        );
-    }
     let path = at(33., 32., width - 66., 32.);
     ui.painter().rect_filled(path, 4., sunken(ui));
     let edit = ui.place(
         path,
         TextEdit::singleline(&mut f.edit)
-            .id_salt(("file-path", t.id))
+            .id(path_id)
             .font(FontId::monospace(14.))
             .interactive(ready)
             .frame(false)
@@ -634,7 +765,7 @@ pub fn panel(
     ui.painter()
         .rect_stroke(path, 4., Stroke::new(1.0f32, stroke), StrokeKind::Inside);
     if edit.has_focus() {
-        *focused = false;
+        *focused = true;
     }
     if ready && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         go = Some(f.edit.clone());
@@ -649,10 +780,13 @@ pub fn panel(
             refresh = true;
         }
     }
-    let change = follow_toggle(ui, at(0., 73., width, 20.), f.following(), ready);
+    let mut change = follow_toggle(ui, at(0., 73., width, 20.), f.following(), ready);
     let w = (width - 6.) / 2.;
     let upload = command(ui, at(0., 101., w, 31.), "upload", "Upload", ready);
     if ready {
+        if action == Some(Action::Upload) {
+            Popup::open_id(ui.ctx(), Popup::default_response_id(&upload));
+        }
         Popup::menu(&upload).show(|ui| {
             for (label, folder) in [("Choose files…", false), ("Choose folder…", true)] {
                 if ui.button(label).clicked() {
@@ -675,7 +809,6 @@ pub fn panel(
         });
     }
     let f = &mut t.files;
-    select(f, None);
     let can_download = ready && !f.selection.is_empty();
     if command(
         ui,
@@ -693,6 +826,9 @@ pub fn panel(
     let table = at(0., 140., width, (bounds.height() - 168.).max(75.));
     ui.painter().rect_filled(table, 4., sunken(ui));
     let header = table_header(ui, at(1., 141., width - 2., 29.));
+    if action == Some(Action::Options) {
+        Popup::open_id(ui.ctx(), Popup::default_response_id(&header));
+    }
     ui.painter()
         .rect_stroke(table, 4., Stroke::new(1.0f32, line(ui)), StrokeKind::Inside);
     let tip = Rect::from_min_max(
@@ -702,6 +838,9 @@ pub fn panel(
     let hint = ui
         .interact(tip, ui.make_persistent_id("file-paste"), Sense::click())
         .on_hover_text("Paste copied files or folders");
+    hint.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Button, ready, "Paste files from clipboard")
+    });
     if ready && hint.hovered() {
         ui.painter()
             .rect_filled(tip.shrink(1.), 2., ui.visuals().widgets.hovered.bg_fill);
@@ -740,33 +879,92 @@ pub fn panel(
         Popup::context_menu(&header).id(header.id.with("context")),
     ] {
         popup.show(|ui| {
-            ui.checkbox(&mut f.hidden, "Show hidden files");
-            if ui.checkbox(&mut f.options, "Filter files").changed() && !f.options {
-                f.search.clear();
+            if option(ui, ready, "Edit path", "Ctrl+L") {
+                *focused = true;
+                keyboard::focus_text(ui, path_id, &f.edit);
+            }
+            if option(ui, ready, "Parent folder", "Alt+Up") {
+                go = Some(
+                    f.path
+                        .rsplit_once('/')
+                        .map(|(p, _)| p)
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or("/")
+                        .to_owned(),
+                );
+            }
+            if option(ui, live, "Refresh", "F5") {
+                refresh = true;
+            }
+            if option(
+                ui,
+                ready,
+                if f.following() {
+                    "Pin this folder"
+                } else {
+                    "Follow terminal"
+                },
+                "",
+            ) {
+                change = Some(!f.following());
+            }
+            if option(
+                ui,
+                true,
+                if f.hidden {
+                    "Hide hidden files"
+                } else {
+                    "Show hidden files"
+                },
+                if cfg!(target_os = "macos") {
+                    "Cmd+Shift+."
+                } else {
+                    "Ctrl+H"
+                },
+            ) {
+                f.hidden = !f.hidden;
+                select(f, None);
+            }
+            if option(
+                ui,
+                true,
+                if f.options {
+                    "Clear filter"
+                } else {
+                    "Filter files…"
+                },
+                if f.options { "Esc" } else { "Ctrl+F" },
+            ) {
+                f.options = !f.options;
+                if f.options {
+                    *focused = true;
+                    keyboard::focus_text(ui, filter_id, &f.search);
+                } else {
+                    f.search.clear();
+                }
+            }
+            if option(ui, ready, "Select all", "Ctrl+A") {
+                *focused = true;
+                select(f, Some(Selection::All));
             }
             ui.separator();
-            if ui.add_enabled(live, Button::new("Refresh")).clicked() {
-                refresh = true;
-                ui.close();
-            }
-            if ui.add_enabled(ready, Button::new("New folder…")).clicked() {
+            if option(ui, ready, "New folder…", "Ctrl+N") {
                 request = Some(Request::Manage(None));
-                ui.close();
             }
-            if ui
-                .add_enabled(ready && f.selection.len() == 1, Button::new("Rename…"))
-                .clicked()
-            {
+            if option(ui, ready && f.selection.len() == 1, "Rename…", "F2") {
                 request = Some(Request::Manage(f.selected.clone()));
-                ui.close();
             }
-            if ui.add_enabled(ready, Button::new("Paste files")).clicked() {
+            if option(ui, ready && f.selection.len() == 1, "Copy file", "Ctrl+C") {
+                stage_file = f.selected.clone().map(|name| (name, false));
+            }
+            if option(ui, ready, "Paste files", "Ctrl+V") {
                 paste = true;
-                ui.close();
             }
-            if ui.button("Transfers…").clicked() {
+            if option(ui, can_download, "Download…", "Ctrl+D") {
+                download = true;
+            }
+            if option(ui, true, "Transfers…", "") {
                 request = Some(Request::Transfers);
-                ui.close();
             }
         });
     }
@@ -780,18 +978,56 @@ pub fn panel(
             .place(
                 search,
                 TextEdit::singleline(&mut f.search)
-                    .id_salt(("file-filter", t.id))
+                    .id(filter_id)
                     .hint_text("Filter files")
                     .desired_width(f32::INFINITY),
             )
             .has_focus()
         {
-            *focused = false;
+            *focused = true;
         }
         body.min.y += 30.;
     }
+    let text_focus = ui.memory(|m| m.has_focus(path_id) || m.has_focus(filter_id));
+    let list_focus =
+        *focused && ui.is_enabled() && !text_focus && !popup && !Popup::is_any_open(ui.ctx());
     if body.height() > 0. {
-        let mut list = child(ui, ("file-rows", t.id), body);
+        let control = ui.interact(body, list_id, Sense::focusable_noninteractive());
+        control.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Panel,
+                ready,
+                format!("Server files in {}", f.path),
+            )
+        });
+        if list_focus {
+            control.request_focus();
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    list_id,
+                    EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                        tab: true,
+                    },
+                )
+            });
+            ui.painter().rect_stroke(
+                table,
+                4.,
+                Stroke::new(1.0f32, ui.visuals().hyperlink_color),
+                StrokeKind::Inside,
+            );
+        }
+        let mut list = ui.new_child(
+            UiBuilder::new()
+                .max_rect(body)
+                .id_salt(("file-rows", t.id))
+                .layout(Layout::top_down(Align::Min))
+                .accessibility_parent(list_id),
+        );
+        list.set_clip_rect(ui.clip_rect().intersect(body));
         list.spacing_mut().item_spacing.y = 0.;
         let query = f.search.to_lowercase();
         let items = f
@@ -799,6 +1035,12 @@ pub fn panel(
             .iter()
             .filter(|e| visible(e, f.hidden, &query))
             .collect::<Vec<_>>();
+        ui.ctx().accesskit_node_builder(list_id, |node| {
+            node.set_role(accesskit::Role::ListBox);
+            node.set_multiselectable();
+            node.set_size_of_set(items.len());
+            node.set_description("Use arrows to select, Enter to open, Shift+F10 for options or F6 for the terminal.");
+        });
         if items.is_empty() {
             list.weak(if f.listing.is_some() {
                 "  Reading folder…"
@@ -808,11 +1050,25 @@ pub fn panel(
                 "  Waiting for SFTP"
             });
         }
-        ScrollArea::vertical()
-            .id_salt(("file-scroll", &f.path))
+        let salt = ("file-scroll", &f.path);
+        let mut scroll = ScrollArea::vertical().id_salt(salt);
+        if reveal
+            && let Some(index) = items
+                .iter()
+                .position(|e| Some(&e.name) == f.selected.as_ref())
+        {
+            let id = list.make_persistent_id(Id::new(salt));
+            let offset = scroll_area::State::load(ui.ctx(), id)
+                .unwrap_or_default()
+                .offset
+                .y;
+            let top = index as f32 * ROW;
+            scroll = scroll.vertical_scroll_offset(offset.min(top).max(top + ROW - body.height()));
+        }
+        scroll
             .max_height(body.height())
             .auto_shrink([false, true])
-            .show_rows(&mut list, 33., items.len(), |ui, range| {
+            .show_rows(&mut list, ROW, items.len(), |ui, range| {
                 for i in range {
                     let e = items[i];
                     let sz = if e.is_link {
@@ -830,6 +1086,36 @@ pub fn panel(
                         &sz,
                         picked,
                     );
+                    r.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            ready && !e.is_link,
+                            picked,
+                            format!(
+                                "{} {}, {}",
+                                if e.is_dir { "Folder" } else { "File" },
+                                e.name,
+                                sz.trim()
+                            ),
+                        )
+                    });
+                    ui.ctx().accesskit_node_builder(r.id, |node| {
+                        node.set_role(accesskit::Role::ListBoxOption);
+                        node.clear_toggled();
+                        node.set_selected(picked);
+                        node.set_position_in_set(i + 1);
+                    });
+                    if list_focus && f.selected.as_ref() == Some(&e.name) {
+                        ui.ctx().accesskit_node_builder(list_id, |node| {
+                            node.set_active_descendant(r.id.value().into())
+                        });
+                        ui.painter().rect_stroke(
+                            r.rect.shrink(1.),
+                            2.,
+                            Stroke::new(1.0f32, ui.visuals().hyperlink_color),
+                            StrokeKind::Inside,
+                        );
+                    }
                     if e.is_link {
                         continue;
                     }
@@ -868,35 +1154,37 @@ pub fn panel(
                         stage_file = Some((e.name.clone(), true));
                     }
                     if ready {
-                        r.context_menu(|ui| {
-                            if ui
-                                .button(if picked && f.selection.len() > 1 {
-                                    "Download selection…"
-                                } else {
-                                    "Download…"
-                                })
-                                .clicked()
-                            {
-                                if !picked {
-                                    selected =
-                                        Some(Selection::One(e.name.clone(), Modifiers::NONE));
+                        Popup::context_menu(&r)
+                            .id(ui.make_persistent_id(("file-item", &f.path, &e.name)))
+                            .show(|ui| {
+                                if ui
+                                    .button(if picked && f.selection.len() > 1 {
+                                        "Download selection…"
+                                    } else {
+                                        "Download…"
+                                    })
+                                    .clicked()
+                                {
+                                    if !picked {
+                                        selected =
+                                            Some(Selection::One(e.name.clone(), Modifiers::NONE));
+                                    }
+                                    download = true;
+                                    ui.close();
                                 }
-                                download = true;
-                                ui.close();
-                            }
-                            if ui.button("Copy file").clicked() {
-                                stage_file = Some((e.name.clone(), false));
-                                ui.close();
-                            }
-                            if ui.button("Rename…").clicked() {
-                                request = Some(Request::Manage(Some(e.name.clone())));
-                                ui.close();
-                            }
-                            if ui.button("New folder…").clicked() {
-                                request = Some(Request::Manage(None));
-                                ui.close();
-                            }
-                        });
+                                if ui.button("Copy file").clicked() {
+                                    stage_file = Some((e.name.clone(), false));
+                                    ui.close();
+                                }
+                                if ui.button("Rename…").clicked() {
+                                    request = Some(Request::Manage(Some(e.name.clone())));
+                                    ui.close();
+                                }
+                                if ui.button("New folder…").clicked() {
+                                    request = Some(Request::Manage(None));
+                                    ui.close();
+                                }
+                            });
                     }
                 }
             });
@@ -911,10 +1199,7 @@ pub fn panel(
         *focused = true;
         ui.memory_mut(|m| m.stop_text_input());
     }
-    if *focused && ui.is_enabled() {
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
-            selected = Some(Selection::All);
-        }
+    if list_focus && !editing && ready {
         paste |= ui.input(|i| {
             i.events.iter().any(|e| match e {
                 Event::Paste(_) => true,

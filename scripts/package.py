@@ -1,5 +1,6 @@
 """Package the native Cargo build. CI sets TARGET, GITHUB_SHA and optional VERSION."""
 
+import hashlib
 import json
 import os
 import plistlib
@@ -68,6 +69,7 @@ def archive(target, version, release_dir, dist):
             raise ValueError("Expected a commit SHA")
         tag = f"snapshot-{sha[:12]}"
     name = f"hopterm-{tag}-{target}"
+    dist.mkdir(parents=True, exist_ok=True)
     ext = ".exe" if kind == "zip" else ""
     desktop = release_dir / f"hopterm{ext}"
     mcp = release_dir / f"hopterm-mcp{ext}"
@@ -81,14 +83,31 @@ def archive(target, version, release_dir, dist):
         (stage / "docs").mkdir()
         for file in ("LICENSE-MIT", "LICENSE-APACHE", "README.md", "design/hopterm.png",
                      "design/desktop.png", "design/light.png", "design/split.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
-                     "docs/transfers.md", "docs/resources.md", "docs/releases.md"):
+                     "docs/transfers.md", "docs/resources.md", "docs/releases.md",
+                     "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md",
+                     "docs/mobaxterm.md"):
             shutil.copyfile(ROOT / file, stage / file)
         shutil.copy2(mcp, stage)
         if target.endswith("-apple-darwin"):
             mac_bundle(stage, desktop, version)
         else:
             shutil.copy2(desktop, stage)
-        return shutil.make_archive(str(dist / name), kind, root_dir=tmp, base_dir=name)
+        portable = Path(shutil.make_archive(str(dist / name), kind, root_dir=tmp, base_dir=name))
+        if kind == "zip":
+            from windows_installer import build
+            installer = dist / f"{name}-setup.exe"
+        else:
+            from unix_installer import build
+            installer = dist / (name + (".dmg" if target.endswith("darwin") else ".deb"))
+        build(stage, installer, version)
+        checks = dist / f"{name}.sha256"
+        manifest = ""
+        for artifact in [portable, installer]:
+            if not artifact.is_file() or artifact.stat().st_size == 0:
+                raise RuntimeError(f"Empty package: {artifact.name}")
+            manifest += f"{hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}\n"
+        checks.write_bytes(manifest.encode("ascii"))
+        return manifest
 
 
 if __name__ == "__main__":

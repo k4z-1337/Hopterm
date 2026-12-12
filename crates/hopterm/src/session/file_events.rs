@@ -107,22 +107,25 @@ impl Harness {
     }
 
     fn ctrl_a(&mut self) {
-        let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        assert!(
+            self.key(Key::A, Modifiers::CTRL | Modifiers::COMMAND)
+                .is_none()
+        );
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> Option<files::Request> {
         let key = |pressed| Input::Key {
-            key: Key::A,
+            key,
             physical_key: None,
             pressed,
             repeat: false,
             modifiers,
         };
-        assert!(
-            self.run(RawInput {
-                events: vec![key(true), key(false)],
-                modifiers,
-                ..Default::default()
-            })
-            .is_none()
-        );
+        self.run(RawInput {
+            events: vec![key(true), key(false)],
+            modifiers,
+            ..Default::default()
+        })
     }
 
     fn drop_over_folder(&mut self) -> files::Review {
@@ -200,4 +203,99 @@ fn a_folder_change_invalidates_review_even_after_returning() {
     ui.directory(Listing::Follow, "/srv/app");
     assert!(review.submit(&mut ui.tab).is_err());
     assert!(ui.tab.files.jobs.is_empty());
+}
+
+#[test]
+fn folder_replaced_with_link_during_review_is_rejected() {
+    let mut ui = Harness::new();
+    let review = ui.drop_over_folder();
+    let mut entries = ui.tab.files.entries.clone();
+    entries[0].is_link = true;
+    ui.tab.files.listing = Some(Listing::Refresh);
+    ui.tab.event(Event::Directory {
+        path: "/srv/app".into(),
+        entries,
+    });
+    assert!(review.submit(&mut ui.tab).is_err());
+    assert!(ui.tab.files.jobs.is_empty());
+}
+
+#[test]
+fn navigation_skips_links_and_extends_visible_ranges_without_typing_in_the_shell() {
+    let mut ui = Harness::new();
+    ui.tab.files.entries[1].is_link = true;
+    ui.click(341., Modifiers::NONE);
+    ui.key(Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(
+        ui.tab.files.selection,
+        ["logs", "b.txt"].map(str::to_owned).into()
+    );
+    assert!(ui.terminal_bytes.is_empty());
+    ui.key(Key::End, Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("c.txt"));
+    let Some(files::Request::Manage(Some(name))) = ui.key(Key::F2, Modifiers::NONE) else {
+        panic!("expected rename")
+    };
+    assert_eq!(name, "c.txt");
+    ui.key(Key::Home, Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("logs"));
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert!(ui.tab.files.selection.is_empty());
+    assert!(matches!(
+        ui.key(Key::N, Modifiers::COMMAND),
+        Some(files::Request::Manage(None))
+    ));
+    assert!(ui.terminal_bytes.is_empty());
+}
+
+#[test]
+fn keyboard_path_and_filter_edits_do_not_select_files_or_leak_input() {
+    let mut ui = Harness::new();
+    ui.click(341., Modifiers::NONE);
+    ui.key(Key::L, Modifiers::COMMAND);
+    ui.run(RawInput {
+        events: vec![Input::Text("/unconfirmed".into())],
+        ..Default::default()
+    });
+    assert_eq!(ui.tab.files.edit, "/unconfirmed");
+    assert!(ui.terminal_bytes.is_empty());
+    ui.ctrl_a();
+    assert_eq!(ui.tab.files.selection.len(), 1);
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.tab.files.edit, "/srv/app");
+    ui.key(Key::F, Modifiers::COMMAND);
+    ui.run(RawInput {
+        events: vec![Input::Text(".txt".into())],
+        ..Default::default()
+    });
+    assert_eq!(ui.tab.files.search, ".txt");
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.ctrl_a();
+    assert_eq!(ui.tab.files.selection.len(), 3);
+    assert!(!ui.tab.files.selection.contains("logs"));
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert!(ui.tab.files.search.is_empty());
+    assert!(!ui.tab.files.options);
+}
+
+#[test]
+fn end_key_reveals_the_last_virtualized_row_for_clicking() {
+    let mut ui = Harness::new();
+    let entry = ui.tab.files.entries[1].clone();
+    ui.tab.files.entries = (0..100)
+        .map(|i| Entry {
+            name: format!("row-{i}"),
+            ..entry.clone()
+        })
+        .collect();
+    ui.click(341., Modifiers::NONE);
+    ui.key(Key::End, Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("row-99"));
+    ui.run(RawInput::default());
+    ui.click(625., Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("row-99"));
+    ui.key(Key::PageUp, Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("row-90"));
+    ui.key(Key::PageDown, Modifiers::NONE);
+    assert_eq!(ui.tab.files.selected.as_deref(), Some("row-99"));
 }
