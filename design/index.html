@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>HopTerm · Workspace preview</title>
+    <link rel="icon" href="hopterm.png" />
+    <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="classic.css" />
+    <script src="transfers.js" defer></script>
+    <script src="workspace.js" defer></script>
+  </head>
+  <body class="classic">
+    <div class="desktop">
+      <div class="caption">
+        <img src="hopterm.png" alt="" width="25" height="25" />
+        <strong>HopTerm</strong><span id="window-title"></span>
+        <div class="demo-tag">Offline preview</div>
+      </div>
+      <div class="menubar">
+        <div id="menus"></div>
+        <button class="quick" data-act="palette" data-icon="command">
+          Commands <kbd data-shortcut="K"></kbd>
+        </button>
+      </div>
+    </div>
+    <aside id="rail" aria-label="Workspace">
+      <header class="brand">
+        <img src="hopterm.png" alt="" width="33" height="33" /><span>HopTerm</span
+        ><span class="rail-label">Sessions</span>
+        <button data-act="rail" data-icon="rail" aria-label="Hide sidebar" title="Hide sidebar"></button>
+      </header>
+      <nav aria-label="Sidebar view">
+        <button data-act="hosts" data-icon="terminal">Terminal</button>
+        <button data-act="files" data-icon="folder">Files</button>
+      </nav>
+      <section id="browser" aria-label="Sidebar items"></section>
+      <footer>
+        <button data-act="backups" data-icon="cloud">
+          Backups<span class="end" id="backup-state">Off</span>
+        </button>
+        <button data-act="settings" data-icon="settings">
+          Settings<kbd class="end" data-shortcut=","></kbd>
+        </button>
+      </footer>
+    </aside>
+    <main>
+      <header class="topbar">
+        <button
+          id="show"
+          data-act="rail"
+          data-icon="rail"
+          aria-label="Show sidebar"
+          title="Show sidebar"
+        ></button>
+        <div id="tabs" aria-label="Sessions"></div>
+        <button data-act="switch" data-icon="add" aria-label="Open session" title="Open session"></button>
+        <div class="tools">
+          <button
+            data-act="split"
+            data-icon="split"
+            aria-label="Toggle split pane"
+            title="Split with another session"
+          ></button>
+          <button
+            class="palette"
+            data-act="palette"
+            data-icon="command"
+            aria-label="Command palette"
+            title="Command palette"
+          ></button>
+        </div>
+      </header>
+      <div id="panes"></div>
+      <section id="monitor" aria-label="Resources for focused session"></section>
+      <footer id="status"></footer>
+    </main>
+    <dialog aria-labelledby="dialog-title"><div id="sheet"></div></dialog>
+    <noscript>This offline design preview needs JavaScript.</noscript>
+  </body>
+</html>

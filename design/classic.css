@@ -1,0 +1,168 @@
+/* Classic draws on early desktop explorers. Keep the terminal independent of the frame. */
+.desktop,.rail-label {display:none}
+body:not(.classic) .group .toggle,body:not(.classic) .group svg{display:none}
+body:not(.classic) .group{margin:15px 0 0}
+.classic{
+  color-scheme:light;
+  --bg:#fff;--rail:#ebeff4;--lift:#e2e9f1;--soft:#d8e3f2;--edge:#b9c3d1;
+  --text:#17253b;--muted:#384960;--dim:#52647c;--mint:#057050;--tint:#d8f1e5;--blue:#1e5daa;--violet:#754eb4;--sand:#a25309;
+  --outset:inset 0 1px #fff,inset 1px 0 #ffffff91,0 1px 1px #1a365815;
+  --silver:linear-gradient(#f7f9fc,#e6ebf1);
+  --side:234px;--cap:67px;
+  padding-top:var(--cap);background:#e7ecf2;
+  font-family:"Segoe UI",Tahoma,system-ui,sans-serif;
+}
+.classic .desktop{display:block;position:absolute;inset:0 0 auto;height:var(--cap);z-index:4}
+.caption,.menubar,#menus{display:flex;align-items:center}
+.caption{
+  height:35px;color:#fff;font-size:14px;gap:9px;padding:0 13px 0 10px;
+  background:linear-gradient(90deg,#163875,#1c56a4 45%,#3679c6 81%,#245ca6);
+  box-shadow:inset 0 1px 0 #ffffff45,inset 0 -1px #163a78;
+}
+.caption strong{font-size:15px;font-weight:650;letter-spacing:-.2px}
+#window-title{white-space:pre;color:#ecf4ff}
+.demo-tag{margin-left:auto;color:#f0f6ff;font-size:12px}
+.menubar{height:32px;background:var(--silver);border-bottom:1px solid #adbaca;padding:0 6px;box-shadow:var(--outset);font-size:13px;justify-content:space-between}
+.menubox{position:relative}
+.menubar button{min-height:25px}
+.menubar button:hover,.menubar button[aria-expanded=true],#menu .option:hover{background:#cbdef8;border-radius:3px;box-shadow:inset 0 0 0 1px #8eafe2}
+#menu{position:absolute;z-index:3;top:26px;min-width:190px;padding:4px;background:#fbfcff;border:1px solid #a5b3c4;border-radius:4px;box-shadow:0 6px 14px #3045652c}
+#menu .option{min-height:33px}
+.quick{color:var(--muted);font-size:12px}
+.quick svg{height:14px}
+.classic button,.classic kbd,.classic .note,.classic select{border-radius:4px}
+.classic kbd{font-size:11px}
+.classic .brand{font-size:14px;letter-spacing:0;height:41px;padding:0 7px 0 15px}
+.classic .brand img,.classic .brand span:first-of-type,.classic .palette,.classic #status .demo{display:none}
+.classic .rail-label{display:inline}
+.classic #rail{background:linear-gradient(90deg,#eff2f7,#e3e9f0);border-right:1px solid #a9b5c6;box-shadow:inset -1px 0 #fff}
+.classic #rail nav{margin:0 11px 11px;border-radius:5px;background:transparent;border:0;padding:0;gap:5px}
+.classic nav button,.classic .secondary,.classic select{background:var(--silver);border:1px solid #abb8ca;box-shadow:var(--outset);color:#253b58}
+.classic nav button[aria-pressed=true]{background:#cddff7;border-color:#7b9fd1;color:#163f79;box-shadow:inset 0 1px 3px #263f6b26}
+.classic nav button:hover,.classic .secondary:hover{background:#d9e9ff;border-color:#7996bb}
+.classic #browser{margin:0 10px;display:flex;flex-direction:column;padding:0;gap:8px}
+.classic .search{margin:0;border-radius:4px;flex:none;height:31px;box-shadow:inset 0 1px 2px #1432611c;border-color:#b3bfd0}
+.classic #groups{background:#fcfdff;flex:1;overflow:auto;border:1px solid #b0bccb;box-shadow:inset 1px 1px 2px #1f3e691a,0 1px white;border-radius:3px;padding:5px 6px}
+.classic .group{
+  display:flex;width:100%;font-size:13.5px;font-weight:610;letter-spacing:0;color:#233b5e;
+  justify-content:flex-start;text-transform:none;margin:6px 0 1px;gap:7px;padding:0 5px;
+}
+.toggle{background:#fff;border:1px solid #909fb5;font:12px/10px var(--mono);width:12px;height:12px;color:#344d71}
+.classic svg:has(path[d^="M2 7V5"]){fill:#ffcf65;stroke:#b47b21;stroke-width:1.4;filter:drop-shadow(0 1px 0 #fff)}
+.classic .host{
+  margin:0 0 0 28px;width:calc(100% - 28px);position:relative;min-height:31px;
+  color:#283748;font-size:13.5px;gap:9px;border-radius:3px;padding-left:8px;
+}
+.classic .host:before{content:"";position:absolute;left:-18px;width:15px;bottom:50%;height:100%;border-left:1px dotted #8595ae;border-bottom:1px dotted #8595ae;pointer-events:none}
+.classic .host svg{color:#456489;fill:#c2ddfc}
+.classic .host.active,.classic .file.chosen{background:#dbeafe;color:#073e8d;box-shadow:inset 0 0 0 1px #a5c6f2}
+.classic .dot{background:#24ac74;box-shadow:inset 0 1px #14693e4d,0 0 0 1px #10705455,0 1px #fff}
+.classic #rail footer{border:0;gap:0;padding:7px 0 9px}
+.classic #rail footer button{font-size:13px;min-height:32px}
+.classic .topbar{height:41px;align-items:center;background:linear-gradient(#e8edf4,#d5dee9);box-shadow:inset 0 1px #fff;border-bottom:1px solid #9eacbe;padding:0 9px}
+.classic #tabs{align-items:flex-end;gap:3px;padding-top:5px}
+.classic .tab{background:linear-gradient(#f2f5fa,#d9e1ec);box-shadow:inset 0 1px white;border:1px solid #afbdcf;border-bottom:0;border-radius:6px 6px 0 0;padding:0 7px 0 13px;gap:3px;height:32px}
+.classic .tab button:first-child{min-width:99px;font-size:13px;min-height:29px}
+.classic .tab .close button{min-width:22px;min-height:22px}
+.classic .tab.current{background:#fcfdff;color:#142646;box-shadow:inset 0 3px #ffb137;border-color:#98a8c0;height:36px}
+.classic .tab.current button:first-child{font-weight:640}
+.classic .tools button[aria-pressed=true]{color:var(--blue);background:#d3e4fb;box-shadow:0 0 0 1px #91afd2}
+.classic #panes:has(.pane){
+  --bg:#0c111a;--rail:#111925;--mint:#71f5b4;--blue:#89baff;--violet:#c7a8ff;--sand:#ffca76;--text:#e5eaf3;--muted:#a4b3c8;--dim:#93a3bb;--edge:#324052;
+  color-scheme:dark;background:var(--bg);color:var(--text);
+  border-top:2px solid #344359;border-left:1px solid #344359;
+}
+.classic .pane{font-family:"Cascadia Mono",Consolas,monospace;line-height:1.49;padding:19px 25px}
+.classic .prompt:not(:first-child){margin-top:.9em}
+.classic #monitor{box-shadow:inset 0 1px #fff;background:linear-gradient(#f2f5f9 0,#e7ecf2 100%)}
+.classic #monitor header{height:39px;padding:0 15px}
+.classic .stats{padding:1px 0 14px}
+.classic .stat{padding:0 clamp(12px,1.35vw,26px);box-shadow:inset 1px 0 #ffffffa1}
+.classic .stat strong{font-size:21px;font-weight:600}
+.classic .stat .label{font-weight:570}
+.classic .stat .num{margin:0 0 5px}
+.classic .plot{height:48px;border:1px solid #354655;outline:1px solid white;border-radius:2px;background:#101923}
+.classic .gridlines{stroke:#274052;stroke-width:1}
+.classic .stat:nth-child(1) .plot{--ink:#65f2ac}
+.classic .stat:nth-child(2) .plot{--ink:#73c1ff}
+.classic .stat:nth-child(3) .plot{--ink:#c1a1ff}
+.classic .stat:nth-child(4) .plot{--ink:#ffca69}
+.classic #status{padding:0 13px;min-height:29px;gap:0;background:linear-gradient(#e7edf4,#dae2ec);box-shadow:inset 0 1px white}
+.classic #status span{border-right:1px solid #b2bed0;box-shadow:1px 0 #fff;padding:0 14px}
+.classic #status .right{border:0;box-shadow:none;padding:0 6px}
+.classic .compact .compact-values{display:contents}
+.classic .explorer{background:#f6f8fb;padding:18px;gap:13px}
+.classic .tree,.classic .transfers{border-radius:5px;background:#fff}
+.classic .tree-head{background:var(--silver);box-shadow:var(--outset);padding:9px 12px;border-bottom:1px solid var(--edge)}
+.classic .tree .path{border-bottom:1px solid #ccd6e2;padding:4px 8px;background:#f7f9fc}
+.classic .file{min-height:33px}
+.classic dialog{background:#f4f7fb;border-radius:9px;box-shadow:0 24px 80px #06204266}
+.classic .primary{background:#1b5ba8;color:white}
+.classic .primary:hover:enabled{background:#164993;color:white}
+.classic .file .dim svg{fill:#d9ecff;stroke:#54769b}
+@media(max-width:1080px){
+ .classic{--side:210px}.classic .stat .num{font-size:11px;gap:3px}.classic .stat strong{font-size:18px}
+ .classic .tab button:first-child{min-width:77px}
+}
+@media(max-width:850px){
+ .classic #rail{top:var(--cap)}
+ .classic .stat .num{font-size:11px}
+}
+@media(max-width:660px){
+ .classic .quick{display:none}.classic .pane{padding:16px}.caption{gap:6px;font-size:12px}
+ .classic .demo-tag{font-size:10px}.classic .stat .num{font-size:10px}.classic .stat strong{font-size:16px}
+ .classic .stat .label{font-size:12px}.classic .stats{padding-bottom:10px;gap:9px 0}.classic .plot{height:26px}
+ .classic #status .right{display:flex}.classic .tab{padding:0 4px 0 10px}.classic .tree-head{padding:5px 11px}
+ .classic .explorer{padding:12px}
+}
+@media(max-height:680px){
+ .classic .plot{height:25px}
+}
+
+
+/* A low, docked monitor with stable units and an inset capacity meter. */
+.classic .pane{font-family:Consolas,"Cascadia Mono",monospace;font-size:calc(var(--size) + 1px);line-height:1.47}
+.classic .line:has(.mint:first-child){margin-top:3px}
+.classic .measure{display:flex;align-items:baseline;justify-content:space-between;gap:3px}
+.classic .measure .num{font-family:var(--mono);font-size:12px;gap:5px}
+.classic .measure strong{font-size:13px;letter-spacing:0;font-weight:530}
+.classic .stat{padding:0 17px}
+.classic .stat .plot{height:39px}
+.classic .stat .meter{--ink:#7ebdff;--edge:#263b50}
+.classic #monitor header{height:34px}
+.classic #monitor .stats{padding:0 0 11px}
+.classic .host::before{height:24px}
+.classic .group .toggle{z-index:1}
+.classic .group[aria-expanded=true] .toggle{color:transparent;position:relative}
+.classic .group[aria-expanded=true] .toggle:after{content:"";position:absolute;left:2px;right:2px;top:4px;height:1px;background:#3e5882}
+.classic .group+ .host:before{height:19px}
+.classic .host:has(+.host):after{content:"";border-left:1px dotted #8595ae;position:absolute;left:-18px;top:50%;height:50%}
+.classic .host+.host:before{height:50%}
+.classic .measure .label{letter-spacing:.15px}
+.classic .stat:last-child .num span{font-size:11px}
+.classic .tab button:first-child{min-width:85px}
+.classic .quick svg{display:none}
+.classic #tabs .close{display:inline-grid}
+@media(max-width:1180px){
+  .classic .stat{padding:0 12px}
+  .classic .stat:last-child .label{display:none}
+  .classic .measure .num{font-size:11px}
+}
+@media(max-width:990px){
+  .classic .stat{padding:0 9px}
+  .classic .stat .num span{font-size:10px}
+  .classic .stat:last-child .num span{font-size:10px}
+}
+@media(max-width:660px){
+ .classic .pane{font-size:var(--size)}
+ .classic .stat .plot{height:24px}
+ .classic .stat .num strong{font-size:12px}
+ .classic .stat .num{gap:2px}
+ .classic .stat .label{font-size:11px}
+ .compact .compact-values span:nth-child(n+3){display:none}
+ .classic .stat .num span{font-size:9px}
+}
+@media(max-width:375px){
+ .classic .stat .num span{display:none}
+ #window-title{font-size:11px}
+}

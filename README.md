@@ -1,0 +1,59 @@
+<p align="center">
+  <img src="design/hopterm.png" alt="HopTerm frog with a terminal prompt" width="88" height="88">
+</p>
+
+<h1 align="center">HopTerm</h1>
+<p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
+<p align="center">
+  <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
+  &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">Feature research</a> · <a href="docs/architecture.md">Rust architecture</a>
+</p>
+
+HopTerm is an open-source desktop terminal project for people who work across several servers. Open a host, inspect its load and copy a file without losing your place in the shell.
+
+**Early development.** The Rust resource library works today. The screens below are an interactive design study with sample data. The desktop client, SSH connections, real file transfers and backup service are still in development planning. There is no desktop download yet.
+
+![Classic workspace with a session tree, an SSH terminal and per-host resource graphs](design/terminal.png)
+
+## Try the workspace
+
+Download the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/heads/main.zip) and extract it, or clone the repository. Open [design/index.html](design/index.html) from the extracted folder in a browser. No server or dependencies are required.
+
+- **Switch machines.** Select a host in the tree or press `/` and type its name. Split the terminal and click either side. The resource strip follows your focus.
+- **Move a sample file.** Select **Files**. Drag `release.zip` to the remote pane, then drag `server.log` back. Try `config.toml` to see how an existing file is handled. Upload and Download buttons perform the same operations.
+- **Change the look.** Choose **Settings** for Classic, Midnight or Light. Collapse the graphs to leave more room for output.
+- **Review a backup.** Choose **Backups**. Passwords start unchecked. The preview never connects, asks for secrets or reads real files. Reload to reset it.
+
+![Explorer with local and remote folders, a completed download and an upload in progress](design/explorer.png)
+
+## Run the Rust code
+
+Install [stable Rust](https://rustup.rs/) and run these commands from the checkout.
+
+```sh
+cargo test --locked --workspace
+cargo run --release --locked -p hopterm-resources --example measure
+```
+
+[hopterm-resources](crates/hopterm-resources) has no external dependencies. It calculates CPU, RAM, disk usage and network rates from Linux samples. Tests exercise counter resets, invalid input, missing values and interface changes. Linux also reads its own kernel counters. The example measures parsing and calculation in memory.
+
+## What comes next
+
+| Work | What we want people to be able to do |
+| --- | --- |
+| [Native terminal](docs/architecture.md) | Open a local shell offline. Connect over SSH, verify the host and switch tabs without dropping input. |
+| [Live resources](docs/resources.md) | Read CPU, RAM, root disk and network rates for the focused SSH host. Pause collection when hidden. |
+| [File explorer](docs/transfers.md) | Transfer files and folders both ways, see the destination before dropping and recover safely from interruptions. |
+| [Optional backups](docs/backup.md) | Run a small service on a private server. Restore encrypted settings, host profiles and selected passwords on a new computer. |
+
+The [feature inventory](docs/mobaxterm.md) maps 57 MobaXterm workflows to HopTerm priorities. The [roadmap](docs/roadmap.md) sets out what must work before each release. The desktop will be written in Rust. The browser study stays separate from the application.
+
+## Contributing
+
+Start with the [build and test guide](docs/releases.md). CI targets Windows x64, Linux x64 and both Apple Silicon and Intel Macs. Future prereleases go through a manual draft and a clean-machine review.
+
+[Open an issue](https://github.com/mclol0/Hopterm/issues/new) with your OS, steps to reproduce, expected result and actual result. Use sample hostnames and files. Remove credentials, private keys, terminal history and identifying server details before posting.
+
+## License
+
+Use HopTerm under either the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
