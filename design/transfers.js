@@ -131,7 +131,13 @@ const Files = (() => {
     if (!items.length) return Array.from(data.files || []).map((file) => ({ file }));
     return items.map((item) => {
       const entry = item.webkitGetAsEntry?.();
-      return entry?.isDirectory ? { entry } : { file: item.getAsFile() };
+      // Request the handle before leaving the drop event. File URLs can
+      // reject legacy directory reads even when a modern handle works.
+      if (entry?.isDirectory) {
+        const handle = item.getAsFileSystemHandle?.().catch(() => null);
+        return { entry, handle };
+      }
+      return { file: item.getAsFile() };
     });
   }
   async function collect(entries, valid) {
@@ -141,8 +147,17 @@ const Files = (() => {
       if (!valid()) throw Error("Destination changed. Try again.");
       if (--remaining < 0 || depth > 24) throw Error("Preview limit reached. Choose fewer files.");
       const entry = item.entry;
-      const name = entry?.name ?? item.file?.name;
+      const handle = item.handle && (await item.handle);
+      const name = handle?.name ?? entry?.name ?? item.file?.name;
       if (!validName(name)) throw Error("Unsupported filename or clipboard item.");
+      if (handle?.kind === "directory") {
+        const result = Remote.folder(name);
+        for await (const child of handle.values()) {
+          result.children.push(await read({ handle: child }, depth + 1));
+        }
+        return result;
+      }
+      if (handle?.kind === "file") return { name, blob: await handle.getFile() };
       if (!entry?.isDirectory) {
         const blob = item.file || (await new Promise((ok, fail) => entry.file(ok, fail)));
         return { name, blob };

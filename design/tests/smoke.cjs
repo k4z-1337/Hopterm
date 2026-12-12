@@ -263,6 +263,47 @@ async function checkWorkspace(page) {
 
   console.log("PASS terminal and file explorer at 11 widths");
 }
+// Exercise Chromium's external drop path as well as in-page DataTransfer mocks.
+// The fixtures contain no user data and exist only for this test.
+async function checkExternalDirectory(context) {
+  const fs = require("node:fs/promises");
+  // System temp folders can be inside protected application-data directories.
+  const tmp = await fs.mkdtemp(path.join(process.env.HOPTERM_TEST_TMP || __dirname, "hopterm-drop-"));
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  try {
+    const root = path.join(tmp, "example");
+    const folder = path.join(root, "folder with spaces");
+    const bytes = Buffer.from([0, 1, 127, 128, 222, 255, 0, 10]);
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, "file £.bin"), bytes);
+    await fs.writeFile(path.join(root, "zero.txt"), "");
+    await page.goto(entry);
+    const client = await context.newCDPSession(page);
+    const box = await page.locator(".items").boundingBox();
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+      await client.send("Input.dispatchDragEvent", {
+        type,
+        x: box.x + 80,
+        y: box.y + box.height - 12,
+        data: { items: [], files: [root], dragOperationsMask: 1 },
+      });
+    }
+    await page.locator('[data-name="example"]').click();
+    assert.equal(await page.locator('[data-name="zero.txt"]').count(), 1);
+    await page.locator('[data-name="folder with spaces"]').click();
+    await page.locator('[data-name="file £.bin"]').click();
+    const pending = page.waitForEvent("download");
+    await page.locator("[data-download]").click();
+    const file = await pending;
+    assert.deepEqual(await fs.readFile(await file.path()), bytes);
+    await file.delete();
+    console.log("PASS external directory drop, nested and empty files, Unicode and downloaded bytes");
+  } finally {
+    await page.close();
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
 async function main() {
   const browser = await chromium.launch({
     ...(chrome ? { executablePath: chrome } : { channel: "chrome" }),
@@ -292,6 +333,7 @@ async function main() {
     try {
       await exercise(page);
       await page.close();
+      await checkExternalDirectory(context);
       const workspace = await context.newPage();
       workspace.setDefaultTimeout(5500);
       await checkWorkspace(workspace);
