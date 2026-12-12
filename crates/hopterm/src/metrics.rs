@@ -267,9 +267,7 @@ fn button(ui: &Ui, center: Pos2, kind: &str, help: &str) -> bool {
         .on_hover_text(help);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), help));
     let p = ui.painter();
-    if response.hovered() || response.has_focus() {
-        p.rect_filled(r, 3., ui.visuals().widgets.hovered.bg_fill);
-    }
+    let center = hopterm_ui::face(ui, r, &response, hopterm_ui::Face::Toolbar, true).center();
     let stroke = Stroke::new(1.3_f32, muted(ui));
     match kind {
         "pause" => {

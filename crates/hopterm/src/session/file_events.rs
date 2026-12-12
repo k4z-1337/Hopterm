@@ -152,6 +152,51 @@ impl Harness {
 }
 
 #[test]
+fn upload_save_warning_survives_throttling_until_progress_is_persisted() {
+    use crate::uploads::Journal;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    let mut tab = Harness::new().tab;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("report");
+    fs::write(&source, b"data").unwrap();
+    let journal = Journal::open(dir.path()).unwrap();
+    tab.journal = Some(journal.clone());
+    tab.recover_uploads = true;
+    let id = tab.transfer(Direction::Upload, source, "/srv/app/report".into());
+    let progress = |bytes| Event::Transfer {
+        id,
+        bytes,
+        done: false,
+        error: None,
+    };
+
+    // Force a real replacement failure, then restore the previous receipt.
+    let db = dir.path().join("pending-uploads.json");
+    let saved = dir.path().join("previous");
+    fs::rename(&db, &saved).unwrap();
+    fs::create_dir(&db).unwrap();
+    tab.event(progress(1));
+    let warning = tab.files.jobs[0].recovery_warning.unwrap();
+    fs::remove_dir(&db).unwrap();
+    fs::rename(saved, db).unwrap();
+
+    journal.set_last_write_for_test(Instant::now());
+    tab.event(progress(2));
+    assert_eq!(tab.files.jobs[0].recovery_warning, Some(warning));
+    assert_eq!(Journal::open(dir.path()).unwrap().all()[0].bytes, 0);
+
+    journal.set_last_write_for_test(Instant::now() - Duration::from_secs(4));
+    tab.event(progress(3));
+    assert!(!tab.files.jobs[0].done);
+    assert!(tab.files.jobs[0].recovery_warning.is_none());
+    assert_eq!(Journal::open(dir.path()).unwrap().all()[0].bytes, 3);
+}
+
+#[test]
 fn file_shortcuts_follow_keyboard_focus() {
     let mut ui = Harness::new();
     ui.ctrl_a();

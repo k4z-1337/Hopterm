@@ -1,12 +1,13 @@
 [package]
 name = "hopterm"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2024"
 license.workspace = true
 publish = false
 description = "Native SSH terminal, server explorer and resource monitor"
 
 [dependencies]
+hopterm-ui = { path = "../hopterm-ui" }
 hopterm-terminal = { path = "../hopterm-terminal" }
 hopterm-ssh = { path = "../hopterm-ssh" }
 hopterm-backup = { path = "../hopterm-backup", default-features = false }

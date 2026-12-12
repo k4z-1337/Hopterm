@@ -13,7 +13,7 @@ HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a loc
 
 ![HopTerm on Windows with an SSH terminal, the server’s current folder and live resource charts](design/desktop.png)
 
-*Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png)
+*Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
 **Desktop 1.0 release candidate** · [Install or upgrade](docs/compatibility.md) · [Download a CI build](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml)
 

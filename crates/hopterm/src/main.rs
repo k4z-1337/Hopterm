@@ -582,7 +582,7 @@ impl eframe::App for App {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("HopTerm");
                 ui.label(reason);
-                if ui.button("Close window").clicked() {
+                if ui.add(hopterm_ui::Button::new("Close window")).clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             });

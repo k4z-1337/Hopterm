@@ -7,7 +7,10 @@ use alacritty_terminal::{
     selection::{Selection, SelectionType},
     term::search::RegexSearch,
 };
-use egui::{Align2, Area, Frame, Key, Modifiers, Order, Response, TextEdit, Ui};
+use egui::{
+    Align, Align2, Area, Frame, Key, Margin, Modifiers, Order, Response, TextEdit, Ui, vec2,
+};
+use hopterm_ui::{Button, Icon};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -72,10 +75,21 @@ impl Terminal {
             .pivot(Align2::RIGHT_TOP)
             .constrain_to(response.rect)
             .show(ui.ctx(), |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.;
-                        let width = (response.rect.width() - 122.).clamp(72., 230.);
+                let popup = Frame::popup(ui.style());
+                let width = (response.rect.width() - popup.total_margin().sum().x).clamp(36., 332.);
+                popup.show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing = vec2(4., 4.);
+                    // In a narrow split put the controls below the field.
+                    // Account for the input's own margins separately.
+                    let controls = 3. * (26. + ui.spacing().item_spacing.x) + 2.; // pixel rounding
+                    let field_width = if width >= controls + 120. {
+                        width - controls
+                    } else {
+                        width
+                    };
+                    let margin = Margin::symmetric(6, 4);
+                    ui.horizontal_wrapped(|ui| {
                         if search.focus && ui.is_enabled() && !ui.is_sizing_pass() {
                             ui.memory_mut(|m| m.request_focus(field));
                             search.focus = false;
@@ -83,7 +97,10 @@ impl Terminal {
                         let edit = ui.add(
                             TextEdit::singleline(&mut search.query)
                                 .id(field)
-                                .desired_width(width)
+                                .margin(margin)
+                                .min_size(vec2(0., 26.))
+                                .vertical_align(Align::Center)
+                                .desired_width(field_width - margin.sum().x)
                                 .char_limit(128)
                                 .hint_text("Find in terminal"),
                         );
@@ -93,20 +110,23 @@ impl Terminal {
                             search.pending = Some(Instant::now() + Duration::from_millis(100));
                         }
                         if ui
-                            .button("↑")
-                            .on_hover_text("Older match (Enter)")
+                            .add(Button::icon(Icon::Up, "Previous match"))
+                            .on_hover_text("Previous match (Enter)")
                             .clicked()
                         {
                             step = Some(Direction::Left);
                         }
                         if ui
-                            .button("↓")
-                            .on_hover_text("Newer match (Shift+Enter)")
+                            .add(Button::icon(Icon::Down, "Next match"))
+                            .on_hover_text("Next match (Shift+Enter)")
                             .clicked()
                         {
                             step = Some(Direction::Right);
                         }
-                        close |= ui.button("×").on_hover_text("Close (Esc)").clicked();
+                        close |= ui
+                            .add(Button::icon(Icon::Close, "Close search"))
+                            .on_hover_text("Close (Esc)")
+                            .clicked();
                         if step.is_some() {
                             edit.request_focus();
                         }
@@ -179,5 +199,40 @@ impl Terminal {
         selection.update(*hit.end(), Side::Right);
         self.term.selection = Some(selection);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{CentralPanel, Context, Id, Rect, Sense};
+
+    #[test]
+    fn find_controls_wrap_inside_narrow_splits_and_unwrap_on_resize() {
+        let ctx = Context::default();
+        let mut term = Terminal::new(40, 8);
+        term.open_search();
+        for (width, stacked) in [(384., false), (158., true), (256., false)] {
+            let mut pane = Rect::NOTHING;
+            let mut id = Id::NULL;
+            // Let the foreground area settle after the pane changes size.
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        let (_, response) =
+                            ui.allocate_exact_size(vec2(width, 120.), Sense::click());
+                        id = response.id.with("find");
+                        pane = response.rect;
+                        term.find_bar(ui, &response);
+                    });
+                });
+            }
+            let bar = ctx.memory(|m| m.area_rect(id)).unwrap();
+            assert!(
+                pane.expand(1.).contains_rect(bar),
+                "{bar:?} outside {pane:?}"
+            );
+            assert_eq!(bar.height() > 54., stacked, "unexpected layout {bar:?}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     App, Command, Profile, State,
-    backup::{Backup, secret_field},
+    backup::{Backup, BackupView, secret_field},
     files,
     model::*,
     session::Remember,
@@ -175,7 +175,7 @@ fn warn(ui: &mut Ui, text: &str) {
     }
 }
 fn cancel(ui: &mut Ui) -> bool {
-    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+    ui.add(ActionButton::new("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape))
 }
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
@@ -185,7 +185,7 @@ impl App {
         let popup = Frame::window(&ctx.style())
             .inner_margin(16)
             .corner_radius(6.);
-        let action = Modal::new(Id::new("hopterm-modal"))
+        let action = Modal::new(Id::new(("hopterm-modal", std::mem::discriminant(&dialog))))
             .frame(popup)
             .show(ctx, |ui| {
                 ui.set_width(
@@ -196,8 +196,12 @@ impl App {
                     },
                 );
                 ui.spacing_mut().item_spacing.y = 8.;
+                // Recompute available height on every pass. A shorter previous dialog
+                // must not cap the viewport when options reveal additional fields.
+                let height = (ctx.content_rect().height() - 72.).max(200.);
+                ui.set_max_height(height);
                 ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 72.).max(200.))
+                    .max_height(height)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         self.contents(ui, &mut dialog)
@@ -291,37 +295,43 @@ impl App {
                 ui.label("Server path");
                 ui.monospace(&j.remote);
                 ui.weak("Copy again from the beginning. If the destination exists, the copy will stop without overwriting it.");
-                if !t.trusted(&self.work) {
+                let trusted = t.trusted(&self.work);
+                if !trusted {
                     warn(ui, "Host trust changed. Reconnect before retrying.");
-                } else if t.files.count() < 64 && primary(ui, "Retry").clicked() {
-                    t.retry(j.id);
-                    return Action::Close;
                 }
-                if cancel(ui) {
-                    return Action::Show(Dialog::Transfers);
-                }
-                Action::Stay
+                ui.horizontal_wrapped(|ui| {
+                    if trusted
+                        && t.files.count() < 64
+                        && confirm(ui, "Retry", Icon::Refresh).clicked()
+                    {
+                        t.retry(*job);
+                        return Action::Close;
+                    }
+                    if cancel(ui) {
+                        return Action::Show(Dialog::Transfers);
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Editor(e) => self.editor(ui, e),
             Dialog::Master(m) => self.master(ui, m),
             Dialog::Settings => self.settings(ui),
-            Dialog::Backup(b) => {
-                if b.show(
-                    ui,
-                    &mut self.work,
-                    &mut self.vault,
-                    self.tabs.get(self.active),
-                    self.store.as_ref(),
-                ) {
+            Dialog::Backup(b) => match b.show(
+                ui,
+                &mut self.work,
+                &mut self.vault,
+                self.tabs.get(self.active),
+                self.store.as_ref(),
+            ) {
+                BackupView::Imported => {
                     style(ctx, self.work.settings.theme);
                     self.tell("Backup imported. Review restored profiles before connecting.");
-                    return Action::Close;
+                    Action::Close
                 }
-                if !b.busy() && ui.button("Close").clicked() {
-                    return Action::Close;
-                }
-                Action::Stay
-            }
+                BackupView::Close => Action::Close,
+                BackupView::Stay => Action::Stay,
+            },
             Dialog::Trust(i) => {
                 let t = &self.tabs[*i];
                 let Some((alg, key)) = &t.challenge else {
@@ -346,15 +356,18 @@ impl App {
                         "This key differs from the saved password’s server. Authentication is blocked.",
                     )
                 }
-                if !mismatch && primary(ui, "Trust and connect").clicked() {
-                    self.authenticate(*i, true);
-                    return Action::Close;
-                }
-                if cancel(ui) {
-                    self.authenticate(*i, false);
-                    return Action::Close;
-                }
-                Action::Stay
+                ui.horizontal_wrapped(|ui| {
+                    if !mismatch && confirm(ui, "Trust and connect", Icon::Lock).clicked() {
+                        self.authenticate(*i, true);
+                        return Action::Close;
+                    }
+                    if cancel(ui) {
+                        self.authenticate(*i, false);
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Close(i) => {
                 let t = &self.tabs[*i];
@@ -366,14 +379,17 @@ impl App {
                 if t.files.jobs.iter().any(|j| !j.done && j.token.is_some()) {
                     ui.label("Open Transfers to continue individual uploads after reconnecting.");
                 }
-                if primary(ui, "Close session").clicked() {
-                    self.close_tab(*i, ctx);
-                    return Action::Close;
-                }
-                if cancel(ui) {
-                    return Action::Close;
-                }
-                Action::Stay
+                ui.horizontal_wrapped(|ui| {
+                    if danger(ui, "Close session").clicked() {
+                        self.close_tab(*i, ctx);
+                        return Action::Close;
+                    }
+                    if cancel(ui) {
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Quit => {
                 ui.heading("Disconnect and quit?");
@@ -385,55 +401,64 @@ impl App {
                 {
                     ui.label("HopTerm will ask about unfinished file uploads on your next launch. Downloads and folder transfers must be restarted.");
                 }
-                if primary(ui, "Quit HopTerm").clicked() {
-                    for tab in &self.tabs {
-                        tab.checkpoint();
+                ui.horizontal_wrapped(|ui| {
+                    if danger(ui, "Quit HopTerm").clicked() {
+                        for tab in &self.tabs {
+                            tab.checkpoint();
+                        }
+                        self.quit = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        return Action::Close;
                     }
-                    self.quit = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                    return Action::Close;
-                }
-                if cancel(ui) {
-                    return Action::Close;
-                }
-                Action::Stay
+                    if cancel(ui) {
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Remove(id) => {
                 ui.heading("Remove saved connection?");
                 ui.label(
                     "This also removes its stored login password. Open sessions stay connected.",
                 );
-                if primary(ui, "Remove").clicked() {
-                    if let Some(store) = &self.store {
-                        match store.remove_profile(&mut self.work, *id) {
-                            Ok(None) => {}
-                            Ok(Some(warning)) | Err(warning) => self.tell(warning),
+                ui.horizontal_wrapped(|ui| {
+                    if danger(ui, "Remove").clicked() {
+                        if let Some(store) = &self.store {
+                            match store.remove_profile(&mut self.work, *id) {
+                                Ok(None) => {}
+                                Ok(Some(warning)) | Err(warning) => self.tell(warning),
+                            }
                         }
+                        return Action::Close;
                     }
-                    return Action::Close;
-                }
-                if cancel(ui) {
-                    return Action::Close;
-                }
-                Action::Stay
+                    if cancel(ui) {
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Forget(endpoint) => {
                 ui.heading("Forget trusted host key?");
                 ui.monospace(&*endpoint);
                 ui.label("Verify the replacement fingerprint independently before reconnecting. Saved passwords remain bound to the original key.");
-                if primary(ui, "Forget key").clicked() {
-                    if let Some(hash) = self.work.trust.remove(endpoint)
-                        && let Err(e) = self.persist()
-                    {
-                        self.work.trust.insert(endpoint.clone(), hash);
-                        self.tell(e);
+                ui.horizontal_wrapped(|ui| {
+                    if danger(ui, "Forget key").clicked() {
+                        if let Some(hash) = self.work.trust.remove(endpoint)
+                            && let Err(e) = self.persist()
+                        {
+                            self.work.trust.insert(endpoint.clone(), hash);
+                            self.tell(e);
+                        }
+                        return Action::Close;
                     }
-                    return Action::Close;
-                }
-                if cancel(ui) {
-                    return Action::Close;
-                }
-                Action::Stay
+                    if cancel(ui) {
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Manage {
                 tab,
@@ -454,10 +479,16 @@ impl App {
                 ui.monospace(&*path);
                 ui.add(
                     TextEdit::singleline(value)
+                        .margin(Margin::symmetric(6, 5))
                         .desired_width(f32::INFINITY)
                         .hint_text("Name"),
                 );
-                if primary(ui, "Apply").clicked() {
+                let (apply, cancelled) = ui
+                    .horizontal_wrapped(|ui| {
+                        (confirm(ui, "Apply", Icon::Check).clicked(), cancel(ui))
+                    })
+                    .inner;
+                if apply {
                     if value.is_empty()
                         || value.contains(['/', '\\'])
                         || value.contains(char::is_control)
@@ -477,7 +508,7 @@ impl App {
                     });
                     return Action::Close;
                 }
-                if cancel(ui) {
+                if cancelled {
                     return Action::Close;
                 }
                 Action::Stay
@@ -502,20 +533,23 @@ impl App {
                 ui.weak("Existing names are skipped with an error. No files will be overwritten.");
                 let tab = &mut self.tabs[self.active];
                 if tab.journal.is_some() {
-                    ui.checkbox(track, "Offer to resume interrupted file uploads");
+                    check(ui, track, "Offer to resume interrupted file uploads");
                     if *track {
                         ui.weak("Keeps paths and progress on this computer and a hidden partial on the server. Folders restart from the beginning.");
                     }
                 } else {
                     warn(ui, "Upload recovery is unavailable for this workspace.");
                 }
-                if primary(ui, "Upload").clicked() {
-                    return Action::AcceptUpload;
-                }
-                if cancel(ui) {
-                    return Action::Close;
-                }
-                Action::Stay
+                ui.horizontal_wrapped(|ui| {
+                    if confirm(ui, "Upload", Icon::Upload).clicked() {
+                        return Action::AcceptUpload;
+                    }
+                    if cancel(ui) {
+                        return Action::Close;
+                    }
+                    Action::Stay
+                })
+                .inner
             }
             Dialog::Transfers => self.transfers(ui),
             Dialog::Recover(remove) => self.recovery(ui, remove),
@@ -533,24 +567,32 @@ impl App {
         ui.horizontal(|ui| {
             let host = ui.add(
                 TextEdit::singleline(&mut a.host)
-                    .desired_width(282.)
+                    .margin(Margin::symmetric(6, 5))
+                    .desired_width((ui.available_width() - 107.).max(155.))
                     .hint_text("Host or IP address"),
             );
             if e.first && a.host.is_empty() {
                 host.request_focus();
             }
             ui.label("Port");
-            ui.add(DragValue::new(&mut a.port).range(1..=65535));
+            ui.add_sized([54., 27.], DragValue::new(&mut a.port).range(1..=65535));
         });
         ui.add(
             TextEdit::singleline(&mut a.user)
+                .margin(Margin::symmetric(6, 5))
                 .desired_width(f32::INFINITY)
                 .hint_text("Username"),
         );
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut a.method, Method::Agent, "SSH agent");
-            ui.selectable_value(&mut a.method, Method::Key, "Key file");
-            ui.selectable_value(&mut a.method, Method::Password, "Password");
+        ui.horizontal_wrapped(|ui| {
+            choice(
+                ui,
+                &mut a.method,
+                Method::Agent,
+                "SSH agent",
+                Icon::Terminal,
+            );
+            choice(ui, &mut a.method, Method::Key, "Key file", Icon::Key);
+            choice(ui, &mut a.method, Method::Password, "Password", Icon::Lock);
         });
         if previous != a.method {
             // An unlock passphrase must never become a password on a different auth method.
@@ -567,10 +609,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut e.path)
+                            .margin(Margin::symmetric(6, 5))
                             .hint_text("Private key path")
                             .desired_width(305.),
                     );
-                    if ui.button("Browse…").clicked()
+                    if action_button(ui, "Browse…", Icon::Folder).clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
                         e.path = path.display().to_string();
@@ -597,9 +640,21 @@ impl App {
                 if e.save {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Save login");
-                        ui.selectable_value(&mut e.remember, Remember::Never, "Ask each time");
-                        ui.selectable_value(&mut e.remember, Remember::System, "System keychain");
-                        ui.selectable_value(&mut e.remember, Remember::Vault, "Vault");
+                        choice(
+                            ui,
+                            &mut e.remember,
+                            Remember::Never,
+                            "Ask each time",
+                            Icon::Terminal,
+                        );
+                        choice(
+                            ui,
+                            &mut e.remember,
+                            Remember::System,
+                            "System keychain",
+                            Icon::Key,
+                        );
+                        choice(ui, &mut e.remember, Remember::Vault, "Vault", Icon::Lock);
                     });
                     if !self.unlocked {
                         setup = ui
@@ -610,29 +665,32 @@ impl App {
                             })
                             .clicked();
                     }
-                    if saved && ui.button("Forget saved password").clicked() {
+                    if saved && ui.add(ActionButton::new("Forget saved password")).clicked() {
                         e.profile.credential = None;
                     }
                 }
             }
         }
         rule(ui);
-        ui.checkbox(&mut a.bash,"Bash integration for automatic folder tracking").on_hover_text("Start interactive Bash with a temporary prompt hook. Turn off to use the account’s default shell.");
-        ui.checkbox(
+        check(ui,&mut a.bash,"Bash integration for automatic folder tracking").on_hover_text("Start interactive Bash with a temporary prompt hook. Turn off to use the account’s default shell.");
+        check(
+            ui,
             &mut a.monitor,
             "Monitor Linux CPU, memory, disk and network",
         );
-        ui.checkbox(&mut e.save, "Save connection profile");
+        check(ui, &mut e.save, "Save connection profile");
         if e.save {
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut a.name)
+                        .margin(Margin::symmetric(6, 5))
                         .desired_width(212.)
                         .hint_text("Display name"),
                 );
                 ui.add(
                     TextEdit::singleline(&mut a.group)
-                        .desired_width(177.)
+                        .margin(Margin::symmetric(6, 5))
+                        .desired_width((ui.available_width() - 12.).max(80.))
                         .hint_text("Group"),
                 );
             });
@@ -652,14 +710,15 @@ impl App {
             }));
         }
         let mut action = Action::Stay;
-        ui.horizontal(|ui| {
-            if primary(ui, "Connect").clicked() {
+        rule(ui);
+        ui.horizontal_wrapped(|ui| {
+            if confirm(ui, "Connect", Icon::Play).clicked() {
                 match self.connect(e) {
                     Ok(()) => action = Action::Close,
                     Err(s) => e.message = s.into(),
                 }
             }
-            if e.save && ui.button("Save only").clicked() {
+            if e.save && action_button(ui, "Save only", Icon::Save).clicked() {
                 let mut p = e.profile.clone();
                 match e
                     .check_login(&self.work)
@@ -683,7 +742,7 @@ impl App {
             if cancel(ui) {
                 action = Action::Close
             }
-            if existing && small(ui, "Remove…").clicked() {
+            if existing && action_button(ui, "Remove…", Icon::Trash).clicked() {
                 action = Action::Show(Dialog::Remove(e.profile.id))
             }
         });
@@ -754,27 +813,31 @@ impl App {
             ui.weak("There is no passphrase reset. Keep an encrypted backup.");
         }
         warn(ui, &m.message);
-        if primary(
-            ui,
-            if !exists {
-                "Create vault"
-            } else if m.rotate {
-                "Change passphrase"
-            } else {
-                "Unlock"
-            },
-        )
-        .clicked()
-        {
-            m.start(self.work.header.clone());
-        }
-        if cancel(ui) {
-            return m
-                .resume
-                .take()
-                .map_or(Action::Close, |e| Action::Show(Dialog::Editor(e)));
-        }
-        Action::Stay
+        ui.horizontal_wrapped(|ui| {
+            if confirm(
+                ui,
+                if !exists {
+                    "Create vault"
+                } else if m.rotate {
+                    "Change passphrase"
+                } else {
+                    "Unlock"
+                },
+                Icon::Key,
+            )
+            .clicked()
+            {
+                m.start(self.work.header.clone());
+            }
+            if cancel(ui) {
+                return m
+                    .resume
+                    .take()
+                    .map_or(Action::Close, |e| Action::Show(Dialog::Editor(e)));
+            }
+            Action::Stay
+        })
+        .inner
     }
     fn settings(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Settings");
@@ -782,14 +845,14 @@ impl App {
         let previous = self.work.settings.clone();
         let settings = &mut self.work.settings;
         let mut changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Theme");
-            for (label, t) in [
-                ("Dark", crate::model::Theme::Midnight),
-                ("Light", crate::model::Theme::Paper),
-                ("Classic blue", crate::model::Theme::Classic),
+            for (label, t, icon) in [
+                ("Dark", crate::model::Theme::Midnight, Icon::Moon),
+                ("Light", crate::model::Theme::Paper, Icon::Sun),
+                ("Classic blue", crate::model::Theme::Classic, Icon::Windows),
             ] {
-                changed |= ui.selectable_value(&mut settings.theme, t, label).changed();
+                changed |= choice(ui, &mut settings.theme, t, label, icon).changed();
             }
         });
         changed |= ui
@@ -805,22 +868,25 @@ impl App {
         rule(ui);
         ui.strong("Master key");
         ui.weak("Optional and recommended for saving passwords. You can also use your system keychain or enter a password each time.");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.unlocked {
-                if ui.button("Lock vault").clicked() {
+                if action_button(ui, "Lock vault", Icon::Lock).clicked() {
                     self.lock()
                 }
-            } else if ui
-                .button(if self.vault.is_some() {
+            } else if action_button(
+                ui,
+                if self.vault.is_some() {
                     "Unlock vault"
                 } else {
                     "Set up master key"
-                })
-                .clicked()
+                },
+                Icon::Key,
+            )
+            .clicked()
             {
                 action = Action::Show(Dialog::Master(Master::default()))
             }
-            if self.vault.is_some() && ui.button("Change passphrase").clicked() {
+            if self.vault.is_some() && ui.add(ActionButton::new("Change passphrase")).clicked() {
                 action = Action::Show(Dialog::Master(Master {
                     rotate: true,
                     ..Default::default()
@@ -832,9 +898,9 @@ impl App {
                 ui.weak("None yet");
             }
             for (endpoint, hash) in &self.work.trust {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.strong(endpoint);
-                    if ui.button("Forget…").clicked() {
+                    if action_button(ui, "Forget…", Icon::Trash).clicked() {
                         action = Action::Show(Dialog::Forget(endpoint.clone()))
                     }
                 });
@@ -874,7 +940,7 @@ impl App {
             "HopTerm   ·   {}   ·   MIT or Apache-2.0",
             env!("CARGO_PKG_VERSION")
         ));
-        if primary(ui, "Done").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if confirm(ui, "Done", Icon::Check).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
             return Action::Close;
         }
         action
@@ -904,7 +970,7 @@ impl App {
             rule(ui);
             let mut cancel_id = None;
             for j in t.files.jobs.iter_mut().rev() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(match j.direction {
                         super::session::Direction::Upload => "Upload",
                         super::session::Direction::Download => "Download",
@@ -919,7 +985,7 @@ impl App {
                     }
                     if !j.done {
                         if ui
-                            .add_enabled(!j.cancelling, Button::new("Cancel"))
+                            .add_enabled(!j.cancelling, ActionButton::new("Cancel"))
                             .clicked()
                         {
                             j.cancelling = true;
@@ -929,12 +995,12 @@ impl App {
                         if j.token
                             .is_some_and(|token| paused.iter().any(|p| p.token == token))
                         {
-                            if ui.button("Review…").clicked() {
+                            if ui.add(ActionButton::new("Review…")).clicked() {
                                 next = Some(Dialog::Recover(None));
                             }
                         } else if j.token.is_none()
                             && t.state == State::Live
-                            && ui.button("Retry…").clicked()
+                            && action_button(ui, "Retry…", Icon::Refresh).clicked()
                         {
                             next = Some(Dialog::Retry {
                                 tab: t.id,
@@ -947,7 +1013,7 @@ impl App {
                         )
                         .on_hover_text(reason);
                     } else if j.direction != super::session::Direction::Upload {
-                        if ui.button("Copy file").clicked()
+                        if action_button(ui, "Copy file", Icon::Copy).clicked()
                             && let Some(files::Request::Notice(n)) = files::copy_local(&j.local)
                         {
                             notice = Some(n);
@@ -963,7 +1029,7 @@ impl App {
             if let Some(id) = cancel_id {
                 t.send(Command::Cancel(id));
             }
-            if ui.button("Clear completed").clicked() {
+            if ui.add(ActionButton::new("Clear completed")).clicked() {
                 t.files.jobs.retain(|j| !j.done)
             }
         }
@@ -974,7 +1040,8 @@ impl App {
             self.tell(n);
             return Action::Close;
         }
-        if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if ui.add(ActionButton::new("Close")).clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+        {
             Action::Close
         } else {
             Action::Stay

@@ -53,6 +53,21 @@ impl Smoke {
         let dir = PathBuf::from(args.next().expect("Specify a new smoke directory"));
         assert!(args.next().is_none(), "Expected one new smoke directory");
         fs::create_dir(&dir).expect("Smoke checks require a new directory in an existing parent");
+        // The Windows GUI binary has no console. Leave a source location for
+        // failed smoke runs without serializing panic payloads, paths or credentials.
+        let report = dir.join("panic-location.txt");
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            if let Some(location) = panic.location()
+                && let Some(name) = Path::new(location.file()).file_name()
+            {
+                use std::io::Write;
+                if let Ok(mut file) = fs::File::create_new(&report) {
+                    let _ = writeln!(file, "{}:{}", name.to_string_lossy(), location.line());
+                }
+            }
+            previous(panic);
+        }));
         Some(Self {
             dir,
             step,
@@ -72,6 +87,7 @@ impl Smoke {
             "Smoke checks require an empty workspace"
         );
         ctx.set_pixels_per_point(1.);
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280., 784.)));
         app.files = self.step == Step::Connected;
         if app.files {
@@ -224,9 +240,24 @@ impl Smoke {
                 self.step = Step::Capture;
             }
             Step::Capture if self.frames < 12 => {
+                // A desktop shell may apply its own window placement after the first frame.
+                if self.page == 0 && self.frames == 3 {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280., 784.)));
+                }
                 self.frames += 1;
             }
             Step::Capture => {
+                // A minimized Windows surface can have zero width. Do not ask
+                // the renderer for readback until there is a drawable viewport.
+                // The same overall timeout and non-blank image assertion apply.
+                if ctx.input(|i| {
+                    let viewport = i.viewport();
+                    viewport.minimized == Some(true)
+                        || viewport.inner_rect.is_some_and(|r| !r.is_positive())
+                }) {
+                    return;
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
                 self.step = Step::Readback;
             }

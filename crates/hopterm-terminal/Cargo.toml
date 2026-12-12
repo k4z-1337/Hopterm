@@ -7,6 +7,7 @@ publish = false
 description = "HopTerm terminal emulation, egui view and local shell transport"
 
 [dependencies]
+hopterm-ui = { path = "../hopterm-ui" }
 alacritty_terminal = "0.26"
 egui = "0.33.3"
 portable-pty = "0.9"

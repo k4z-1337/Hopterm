@@ -6,6 +6,7 @@ use alacritty_terminal::{
     term::{TermMode, viewport_to_point},
 };
 use egui::{Event, ImeEvent, Key, Modifiers, Pos2, Rect, Response, Ui};
+use hopterm_ui::Button;
 
 pub(super) enum Review {
     Confirm(String),
@@ -74,17 +75,17 @@ impl Terminal {
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
                         });
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(Button::new("Cancel")).clicked() {
                             ui.close();
                         }
-                        ui.button("Paste into terminal").clicked()
+                        ui.add(Button::primary("Paste into terminal")).clicked()
                     })
                     .inner
                 }
                 Some(Review::Reject(reason)) => {
                     ui.label(*reason);
-                    if ui.button("Dismiss").clicked() {
+                    if ui.add(Button::new("Dismiss")).clicked() {
                         ui.close();
                     }
                     false
@@ -336,4 +337,36 @@ fn encode(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
         _ => return None,
     };
     Some(if mods.alt { vec![27, code] } else { vec![code] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_review_does_not_turn_enter_into_paste_approval() {
+        let ctx = egui::Context::default();
+        let mut terminal = Terminal::new(40, 8);
+        terminal.paste("first line\nsecond line");
+        for key in [None, None, Some(Key::Enter), Some(Key::Escape)] {
+            let mut raw = egui::RawInput::default();
+            if let Some(key) = key {
+                raw.events.push(Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let events = terminal.show(ui);
+                    assert!(!events.iter().any(|e| matches!(e, TerminalEvent::Input(_))));
+                });
+            });
+            assert_eq!(terminal.review.is_some(), key != Some(Key::Escape));
+            assert!(terminal.drain_events().is_empty());
+        }
+    }
 }

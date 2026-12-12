@@ -509,24 +509,17 @@ impl Tab {
                     j.error = error;
                     if let (Some(token), Some(journal)) = (j.token, &self.journal) {
                         let removed = j.error.as_deref() == Some(ssh::PARTIAL_REMOVED);
-                        let result = if j.done && (j.error.is_none() || removed) {
-                            journal.forget(token)
-                        } else if j.checking_partial {
-                            // A refusal during verification isn't a zero-byte upload.
-                            Ok(())
-                        } else {
-                            journal.progress(token, j.bytes, j.done || first_ack)
-                        };
-                        // Intermediate updates can be coalesced in memory. Only
-                        // final persistence can clear an earlier disk warning.
-                        if j.done || result.is_err() {
-                            j.recovery_warning = result.err().map(|reason| {
-                                if j.done && (j.error.is_none() || removed) {
-                                    "Recovery record could not be cleared. Inspect the server before forgetting the entry."
-                                } else {
-                                    reason
-                                }
+                        if j.done && (j.error.is_none() || removed) {
+                            j.recovery_warning = journal.forget(token).err().map(|_| {
+                                "Recovery record could not be cleared. Inspect the server before forgetting the entry."
                             });
+                        } else if !j.checking_partial {
+                            // A refusal during verification isn't a zero-byte upload.
+                            match journal.progress(token, j.bytes, j.done || first_ack) {
+                                Ok(true) => j.recovery_warning = None,
+                                Ok(false) => {} // A coalesced update hasn't reached disk.
+                                Err(reason) => j.recovery_warning = Some(reason),
+                            }
                         }
                     }
                     if j.done && j.direction == Direction::Upload {

@@ -1,4 +1,5 @@
-use super::{Action, App, Dialog, Editor, Profile, primary, rule, size, warn};
+use super::{Action, App, Dialog, Editor, Profile, rule, size, warn};
+use crate::style::{ActionButton, Icon, action_button, confirm, danger};
 use crate::{model::Result, uploads::Receipt};
 use egui::{Key, ProgressBar, Ui};
 use uuid::Uuid;
@@ -68,11 +69,13 @@ impl App {
             ui.label(format!("To       {}", item.remote));
             ui.weak(&item.fingerprint);
             ui.add(
-                ProgressBar::new(item.bytes as f32 / item.total.max(1) as f32).text(format!(
-                    "Last recorded  ·  {} of {}",
-                    size(item.bytes),
-                    size(item.total)
-                )),
+                ProgressBar::new(item.bytes as f32 / item.total.max(1) as f32)
+                    .corner_radius(3.)
+                    .text(format!(
+                        "Last recorded  ·  {} of {}",
+                        size(item.bytes),
+                        size(item.total)
+                    )),
             );
             if *remove == Some(item.token) {
                 warn(
@@ -80,7 +83,7 @@ impl App {
                     "Forget this recovery entry? The local file and any hidden server copy will stay in place.",
                 );
                 ui.monospace(format!(".hopterm-{}.part", item.token));
-                if ui.button("Forget entry").clicked() {
+                if danger(ui, "Forget entry").clicked() {
                     if let Some(journal) = &self.journal
                         && let Err(e) = journal.forget(item.token)
                     {
@@ -89,7 +92,7 @@ impl App {
                     *remove = None;
                     return Action::Stay;
                 }
-                if ui.button("Keep entry").clicked() {
+                if ui.add(ActionButton::new("Keep entry")).clicked() {
                     *remove = None;
                 }
                 continue;
@@ -106,8 +109,12 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     if trusted {
                         if item.available(&self.tabs[self.active]) {
-                            if primary(ui, &format!("Resume on tab #{}", self.tabs[self.active].id))
-                                .clicked()
+                            if confirm(
+                                ui,
+                                &format!("Resume on tab #{}", self.tabs[self.active].id),
+                                Icon::Play,
+                            )
+                            .clicked()
                             {
                                 match self.resume_upload(&item) {
                                     Ok(()) => action = Some(Action::Show(Dialog::Transfers)),
@@ -115,17 +122,22 @@ impl App {
                                 }
                             }
                         } else if let Some(i) = self.tabs.iter().position(|t| item.available(t)) {
-                            if primary(ui, &format!("Switch to tab #{}", self.tabs[i].id)).clicked()
+                            if confirm(
+                                ui,
+                                &format!("Switch to tab #{}", self.tabs[i].id),
+                                Icon::Next,
+                            )
+                            .clicked()
                             {
                                 self.select(i);
                             }
-                        } else if primary(ui, "Connect…").clicked() {
+                        } else if confirm(ui, "Connect…", Icon::Terminal).clicked() {
                             action = Some(Action::Show(Dialog::Editor(Box::new(
                                 self.recovery_editor(&item),
                             ))));
                         }
                     }
-                    if ui.button("Forget…").clicked() {
+                    if action_button(ui, "Forget…", Icon::Trash).clicked() {
                         *remove = Some(item.token);
                     }
                 })
@@ -135,7 +147,8 @@ impl App {
             }
         }
         rule(ui);
-        if ui.button("Later").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if ui.add(ActionButton::new("Later")).clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+        {
             Action::Close
         } else {
             Action::Stay

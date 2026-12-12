@@ -137,17 +137,169 @@ pub fn style(ctx: &Context, theme: Theme) {
             .insert(TextStyle::Button, FontId::proportional(13.));
     });
 }
+pub use hopterm_ui::{Button as ActionButton, Face, Icon, face};
+
 pub fn primary(ui: &mut Ui, label: &str) -> Response {
+    ui.add(ActionButton::primary(label).font(chrome::bold(13.)))
+}
+pub fn confirm(ui: &mut Ui, label: &str, icon: Icon) -> Response {
     ui.add(
-        Button::new(RichText::new(label).strong().color(C::WHITE))
-            .fill(color(0x215a91))
-            .stroke(Stroke::new(1.0f32, color(0x528fc7)))
-            .min_size(vec2(78., 28.)),
+        ActionButton::primary(label)
+            .with_icon(icon)
+            .font(chrome::bold(13.)),
     )
 }
-pub fn small(ui: &mut Ui, label: &str) -> Response {
-    ui.add(Button::new(label).frame_when_inactive(false))
+pub fn danger(ui: &mut Ui, label: &str) -> Response {
+    ui.add(ActionButton::danger(label).font(chrome::bold(13.)))
 }
+pub fn action_button(ui: &mut Ui, label: &str, icon: Icon) -> Response {
+    ui.add(ActionButton::new(label).with_icon(icon))
+}
+pub fn choice<T: PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    option: T,
+    label: &str,
+    icon: Icon,
+) -> Response {
+    let selected = *current == option;
+    let mut resp = ui.add(ActionButton::new(label).with_icon(icon).selected(selected));
+    if resp.clicked() && !selected {
+        *current = option;
+        resp.mark_changed();
+    }
+    resp
+}
+
+pub fn checkmark(ui: &Ui, tick: Rect, response: &Response, checked: bool, enabled: bool) {
+    let dark = ui.visuals().dark_mode;
+    let blue = ui.visuals().hyperlink_color;
+    let p = ui.painter();
+    if checked {
+        p.rect_filled(tick, 3., blue);
+        Icon::Check.paint(
+            ui,
+            tick.center(),
+            if dark { color(0x112943) } else { C::WHITE },
+        );
+    } else {
+        p.rect(
+            tick,
+            3.,
+            sunken(ui),
+            Stroke::new(
+                1.0_f32,
+                if dark {
+                    color(0x788ba3)
+                } else {
+                    color(0x64798e)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    if enabled && (response.hovered() || response.has_focus()) {
+        p.rect_stroke(
+            tick.expand(2.),
+            4.,
+            Stroke::new(1.0_f32, blue),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+pub fn check(ui: &mut Ui, checked: &mut bool, label: impl AsRef<str>) -> Response {
+    let label = label.as_ref();
+    let ink = ui.visuals().text_color();
+    let text = ui.painter().layout(
+        label.into(),
+        TextStyle::Body.resolve(ui.style()),
+        ink,
+        (ui.available_width() - 23.).max(30.),
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(
+        vec2(text.size().x + 23., (text.size().y + 4.).max(24.)),
+        Sense::click(),
+    );
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *checked, label)
+    });
+    let y = rect.center().y;
+    let tick = Rect::from_center_size(pos2(rect.left() + 8., y), Vec2::splat(15.));
+    checkmark(ui, tick, &resp, *checked, ui.is_enabled());
+    ui.painter()
+        .galley(pos2(rect.left() + 23., y - text.size().y / 2.), text, ink);
+    resp
+}
+
+// Leave the menu flat at rest. A single full-width hit area includes the shortcut.
+pub fn menu_item(ui: &mut Ui, enabled: bool, label: &str, shortcut: &str, glyph: &str) -> Response {
+    let shortcut = if cfg!(target_os = "macos") {
+        shortcut.replace("Ctrl", "Cmd")
+    } else {
+        shortcut.to_owned()
+    };
+    let text = ui.painter().layout_no_wrap(
+        label.into(),
+        TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let hint = ui
+        .painter()
+        .layout_no_wrap(shortcut, FontId::proportional(12.), muted(ui));
+    let gutter = if glyph.is_empty() { 9. } else { 32. };
+    // Avoid inheriting the initial popup width (often 600 points).
+    let width = ui
+        .available_width()
+        .min(265.)
+        .max(gutter + text.size().x + hint.size().x + 28.);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, 27.),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled && ui.is_enabled(), label));
+    let r = if enabled {
+        face(ui, rect, &response, Face::Toolbar, true)
+    } else {
+        rect
+    };
+    if !glyph.is_empty() {
+        chrome::icon(
+            ui,
+            glyph,
+            r.left_center() + vec2(15., 0.),
+            ui.visuals().hyperlink_color,
+        );
+    }
+    let p = ui.painter();
+    p.galley(
+        pos2(r.left() + gutter, r.center().y - text.size().y / 2.),
+        text,
+        ui.visuals().text_color(),
+    );
+    p.galley(
+        pos2(
+            r.right() - hint.size().x - 9.,
+            r.center().y - hint.size().y / 2.,
+        ),
+        hint,
+        muted(ui),
+    );
+    if !enabled {
+        p.rect_filled(r, 0., ui.visuals().window_fill.gamma_multiply(0.5));
+    }
+    response
+}
+
 pub fn rule(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
     ui.painter()

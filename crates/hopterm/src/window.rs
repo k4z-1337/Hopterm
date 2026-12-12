@@ -128,17 +128,15 @@ impl App {
             ui.spacing_mut().button_padding = vec2(9., 3.);
             for (title, list) in MENUS {
                 ui.menu_button(title, |ui| {
-                    ui.set_min_width(227.);
+                    ui.set_width(265.);
+                    ui.spacing_mut().item_spacing.y = 1.;
                     ui.spacing_mut().button_padding = vec2(9., 6.);
                     for &(cmd, label, hint) in list {
                         let title = match cmd {
                             Cmd::Vault if self.unlocked => "Lock vault",
                             _ => label,
                         };
-                        if ui
-                            .add_enabled(self.enabled(cmd), Button::new(title).shortcut_text(hint))
-                            .clicked()
-                        {
+                        if menu_item(ui, self.enabled(cmd), title, hint, cmd.glyph()).clicked() {
                             action = Some(cmd);
                             ui.close()
                         }
@@ -146,10 +144,15 @@ impl App {
                 });
             }
         });
-        let quick = box_at(r.right_top(), -221., 3., 135., 25.);
+        let quick = box_at(r.right_top(), -239., 3., 156., 25.);
         let b = ghost(ui, quick, "commands");
+        Icon::Terminal.paint(
+            ui,
+            quick.left_center() + vec2(15., 0.),
+            ui.visuals().hyperlink_color,
+        );
         ui.painter().text(
-            quick.left_center() + vec2(8., 0.),
+            quick.left_center() + vec2(28., 0.),
             Align2::LEFT_CENTER,
             "Commands",
             FontId::proportional(12.),
@@ -239,11 +242,12 @@ impl App {
                     *label,
                 )
             });
-            bevel(
+            let rect = face(
                 ui,
                 rect,
-                active,
-                (b.hovered() || b.has_focus()) && available,
+                &b,
+                if active { Face::Selected } else { Face::Normal },
+                available,
             );
             let ink = if available {
                 ui.visuals().text_color()
@@ -484,10 +488,7 @@ impl App {
                             format!("Edit {}", p.address.name),
                         )
                     });
-                    if b.hovered() || b.has_focus() {
-                        ui.painter()
-                            .rect_filled(opt, 3., ui.visuals().widgets.hovered.bg_fill);
-                    }
+                    let opt = face(ui, opt, &b, Face::Toolbar, true);
                     icon(ui, "more", opt.center(), muted(ui));
                     if b.clicked() {
                         edit = Some(p.clone());
@@ -505,19 +506,14 @@ impl App {
         b.widget_info(|| {
             WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "New SSH connection")
         });
-        bevel(ui, new, false, b.hovered() || b.has_focus());
-        icon(
-            ui,
-            "plus",
-            new.center() - vec2(58., 0.),
-            ui.visuals().text_color(),
-        );
+        let new = face(ui, new, &b, Face::Primary, true);
+        Icon::Plus.paint(ui, new.center() - vec2(59., 0.), C::WHITE);
         ui.painter().text(
             new.center() + vec2(10., 0.),
             Align2::CENTER_CENTER,
             "New connection",
-            FontId::proportional(13.),
-            ui.visuals().text_color(),
+            bold(13.),
+            C::WHITE,
         );
         if b.clicked() {
             self.run(Cmd::New, ui.ctx())
@@ -689,6 +685,7 @@ impl App {
                                     format!("Close {}", t.name),
                                 )
                             });
+                            let close_btn = face(ui, close_btn, &x, Face::Toolbar, true);
                             icon(
                                 ui,
                                 "close",
@@ -710,11 +707,13 @@ impl App {
                             close = Some(index)
                         }
                         resp.on_hover_text(t.title()).context_menu(|ui| {
-                            if ui.button("Duplicate session").clicked() {
+                            ui.set_width(229.);
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            if menu_item(ui, true, "Duplicate session", "", "copy").clicked() {
                                 dup = Some(index);
                                 ui.close();
                             }
-                            if ui.button("Close tab").clicked() {
+                            if menu_item(ui, true, "Close tab", "Ctrl+Shift+W", "close").clicked() {
                                 close = Some(index);
                                 ui.close();
                             }
@@ -917,7 +916,9 @@ impl App {
                         State::Connecting => "Opening session…",
                         _ => "",
                     }));
-                    if t.state == State::Closed && ui.button("Reconnect").clicked() {
+                    if t.state == State::Closed
+                        && action_button(ui, "Reconnect", Icon::Refresh).clicked()
+                    {
                         retry = Some(i);
                     }
                 });

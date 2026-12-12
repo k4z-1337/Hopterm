@@ -31,7 +31,13 @@ async def run(binary, output):
         env["HOPTERM_TEST_PORT"] = str(ready["port"])
         env["HOPTERM_TEST_FINGERPRINT"] = ready["fingerprint"]
         app = await asyncio.create_subprocess_exec(binary, "--smoke-ssh", output, env=env)
-        await wait(app, 45)
+        try:
+            await wait(app, 45)
+        except SystemExit:
+            report = output / "panic-location.txt"
+            if report.is_file():
+                print(f"Smoke panic at {report.read_text(encoding='utf-8').strip()}", file=sys.stderr)
+            raise
         screenshot = output / "desktop.png"
         with screenshot.open("rb") as image:
             if image.read(8) != b"\x89PNG\r\n\x1a\n":

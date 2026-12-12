@@ -65,6 +65,30 @@ pub const MENUS: [Menu; 4] = [
     ("Help", HELP),
 ];
 
+impl CommandId {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Cmd::Host(_) | Cmd::Hosts => "host",
+            Cmd::Tab(_) | Cmd::Local | Cmd::Commands => "terminal",
+            Cmd::New => "plus",
+            Cmd::Files => "folder",
+            Cmd::Vault => "lock",
+            Cmd::Backups => "cloud",
+            Cmd::Settings => "settings",
+            Cmd::Split => "split",
+            Cmd::Sidebar => "sidebar",
+            Cmd::Reconnect => "refresh",
+            Cmd::Close => "close",
+            Cmd::Theme => "sun",
+            Cmd::Monitor => "signal",
+            Cmd::Transfers => "download",
+            Cmd::Previous => "back",
+            Cmd::Duplicate => "copy",
+            _ => "right",
+        }
+    }
+}
+
 pub struct Picker {
     commands: bool,
     query: String,
@@ -153,18 +177,7 @@ impl Picker {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 for (i, (cmd, name, hint)) in entries.iter().enumerate() {
-                    let icon = match cmd {
-                        Cmd::Host(_) => "host",
-                        Cmd::Tab(_) | Cmd::Local => "terminal",
-                        Cmd::New => "plus",
-                        Cmd::Files => "folder",
-                        Cmd::Vault => "lock",
-                        Cmd::Backups => "cloud",
-                        Cmd::Settings => "settings",
-                        Cmd::Split => "split",
-                        _ => "right",
-                    };
-                    let r = row(ui, icon, name, hint, i == self.cursor);
+                    let r = row(ui, cmd.glyph(), name, hint, i == self.cursor);
                     if (down || up || text.changed()) && i == self.cursor {
                         r.scroll_to_me(None);
                     }

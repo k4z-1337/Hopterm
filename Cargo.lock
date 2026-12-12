@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2527,6 +2527,7 @@ dependencies = [
  "hopterm-ssh",
  "hopterm-terminal",
  "hopterm-transfers",
+ "hopterm-ui",
  "hopterm-vault",
  "image",
  "keyring",
@@ -2558,6 +2559,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "hopterm-resources",
+ "hopterm-ui",
  "rmcp",
  "serde",
  "serde_json",
@@ -2590,12 +2592,20 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "egui",
+ "hopterm-ui",
  "portable-pty",
 ]
 
 [[package]]
 name = "hopterm-transfers"
 version = "0.1.0"
+
+[[package]]
+name = "hopterm-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+]
 
 [[package]]
 name = "hopterm-vault"

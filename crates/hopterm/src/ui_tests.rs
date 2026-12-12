@@ -8,6 +8,7 @@ struct Harness {
     dir: tempfile::TempDir,
     clock: f64,
     dimensions: [f32; 2],
+    visible: Vec<(String, Rect)>,
 }
 impl Harness {
     fn new() -> Self {
@@ -32,6 +33,7 @@ impl Harness {
             dir,
             clock: 0.,
             dimensions: [1280., 784.],
+            visible: Vec::new(),
         };
         h.draw(vec![]);
         h.draw(vec![]);
@@ -55,6 +57,33 @@ impl Harness {
             self.app.dialogs(ctx);
         });
         assert!(!output.shapes.is_empty());
+        self.visible.clear();
+        for shape in output.shapes {
+            if let egui::Shape::Text(t) = shape.shape {
+                let rect = Rect::from_min_size(t.pos, t.galley.size());
+                if shape.clip_rect.expand(1.).contains_rect(rect) {
+                    self.visible.push((t.galley.text().to_owned(), rect));
+                }
+            }
+        }
+    }
+
+    fn button(&mut self, label: &str) -> Rect {
+        // A modal can take a sizing pass before its child controls appear.
+        for _ in 0..4 {
+            self.draw(vec![]);
+        }
+        self.visible
+            .iter()
+            .rev()
+            .find(|(l, _)| l == label)
+            .unwrap_or_else(|| panic!("Missing or clipped control {label}"))
+            .1
+    }
+
+    fn activate(&mut self, label: &str) {
+        let pos = self.button(label).center();
+        self.click(pos.x, pos.y);
     }
     fn click(&mut self, x: f32, y: f32) {
         let pos = pos2(x, y);
@@ -264,4 +293,54 @@ fn a_late_connection_cannot_replace_a_newer_saved_login() {
             .contains("login or host identity changed")
     );
     assert_eq!(h.app.work.hosts[0].credential.as_ref().unwrap().id, current);
+}
+
+#[test]
+fn modal_growth_keeps_controls_visible_and_theme_choices_clickable() {
+    use actions::CommandId as Cmd;
+    for size in [[860., 560.], [1280., 784.]] {
+        let mut h = Harness::new();
+        h.dimensions = size;
+        h.app.run(Cmd::Transfers, &h.ctx);
+        h.activate("Close");
+        assert!(h.app.dialog.is_none());
+        h.app.run(Cmd::Settings, &h.ctx);
+        for (label, theme) in [
+            ("Classic blue", Theme::Classic),
+            ("Light", Theme::Paper),
+            ("Dark", Theme::Midnight),
+        ] {
+            h.activate(label);
+            assert!(h.app.work.settings.theme == theme);
+        }
+        h.activate("Done");
+        assert!(h.app.dialog.is_none());
+        h.app.run(Cmd::New, &h.ctx);
+        h.activate("Key file");
+        h.button("Browse…");
+        h.activate("Password");
+        h.activate("System keychain");
+        assert!(
+            matches!(&h.app.dialog,Some(Dialog::Editor(e)) if e.remember==session::Remember::System)
+        );
+        h.activate("SSH agent");
+        h.activate("Cancel");
+        assert!(h.app.dialog.is_none());
+    }
+}
+
+#[test]
+fn menu_item_is_inert_when_reconnect_is_unavailable() {
+    let mut h = Harness::new();
+    h.click(39., 51.);
+    let label = h.button("New SSH connection…");
+    let shortcut = h.button(if cfg!(target_os = "macos") {
+        "Cmd+Shift+N"
+    } else {
+        "Ctrl+Shift+N"
+    });
+    assert!(shortcut.right() - label.left() < 340.);
+    assert!(shortcut.left() > label.right());
+    h.activate("Reconnect");
+    assert!(h.app.dialog.is_none() && h.app.tabs.len() == 2);
 }

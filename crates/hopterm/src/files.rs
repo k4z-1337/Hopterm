@@ -1,5 +1,5 @@
 use crate::{
-    chrome::{bevel, bold, icon, keycap, silver},
+    chrome::{bold, icon, keycap, silver},
     model::Result,
     session::{Direction, Files, Listing, State, Tab},
     style::*,
@@ -241,25 +241,36 @@ fn command(ui: &Ui, rect: Rect, glyph: &str, label: &str, enabled: bool) -> Resp
             Sense::hover()
         },
     );
-    let hot = enabled && (response.hovered() || response.has_focus());
-    bevel(
-        ui,
-        rect,
-        enabled && response.is_pointer_button_down_on(),
-        hot,
-    );
+    let rect = face(ui, rect, &response, Face::Normal, enabled);
     let center = rect.center();
     let ink = ui.visuals().text_color();
+    let accent = ui.visuals().hyperlink_color;
     if label.is_empty() {
-        icon(ui, glyph, center, ink);
+        let arrow = if glyph == "up" { Icon::Up } else { Icon::Next };
+        arrow.paint(ui, center, if enabled { accent } else { muted(ui) });
     } else {
-        let text = ui
-            .painter()
-            .layout_no_wrap(label.into(), FontId::proportional(13.), ink);
-        let start = center.x - (text.size().x + 22.) / 2.;
-        icon(ui, glyph, pos2(start + 8., center.y), ink);
+        let text = ui.painter().layout_no_wrap(label.into(), bold(13.), ink);
+        let start = center.x - (text.size().x + 23.) / 2.;
+        let (symbol, tint) = if glyph == "upload" {
+            (Icon::Upload, crate::style::accent(ui))
+        } else {
+            (Icon::Download, accent)
+        };
+        symbol.paint(
+            ui,
+            pos2(start + 7., center.y),
+            if enabled { tint } else { muted(ui) },
+        );
         ui.painter()
-            .galley(pos2(start + 22., center.y - text.size().y / 2.), text, ink);
+            .galley(pos2(start + 23., center.y - text.size().y / 2.), text, ink);
+        if glyph == "upload" {
+            let c = rect.right_center() - vec2(12., 0.);
+            ui.painter().add(Shape::convex_polygon(
+                vec![c - vec2(3.5, 1.5), c + vec2(3.5, -1.5), c + vec2(0., 2.5)],
+                muted(ui),
+                Stroke::NONE,
+            ));
+        }
     }
     if !enabled {
         ui.painter()
@@ -292,36 +303,8 @@ fn follow_toggle(ui: &Ui, rect: Rect, following: bool, ready: bool) -> Option<bo
     let p = ui.painter();
     let dark = ui.visuals().dark_mode;
     let tick = Rect::from_min_size(rect.min + vec2(3., 2.), vec2(15., 15.));
-    let blue = if dark {
-        color(0x87bbff)
-    } else {
-        color(0x1e5daa)
-    };
-    if following {
-        p.rect_filled(tick, 2., blue);
-        p.add(Shape::line(
-            vec![
-                tick.min + vec2(3., 7.),
-                tick.min + vec2(6., 10.),
-                tick.min + vec2(12., 3.),
-            ],
-            Stroke::new(
-                2.3f32,
-                if dark {
-                    color(0x384960)
-                } else {
-                    Color32::WHITE
-                },
-            ),
-        ));
-    } else {
-        p.rect_filled(tick, 2., sunken(ui));
-        p.rect_stroke(
-            tick,
-            2.,
-            Stroke::new(1.0f32, color(0x777777)),
-            StrokeKind::Inside,
-        );
+    checkmark(ui, tick, &response, following, ready);
+    if !following {
         p.text(
             rect.right_center() - vec2(3., 1.),
             Align2::RIGHT_CENTER,
@@ -332,14 +315,6 @@ fn follow_toggle(ui: &Ui, rect: Rect, following: bool, ready: bool) -> Option<bo
             } else {
                 color(0xa25309)
             },
-        );
-    }
-    if ready && (response.hovered() || response.has_focus()) {
-        p.rect_stroke(
-            tick.expand(2.),
-            3.,
-            Stroke::new(1.0f32, blue),
-            StrokeKind::Inside,
         );
     }
     p.text(
@@ -498,15 +473,7 @@ fn download_selected(t: &mut Tab) -> Option<Request> {
 }
 
 fn option(ui: &mut Ui, enabled: bool, label: &str, shortcut: &str) -> bool {
-    let shortcut = if cfg!(target_os = "macos") {
-        shortcut.replace("Ctrl", "Cmd")
-    } else {
-        shortcut.to_owned()
-    };
-    if ui
-        .add_enabled(enabled, Button::new(label).shortcut_text(shortcut))
-        .clicked()
-    {
+    if menu_item(ui, enabled, label, shortcut, "").clicked() {
         ui.close();
         true
     } else {
@@ -788,8 +755,11 @@ pub fn panel(
             Popup::open_id(ui.ctx(), Popup::default_response_id(&upload));
         }
         Popup::menu(&upload).show(|ui| {
+            ui.set_width(192.);
+            ui.spacing_mut().item_spacing.y = 1.;
             for (label, folder) in [("Choose files…", false), ("Choose folder…", true)] {
-                if ui.button(label).clicked() {
+                if menu_item(ui, true, label, "", if folder { "folder" } else { "file" }).clicked()
+                {
                     ui.close();
                     request = offer(t, Gesture::Chooser, || {
                         let picker = rfd::FileDialog::new();
@@ -802,7 +772,7 @@ pub fn panel(
                     });
                 }
             }
-            if ui.button("Paste files").clicked() {
+            if menu_item(ui, true, "Paste files", "Ctrl+V", "upload").clicked() {
                 paste = true;
                 ui.close();
             }
@@ -879,6 +849,8 @@ pub fn panel(
         Popup::context_menu(&header).id(header.id.with("context")),
     ] {
         popup.show(|ui| {
+            ui.set_width(213.);
+            ui.spacing_mut().item_spacing.y = 1.;
             if option(ui, ready, "Edit path", "Ctrl+L") {
                 *focused = true;
                 keyboard::focus_text(ui, path_id, &f.edit);
@@ -1157,13 +1129,20 @@ pub fn panel(
                         Popup::context_menu(&r)
                             .id(ui.make_persistent_id(("file-item", &f.path, &e.name)))
                             .show(|ui| {
-                                if ui
-                                    .button(if picked && f.selection.len() > 1 {
+                                ui.set_width(200.);
+                                ui.spacing_mut().item_spacing.y = 1.;
+                                if menu_item(
+                                    ui,
+                                    true,
+                                    if picked && f.selection.len() > 1 {
                                         "Download selection…"
                                     } else {
                                         "Download…"
-                                    })
-                                    .clicked()
+                                    },
+                                    "",
+                                    "download",
+                                )
+                                .clicked()
                                 {
                                     if !picked {
                                         selected =
@@ -1172,15 +1151,15 @@ pub fn panel(
                                     download = true;
                                     ui.close();
                                 }
-                                if ui.button("Copy file").clicked() {
+                                if menu_item(ui, true, "Copy file", "", "file").clicked() {
                                     stage_file = Some((e.name.clone(), false));
                                     ui.close();
                                 }
-                                if ui.button("Rename…").clicked() {
+                                if menu_item(ui, true, "Rename…", "", "right").clicked() {
                                     request = Some(Request::Manage(Some(e.name.clone())));
                                     ui.close();
                                 }
-                                if ui.button("New folder…").clicked() {
+                                if menu_item(ui, true, "New folder…", "", "folder").clicked() {
                                     request = Some(Request::Manage(None));
                                     ui.close();
                                 }

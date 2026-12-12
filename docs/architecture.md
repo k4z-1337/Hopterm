@@ -7,6 +7,7 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 | Component | Boundary |
 | --- | --- |
 | [Desktop](../crates/hopterm/src) | [eframe and egui](https://docs.rs/eframe/0.33.3/eframe/) with the Glow renderer. Owns tabs, split focus, theme, profile editing and the visible file and resource panels. |
+| [Controls](../crates/hopterm-ui) | The desktop, terminal and approval windows share egui buttons and vector icons. Focus, hover and press change the paint without moving the hit area. |
 | [Terminal](../crates/hopterm-terminal) | One [Alacritty terminal grid](https://docs.rs/alacritty_terminal/latest/alacritty_terminal/) per pane, a custom egui renderer, keyboard and IME handling, mouse selection, clipboard review and 5,000 lines of scrollback. |
 | [Local shell](../crates/hopterm-terminal/src/pty.rs) | [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/) launches a real child shell, connects its byte streams and handles resize and termination. |
 | [SSH](../crates/hopterm-ssh/src/connection.rs) | A worker with a [Tokio](https://docs.rs/tokio/latest/tokio/) runtime and a [russh client](https://docs.rs/russh/latest/russh/client/struct.Handle.html) per connection. The GUI exchanges commands and typed events with the worker. |

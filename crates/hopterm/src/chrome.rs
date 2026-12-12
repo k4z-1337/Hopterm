@@ -47,23 +47,6 @@ pub fn silver(ui: &Ui, r: Rect) {
         ),
     );
 }
-pub fn bevel(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
-    let dark = ui.visuals().dark_mode;
-    let p = ui.painter();
-    let (fill, edge) = match (dark, selected, hovered) {
-        (true, true, _) => (0x203f60, 0x38618d),
-        (false, true, _) => (0xcddff7, 0x7b9fd1),
-        (true, _, true) => (0x293546, 0x475875),
-        (false, _, true) => (0xd9e9ff, 0x7996bb),
-        (true, _, _) => (0x242e3a, 0x435268),
-        _ => (0xebeff5, 0xabb8ca),
-    };
-    p.rect_filled(r, 4., color(fill));
-    if !hovered && !selected {
-        silver(ui, r.shrink2(vec2(1.8, 1.)));
-    }
-    p.rect_stroke(r, 4., Stroke::new(1.0f32, color(edge)), StrokeKind::Inside);
-}
 pub fn keycap(ui: &Ui, center: Pos2, text: &str) {
     let r = Rect::from_center_size(center, vec2(12. + text.chars().count() as f32 * 6.4, 18.));
     ui.painter()
@@ -128,6 +111,8 @@ pub fn icon(ui: &Ui, name: &str, center: Pos2, tint: C) {
             }
         }
         "up" => path(&[(-4., 2.), (0., -2.), (4., 2.)]),
+        "back" => hopterm_ui::Icon::Back.paint(ui, c, tint),
+        "copy" => hopterm_ui::Icon::Copy.paint(ui, c, tint),
         "right" => {
             seg(-5., 0., 5., 0.);
             path(&[(0., -5.), (5., 0.), (0., 5.)]);
@@ -260,10 +245,12 @@ pub fn ghost(ui: &mut Ui, r: Rect, id: &str) -> Response {
         title => title,
     };
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
-    if resp.hovered() || resp.has_focus() {
-        ui.painter()
-            .rect_filled(r, 3., ui.visuals().widgets.hovered.bg_fill);
-    }
+    let kind = if matches!(id, "commands" | "theme" | "new-tab") {
+        hopterm_ui::Face::Normal
+    } else {
+        hopterm_ui::Face::Toolbar
+    };
+    hopterm_ui::face(ui, r, &resp, kind, true);
     resp
 }
 pub fn caption(ui: &mut Ui, logo: TextureId, label: &str) {
@@ -363,14 +350,24 @@ pub fn caption(ui: &mut Ui, logo: TextureId, label: &str) {
                 p.rect_filled(
                     area,
                     0.,
-                    if index == 2 {
+                    if b.is_pointer_button_down_on() {
+                        C::from_black_alpha(66)
+                    } else if index == 2 {
                         color(0xc42b1c)
                     } else {
                         C::from_white_alpha(29)
                     },
                 );
             }
-            let c = area.center();
+            let c = area.center()
+                + vec2(
+                    0.,
+                    if b.is_pointer_button_down_on() {
+                        1.
+                    } else {
+                        0.
+                    },
+                );
             let stroke = Stroke::new(1.05f32, C::WHITE);
             match index {
                 0 => {

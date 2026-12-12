@@ -210,6 +210,7 @@ impl Drop for Import {
 
 pub fn secret_field(ui: &mut Ui, s: &mut Secret, hint: &str, show: bool) -> Response {
     let mut output = TextEdit::singleline(&mut **s)
+        .margin(Margin::symmetric(6, 5))
         .password(!show)
         .hint_text(hint)
         .desired_width(f32::INFINITY)
@@ -334,6 +335,12 @@ impl Default for Backup {
         }
     }
 }
+pub enum BackupView {
+    Stay,
+    Imported,
+    Close,
+}
+
 impl Backup {
     pub fn busy(&self) -> bool {
         self.progress.is_some()
@@ -440,11 +447,11 @@ impl Backup {
         v: &mut Option<Vault>,
         active: Option<&Tab>,
         store: Option<&Store>,
-    ) -> bool {
+    ) -> BackupView {
         ui.heading("Encrypted backups");
         let Some(store) = store else {
             ui.label("Open a writable workspace to use backups.");
-            return false;
+            return self.close_button(ui);
         };
         if let Some(rx) = &self.progress {
             let result = match rx.try_recv() {
@@ -455,7 +462,7 @@ impl Backup {
                         ui.spinner();
                         ui.label("Processing snapshot…");
                     });
-                    return false;
+                    return BackupView::Stay;
                 }
             };
             self.progress = None;
@@ -463,7 +470,7 @@ impl Backup {
                 Ok(Outcome::Saved(s)) => self.status = s,
                 Ok(Outcome::Loaded(s)) => self.preview = Some(s),
                 Ok(Outcome::Imported(staged)) => match staged.apply(w, store) {
-                    Ok(()) => return true,
+                    Ok(()) => return BackupView::Imported,
                     Err(e) => self.error = Some(e),
                 },
                 Err(msg) => self.error = Some(msg),
@@ -491,7 +498,8 @@ impl Backup {
                 }
             });
             if preview.profiles.iter().any(|p| p.secret.is_some()) {
-                ui.checkbox(
+                check(
+                    ui,
                     &mut self.include,
                     if v.is_some() || w.header.is_some() {
                         "Import included passwords into my vault (unlock required)"
@@ -502,25 +510,44 @@ impl Backup {
                 ui.weak("Passwords remain bound to their original server fingerprint.");
             }
             return ui
-                .horizontal(|ui| {
-                    if primary(ui, "Import profiles").clicked() {
+                .horizontal_wrapped(|ui| {
+                    if confirm(ui, "Import profiles", Icon::Download).clicked() {
                         match self.import(w, v, store) {
-                            Ok(applied) => return applied,
+                            Ok(true) => return BackupView::Imported,
+                            Ok(false) => return BackupView::Stay,
                             Err(e) => self.error = Some(e),
                         }
                     }
-                    if ui.button("Back").clicked() {
+                    if action_button(ui, "Back", Icon::Back).clicked() {
                         self.leave_preview();
                     }
-                    false
+                    self.close_button(ui)
                 })
                 .inner;
         }
         let previous = self.destination;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.destination, Destination::File, "Encrypted file");
-            ui.selectable_value(&mut self.destination, Destination::Ssh, "SSH session");
-            ui.selectable_value(&mut self.destination, Destination::Tunnel, "Local port");
+        ui.horizontal_wrapped(|ui| {
+            choice(
+                ui,
+                &mut self.destination,
+                Destination::File,
+                "Encrypted file",
+                Icon::Lock,
+            );
+            choice(
+                ui,
+                &mut self.destination,
+                Destination::Ssh,
+                "SSH session",
+                Icon::Terminal,
+            );
+            choice(
+                ui,
+                &mut self.destination,
+                Destination::Tunnel,
+                "Local port",
+                Icon::Next,
+            );
         });
         let target = match self.destination {
             Destination::Ssh => Target::verified(w, active),
@@ -539,7 +566,8 @@ impl Backup {
                 if let Some(t) = &self.target {
                     ui.strong(format!("{}   ·   SSH tab {}", t.label, t.tab))
                         .on_hover_text(&t.fingerprint);
-                    ui.checkbox(
+                    check(
+                        ui,
                         &mut self.approved,
                         "Send the token to this server’s backup service on 127.0.0.1:8741",
                     );
@@ -580,7 +608,7 @@ impl Backup {
             self.error = None;
         }
         ui.horizontal(|ui| {
-            if ui.button("Generate").clicked() {
+            if action_button(ui, "Generate", Icon::Key).clicked() {
                 match api::generate_recovery_code() {
                     Ok(s) => {
                         self.code = Secret::new(s);
@@ -592,8 +620,8 @@ impl Backup {
                     Err(e) => self.error = Some(e),
                 }
             }
-            ui.checkbox(&mut self.show, "Show");
-            ui.checkbox(&mut self.confirmed, "Saved separately");
+            check(ui, &mut self.show, "Show");
+            check(ui, &mut self.confirmed, "Saved separately");
         });
         ui.weak("Keep the original code for each backup. A lost code cannot be reset.");
         rule(ui);
@@ -614,12 +642,12 @@ impl Backup {
             ScrollArea::vertical().max_height(88.).show(ui, |ui| {
                 for (p, c) in saved {
                     let mut include = self.selected.get(&p.id) == Some(&c.id);
-                    if ui
-                        .checkbox(
-                            &mut include,
-                            format!("{}   ·   {}", p.address.name, p.address.target()),
-                        )
-                        .changed()
+                    if check(
+                        ui,
+                        &mut include,
+                        format!("{}   ·   {}", p.address.name, p.address.target()),
+                    )
+                    .changed()
                     {
                         if include {
                             self.selected.insert(p.id, c.id);
@@ -630,16 +658,28 @@ impl Backup {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            let save = primary(ui, "Create backup").clicked();
-            let restore = ui.button("Preview restore").clicked();
+        ui.horizontal_wrapped(|ui| {
+            let save = confirm(ui, "Create backup", Icon::Save).clicked();
+            let restore = action_button(ui, "Preview restore", Icon::Refresh).clicked();
             if (save || restore)
                 && let Err(reason) = self.start(w, v, save, active)
             {
                 self.error = Some(reason);
             }
-        });
-        false
+            self.close_button(ui)
+        })
+        .inner
+    }
+
+    fn close_button(&self, ui: &mut Ui) -> BackupView {
+        if !self.busy()
+            && (ui.add(ActionButton::new("Close")).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape)))
+        {
+            BackupView::Close
+        } else {
+            BackupView::Stay
+        }
     }
 }
 

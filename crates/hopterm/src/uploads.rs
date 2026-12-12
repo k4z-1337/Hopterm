@@ -235,15 +235,22 @@ impl Journal {
         Ok(Some(item))
     }
 
-    pub fn progress(&self, id: Uuid, bytes: u64, force: bool) -> Result<()> {
+    /// True only when the updated progress was committed to disk.
+    pub fn progress(&self, id: Uuid, bytes: u64, force: bool) -> Result<bool> {
         let mut index = self.0.borrow_mut();
         if let Some(item) = index.items.get_mut(&id) {
             item.bytes = bytes.min(item.total);
             if force || index.updated.elapsed() >= Duration::from_secs(3) {
                 index.write()?;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
+    }
+
+    #[cfg(test)]
+    pub fn set_last_write_for_test(&self, at: Instant) {
+        self.0.borrow_mut().updated = at;
     }
 
     pub fn forget(&self, id: Uuid) -> Result<()> {
