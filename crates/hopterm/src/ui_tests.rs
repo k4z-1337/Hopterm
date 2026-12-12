@@ -344,3 +344,20 @@ fn menu_item_is_inert_when_reconnect_is_unavailable() {
     h.activate("Reconnect");
     assert!(h.app.dialog.is_none() && h.app.tabs.len() == 2);
 }
+
+#[test]
+fn sync_connection_and_manual_backup_are_reachable_at_minimum_size() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(actions::CommandId::Backups, &h.ctx);
+    h.button("Server");
+    h.button("Port");
+    h.activate("MySQL");
+    h.button("3306");
+    h.activate("MongoDB");
+    h.button("27017");
+    h.activate("PostgreSQL");
+    h.button("5432");
+    h.activate("Manual backup…");
+    assert!(matches!(h.app.dialog, Some(Dialog::Backup(_))));
+}

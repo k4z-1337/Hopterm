@@ -82,7 +82,7 @@ def archive(target, version, release_dir, dist):
         (stage / "design").mkdir(parents=True)
         (stage / "docs").mkdir()
         for file in ("LICENSE-MIT", "LICENSE-APACHE", "README.md", "design/hopterm.png",
-                     "design/sync.png", "design/desktop.png", "design/light.png", "design/split.png", "design/editor.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
+                     "design/sync.png", "design/sync-restore.png", "design/desktop.png", "design/light.png", "design/split.png", "design/editor.png", "docs/mcp.md", "docs/backup.md", "docs/security.md",
                      "docs/transfers.md", "docs/resources.md", "docs/releases.md",
                      "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md",
                      "docs/mobaxterm.md"):

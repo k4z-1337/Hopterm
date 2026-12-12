@@ -44,6 +44,14 @@ impl Default for Setup {
     }
 }
 
+fn count(n: usize, singular: &str) -> String {
+    if n == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{n} {singular}s")
+    }
+}
+
 fn password(ui: &mut Ui, value: &mut String, hint: &str) {
     let mut secret = Secret::new(std::mem::take(value));
     secret_field(ui, &mut secret, hint, false);
@@ -221,12 +229,12 @@ impl Setup {
     }
     fn dashboard(&mut self, ui: &mut Ui, ctrl: &mut Controller) -> View {
         if let Some(link) = &ctrl.link {
-            ui.strong(&link.label);
+            ui.add(egui::Label::new(RichText::new(&link.label).strong()).wrap());
             ui.label(format!(
-                "{}  ·  Revision {}  ·  {} profiles",
+                "{}  ·  Revision {}  ·  {}",
                 ctrl.status(),
                 link.revision,
-                link.count
+                count(link.count, "profile")
             ));
             ui.weak(if link.include {
                 "Saved passwords included. Unlock the vault to sync protected changes."
@@ -285,25 +293,48 @@ impl Setup {
         let restoring = self.found.is_some();
         if let Some(remote) = &self.found {
             let passwords = remote.snapshot.hosts().filter(|(_, saved)| *saved).count();
+            let size = remote.snapshot.hosts().len();
             ui.label(format!(
-                "Found revision {}  ·  {} profiles  ·  {} saved passwords",
+                "Found revision {}  ·  {}  ·  {}",
                 remote.revision,
-                remote.snapshot.hosts().count(),
-                passwords
+                count(size, "profile"),
+                count(passwords, "saved password")
             ));
-            egui::ScrollArea::vertical()
-                .max_height(125.)
-                .show(ui, |ui| {
-                    for (a, saved) in remote.snapshot.hosts() {
-                        ui.horizontal(|ui| {
-                            ui.strong(&a.name);
-                            ui.weak(a.target());
-                            if saved {
-                                ui.weak("Password");
-                            }
-                        });
-                    }
-                });
+            if size != 0 {
+                // Keep the labels aligned and allocate rows only to visible profiles.
+                egui::Frame::group(ui.style())
+                    .inner_margin(7.)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(119.)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, 22., size, |ui, range| {
+                                for (a, saved) in
+                                    remote.snapshot.hosts().skip(range.start).take(range.len())
+                                {
+                                    ui.horizontal(|ui| {
+                                        let target = a.target();
+                                        let width = ui.available_width();
+                                        let cell = |ui: &mut Ui, width: f32, text: RichText| {
+                                            ui.allocate_ui(egui::vec2(width, 22.), |ui| {
+                                                ui.set_width(width);
+                                                ui.add(egui::Label::new(text).truncate())
+                                            });
+                                        };
+                                        cell(ui, width * 0.28, RichText::new(&a.name).strong());
+                                        cell(ui, width * 0.48, RichText::new(target));
+                                        let label = match (a.method, saved) {
+                                            (_, true) => "Password",
+                                            (Method::Password, false) => "Ask",
+                                            (Method::Agent, _) => "SSH agent",
+                                            (Method::Key, _) => "Key file",
+                                        };
+                                        ui.weak(label);
+                                    });
+                                }
+                            });
+                    });
+            }
             if w.hosts.is_empty() {
                 ui.label("Restore the saved settings and profiles, then sync changes from this device. Verify host keys before reconnecting.");
             } else {
@@ -319,7 +350,15 @@ impl Setup {
                 }
             }
         } else {
-            ui.label(format!("Ready for your first sync. HopTerm will save settings and {} profiles, then sync changes automatically.",w.hosts.len()));
+            if w.hosts.is_empty() {
+                ui.label("No saved data found. Start sync to save your settings and any profiles you add later.");
+            } else {
+                ui.label(format!(
+                    "No saved data found. Start sync to save settings and {} from this computer.",
+                    count(w.hosts.len(), "profile")
+                ));
+            }
+            ui.weak("If you expected a restore, check the server and database name first.");
         }
         rule(ui);
         check(
@@ -457,7 +496,7 @@ impl Setup {
             {
                 self.advanced = !self.advanced;
             }
-            ui.weak(format!("{}  ·  {}", a.database, "Verified TLS"));
+            ui.weak(format!("{}  ·  Verified TLS", a.database));
         });
         if self.advanced || self.separate {
             check(ui, &mut self.separate, "Use a separate encryption password");
@@ -467,7 +506,11 @@ impl Setup {
                 a.encryption.zeroize();
             }
         }
-        ui.weak(if self.separate {"Keep the encryption password separately. You need it on a new device."}else{"Your database password also decrypts your settings. Keep the original password or choose a separate one in Advanced."});
+        ui.weak(if self.separate {
+            "Keep the encryption password separately. You need it on a new device."
+        } else {
+            "Your database password also decrypts your settings. Keep the original password or choose a separate one in Advanced."
+        });
         ui.label(
             RichText::new("HopTerm checks for saved data before creating a new database.")
                 .size(13.),

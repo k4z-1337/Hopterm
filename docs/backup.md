@@ -21,6 +21,8 @@ HopTerm runs offline until you set up a connection. **Database sync** connects d
 2. HopTerm decrypts the latest revision and shows its hosts and password count before writing anything to the new workspace. If you expected a restore and see **Start sync**, go back and check the endpoint, database name and permissions.
 3. Review the profile list. To import protected passwords into a fresh vault, set up and unlock a master key in Settings first. Otherwise, approved passwords go into this computer’s system keychain. Choose **Restore & sync**. The restored workspace is ready for automatic sync. Check host fingerprints independently and reselect any local private key files.
 
+![Review of a saved revision before restoring, using sample profiles](../design/sync-restore.png)
+
 Only one computer should edit the database at a time. Sync mirrors saved changes from this computer while HopTerm is running. It does not continually pull or merge changes between active computers. A stale writer pauses for review. A fresh installation cannot replace remote profiles with an empty workspace. A computer with existing profiles needs a separate confirmation to use its local profiles as the next revision. **Disconnect** forgets the link and remembered database login on this device. It preserves local profiles and remote history.
 
 ### Database requirements

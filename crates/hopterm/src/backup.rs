@@ -115,7 +115,7 @@ impl Export {
 }
 
 impl Snapshot {
-    pub(crate) fn hosts(&self) -> impl Iterator<Item = (&Address, bool)> {
+    pub(crate) fn hosts(&self) -> impl ExactSizeIterator<Item = (&Address, bool)> {
         self.profiles
             .iter()
             .map(|p| (&p.address, p.secret.is_some()))
