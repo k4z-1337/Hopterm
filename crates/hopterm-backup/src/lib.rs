@@ -8,6 +8,8 @@ mod wire;
 #[cfg(feature = "server")]
 #[doc(hidden)]
 pub mod server;
+#[cfg(feature = "direct")]
+pub use server::direct;
 
 use std::{
     fs::{self, File, OpenOptions},

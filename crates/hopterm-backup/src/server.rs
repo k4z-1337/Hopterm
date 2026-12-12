@@ -19,6 +19,8 @@ const MAX_REVISIONS: i64 = 512;
 const USAGE: &str =
     "Usage: hopterm-backup serve | pair | revoke | history | export REV FILE | prune-before REV";
 
+#[cfg(feature = "direct")]
+pub mod direct;
 #[cfg(feature = "mongo-store")]
 mod mongo;
 #[cfg(feature = "mysql-store")]
@@ -41,7 +43,7 @@ trait Store: Send {
     fn authorized(&mut self, digest: &[u8]) -> Result<bool>;
     fn head(&mut self) -> Result<u64>;
     fn read(&mut self, digest: Option<&[u8]>, revision: u64) -> Result<Snapshot>;
-    fn append(&mut self, digest: &[u8], revision: u64, bytes: &[u8]) -> Result<u8>;
+    fn append(&mut self, digest: Option<&[u8]>, revision: u64, bytes: &[u8]) -> Result<u8>;
     fn pair(&mut self, digest: Option<&[u8]>) -> Result<()>;
     fn history(&mut self) -> Result<Vec<Entry>>;
     fn prune(&mut self, revision: u64) -> Result<u64>;
@@ -161,7 +163,7 @@ fn handle(conn: &mut dyn Store, socket: TcpStream) -> Result<()> {
             if crypto::revision(&bytes)? != next {
                 return wire::write(&mut io, &[wire::CONFLICT]);
             }
-            let status = conn.append(&digest, next, &bytes).inspect_err(|_| {
+            let status = conn.append(Some(&digest), next, &bytes).inspect_err(|_| {
                 let _ = wire::write(&mut io, &[wire::STORAGE]);
             })?;
             wire::write(&mut io, &[status])

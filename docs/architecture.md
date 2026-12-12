@@ -15,7 +15,7 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 | [Live resources](resources.md) | A fixed read-only program on a separate SSH channel queries Linux counters. [hopterm-resources](../crates/hopterm-resources) calculates rates using server uptime. |
 | [Workspace](../crates/hopterm/src/model.rs) | An exclusive file lock and a JSON document hold settings, host profiles, trust records and references to protected credentials. The app writes a temporary sibling, syncs it, then replaces the previous file. |
 | [Local secrets](security.md) | [hopterm-vault](../crates/hopterm-vault) protects passwords with a master password. An explicit alternative uses the [OS keyring](https://docs.rs/keyring/3.6.3/keyring/). |
-| [Backups](backup.md) | An optional client encrypts selected records independently of the vault. The [server](../crates/hopterm-backup/src/server.rs) connects to [PostgreSQL](../crates/hopterm-backup/src/server/postgres.rs), [MySQL](../crates/hopterm-backup/src/server/mysql.rs) or [MongoDB](../crates/hopterm-backup/src/server/mongo.rs). Database drivers stay out of the desktop. Each write serializes token and quota checks with revision allocation. A legacy adapter can open an explicitly configured SQLite file. |
+| [Database sync and backups](backup.md) | The [desktop sync worker](../crates/hopterm/src/sync.rs) uses [direct database connections](../crates/hopterm-backup/src/server/direct.rs) to PostgreSQL, MySQL or MongoDB. It verifies the last revision before appending an encrypted snapshot. The optional manual service uses a separate token and database. |
 
 ## From a keystroke to a frame
 
@@ -47,7 +47,7 @@ The default is to save no password. We strongly recommend the optional master pa
 
 Hostnames, local key paths and trust decisions remain readable on disk. Keep the workspace private to the user. [Encrypted backups](backup.md) copy only portable data and explicitly selected passwords. Independent recovery cannot unlock the original vault.
 
-The backup worker can write an encrypted file, use an existing loopback forward or request a [dedicated channel](../crates/hopterm-ssh/src/backup.rs) on the approved SSH tab. Approval covers one operation on that live session and requires a matching trusted fingerprint. Only the server’s `127.0.0.1:8741` is reachable through this channel. Upload and verified readback use separate requests on the same SSH connection. The worker never starts a listener or retries on another route. Limit [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) to operation names, durations and error categories.
+The manual backup worker can write an encrypted file, use an existing loopback forward or request a [dedicated channel](../crates/hopterm-ssh/src/backup.rs) on the approved SSH tab. Approval covers one operation on that live session and requires a matching trusted fingerprint. Only the server’s `127.0.0.1:8741` is reachable through this channel. Upload and verified readback use separate requests on the same SSH connection. The worker never starts a listener or retries on another route. Limit [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) to operation names, durations and error categories.
 
 ## Desktop acceptance tests
 

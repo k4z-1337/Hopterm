@@ -31,6 +31,13 @@ pub fn lose_write() {
 pub fn count() -> usize {
     STATE.with_borrow(|s| s.entries.len())
 }
+// Sync workers and the main thread share these random per-link IDs. Keep
+// fault injection for ordinary keychain tests isolated on their own threads.
+fn sync_entries() -> &'static std::sync::Mutex<HashMap<String, Secret>> {
+    static ENTRIES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Secret>>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(Default::default)
+}
 pub struct Entry(String);
 impl Entry {
     pub fn new(service: &str, target: &str) -> Result<Self, Error> {
@@ -40,6 +47,14 @@ impl Entry {
         Ok(Self(target.into()))
     }
     pub fn get_password(&self) -> Result<String, Error> {
+        if self.0.starts_with("sync-") || self.0.contains("[sync-keychain.invalid]") {
+            return sync_entries()
+                .lock()
+                .unwrap()
+                .get(&self.0)
+                .map(|s| s.to_string())
+                .ok_or(Error::NoEntry);
+        }
         STATE.with_borrow(|s| {
             s.entries
                 .get(&self.0)
@@ -48,6 +63,13 @@ impl Entry {
         })
     }
     pub fn set_password(&self, value: &str) -> Result<(), Error> {
+        if self.0.starts_with("sync-") || self.0.contains("[sync-keychain.invalid]") {
+            sync_entries()
+                .lock()
+                .unwrap()
+                .insert(self.0.clone(), Secret::new(value.into()));
+            return Ok(());
+        }
         STATE.with_borrow_mut(|s| {
             if s.fail_after.is_some_and(|n| s.entries.len() >= n) {
                 return Err(unavailable());
@@ -59,6 +81,14 @@ impl Entry {
         })
     }
     pub fn delete_credential(&self) -> Result<(), Error> {
+        if self.0.starts_with("sync-") || self.0.contains("[sync-keychain.invalid]") {
+            return sync_entries()
+                .lock()
+                .unwrap()
+                .remove(&self.0)
+                .map(drop)
+                .ok_or(Error::NoEntry);
+        }
         STATE.with_borrow_mut(|s| {
             if s.refuse_delete {
                 return Err(unavailable());

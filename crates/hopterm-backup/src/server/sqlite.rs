@@ -113,8 +113,9 @@ impl Store for Sqlite {
             None => Snapshot::Missing,
         })
     }
-    fn append(&mut self, digest: &[u8], revision: u64, bytes: &[u8]) -> Result<u8> {
-        append(&mut self.0, digest, revision, bytes).map_err(|_| STORAGE_ERROR)
+    fn append(&mut self, digest: Option<&[u8]>, revision: u64, bytes: &[u8]) -> Result<u8> {
+        append(&mut self.0, digest.ok_or(STORAGE_ERROR)?, revision, bytes)
+            .map_err(|_| STORAGE_ERROR)
     }
     fn pair(&mut self, digest: Option<&[u8]>) -> Result<()> {
         match digest {

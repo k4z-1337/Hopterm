@@ -21,6 +21,7 @@ pub enum Dialog {
     },
     Editor(Box<Editor>),
     Settings,
+    Sync(Box<crate::sync::Setup>),
     Backup(Box<Backup>),
     Trust(usize),
     Close(usize),
@@ -317,6 +318,24 @@ impl App {
             Dialog::Editor(e) => self.editor(ui, e),
             Dialog::Master(m) => self.master(ui, m),
             Dialog::Settings => self.settings(ui),
+            Dialog::Sync(setup) => match setup.show(
+                ui,
+                &mut self.sync,
+                &mut self.work,
+                &mut self.vault,
+                self.store.as_ref(),
+            ) {
+                crate::sync::View::Stay => Action::Stay,
+                crate::sync::View::Close => Action::Close,
+                crate::sync::View::Manual => Action::Show(Dialog::Backup(Box::new(
+                    Backup::for_session(&self.work, self.tabs.get(self.active)),
+                ))),
+                crate::sync::View::Done => {
+                    style(ctx, self.work.settings.theme);
+                    self.tell("Database connected. See Sync & backups for status.");
+                    Action::Close
+                }
+            },
             Dialog::Backup(b) => match b.show(
                 ui,
                 &mut self.work,
@@ -393,6 +412,12 @@ impl App {
             }
             Dialog::Quit => {
                 ui.heading("Disconnect and quit?");
+                if self.sync.pending() {
+                    warn(
+                        ui,
+                        "Remote changes are pending. Wait for Synced before reinstalling. HopTerm will retry saved changes next time you open it.",
+                    );
+                }
                 ui.label("This closes all terminals and interrupts pending transfers.");
                 if self
                     .tabs
@@ -865,6 +890,13 @@ impl App {
         if changed {
             self.save_settings(ui.ctx(), previous);
         }
+        rule(ui);
+        ui.horizontal(|ui| {
+            if action_button(ui, "Sync & backups", Icon::Refresh).clicked() {
+                action = Action::Show(Dialog::Sync(Box::default()));
+            }
+            ui.weak(self.sync.status());
+        });
         rule(ui);
         ui.strong("Master key");
         ui.weak("Optional and recommended for saving passwords. You can also use your system keychain or enter a password each time.");

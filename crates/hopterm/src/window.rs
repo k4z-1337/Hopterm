@@ -303,13 +303,13 @@ impl App {
             self.hosts(&mut child(ui, "hosts", body))
         }
         let backup = box_at(r.left_bottom(), 11., -73., w - 22., 32.);
-        if footer_row(ui, backup, "cloud", "Backups", None).clicked() {
+        if footer_row(ui, backup, "cloud", "Sync & backups", None).clicked() {
             self.run(Cmd::Backups, &ctx)
         }
         ui.painter().text(
             backup.right_center() - vec2(9., 0.),
             Align2::RIGHT_CENTER,
-            "Manual",
+            self.sync.status(),
             FontId::proportional(12.),
             muted(ui),
         );

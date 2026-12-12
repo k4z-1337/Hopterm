@@ -9,6 +9,7 @@ description = "Encrypted HopTerm snapshots and self-hosted backup service"
 [features]
 default = ["postgres-store"]
 server = ["dep:rusqlite"]
+direct = ["remote", "dep:argon2"]
 remote = ["postgres-store", "mysql-store", "mongo-store"]
 postgres-store = ["server", "dep:postgres", "dep:postgres-native-tls", "dep:native-tls"]
 mysql-store = ["server", "dep:mysql"]
@@ -20,6 +21,7 @@ path = "src/main.rs"
 required-features = ["server"]
 
 [dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"], optional = true }
 postgres = { version = "0.19", optional = true }
 postgres-native-tls = { version = "0.5", optional = true }
 native-tls = { version = "0.2", optional = true }

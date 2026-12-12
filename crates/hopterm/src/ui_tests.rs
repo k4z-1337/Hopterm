@@ -159,7 +159,7 @@ fn menu_theme_sidebar_and_bottom_controls_are_live() {
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.app.dialog.is_none());
     h.click(85., 728.);
-    assert!(matches!(h.app.dialog, Some(Dialog::Backup(_))));
+    assert!(matches!(h.app.dialog, Some(Dialog::Sync(_))));
 }
 #[test]
 fn session_menu_opens_ssh_and_minimum_size_layout_paints() {

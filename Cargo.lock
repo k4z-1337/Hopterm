@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2853,6 +2853,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "uuid",
  "winresource",
@@ -2863,6 +2864,7 @@ dependencies = [
 name = "hopterm-backup"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "base64ct",
  "chacha20poly1305",
  "ctutils",

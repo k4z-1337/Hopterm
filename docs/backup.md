@@ -1,12 +1,53 @@
-# Encrypted backups
+# Database sync and encrypted backups
 
-HopTerm works offline. A manual backup can go to a local file or to a private server you operate. Both use the same encrypted format. The self-hosted Rust service stores encrypted HopTerm snapshots in PostgreSQL, MySQL or MongoDB. It does not dump or back up application databases. There is no account, scheduled upload or live synchronization.
+HopTerm runs offline until you set up a connection. **Database sync** connects directly to your remote database from the desktop. **Manual backup** saves an independent file or sends one snapshot at a time through an optional SSH service. You can use both. Neither feature backs up arbitrary database tables or server files.
 
-**Release candidate.** Try a restore with test accounts first. The vault and backup format still need independent review. Keep a separate copy of important data.
+**Release candidate.** Try a restore with test accounts first. The vault and sync format still need independent review. Keep a separate encrypted file before reformatting.
+
+## Database sync
+
+### First computer
+
+1. Open **Tools → Sync & backups**. Choose **PostgreSQL**, **MySQL** or **MongoDB**. Enter your database hostname, port, username and password. The port follows the engine. Use a dedicated login and a host with a verified TLS certificate. HopTerm needs direct network access to that endpoint.
+2. Select **Connect**. HopTerm checks the default database `hopterm_sync` and creates it if missing and permitted. **Advanced** lets you change its name and set a separate encryption password. You do not need Docker, an SSH session, a pairing token or a companion service.
+3. Review the destination. Choose **Include saved SSH passwords** to include all currently saved passwords and future changes. Leave it off for profiles and appearance only. **Remember database login** uses your system keychain. Clear it to connect only for this session.
+4. Choose **Start sync**. Look for **Synced** beside **Sync & backups**. Make a change to a saved host, then check that the revision number advances. Check **Sync now** before replacing the computer.
+
+![Desktop database connection form](../design/sync.png)
+
+### Recover after a reinstall
+
+1. Install HopTerm and connect from **Sync & backups** before adding local profiles. Use the same server, port, database and login. A custom database name or MongoDB auth source must match the original. If you used a separate encryption password, enter it under **Advanced**. If you changed the database password, log in with the current one and enter the original encryption password separately.
+2. HopTerm decrypts the latest revision and shows its hosts and password count before writing anything to the new workspace. If you expected a restore and see **Start sync**, go back and check the endpoint, database name and permissions.
+3. Review the profile list. To import protected passwords into a fresh vault, set up and unlock a master key in Settings first. Otherwise, approved passwords go into this computer’s system keychain. Choose **Restore & sync**. The restored workspace is ready for automatic sync. Check host fingerprints independently and reselect any local private key files.
+
+Only one computer should edit the database at a time. Sync mirrors saved changes from this computer while HopTerm is running. It does not continually pull or merge changes between active computers. A stale writer pauses for review. A fresh installation cannot replace remote profiles with an empty workspace. A computer with existing profiles needs a separate confirmation to use its local profiles as the next revision. **Disconnect** forgets the link and remembered database login on this device. It preserves local profiles and remote history.
+
+### Database requirements
+
+| Server | What the login needs |
+| --- | --- |
+| PostgreSQL | For automatic creation, permission to connect to `postgres` and `CREATEDB`. Alternatively, have an administrator create a dedicated database owned by the login. The role needs to create tables and indexes in its public schema. |
+| MySQL 8 with InnoDB | Grant CREATE, SELECT, INSERT, UPDATE and DELETE scoped to `hopterm_sync`. Set the maximum packet size to at least 8 MiB. |
+| MongoDB replica set | Grant readWrite scoped to `hopterm_sync`. The authentication database defaults to `admin`. A single-node replica set works. Use **DNS SRV** for an SRV endpoint and enter only its hostname. |
+
+Use the least-privileged dedicated login your server allows. After initial setup you can remove PostgreSQL’s database creation privilege. Use one dedicated database per person and keep the manual service in a different database. Tables or collections named `hopterm_credential` and `hopterm_snapshots` are managed by HopTerm. Remote TLS verification is mandatory in the desktop app. If it fails, check the certificate chain, hostname, credentials and network access.
+
+### What sync protects
+
+The portable data covers theme, font size, groups, hostnames, ports, usernames, authentication methods, shell integration, monitoring options and optionally saved passwords. Private keys and their local paths, terminal history, master keys, trust decisions, transfer state, MCP policies and database logins stay out of the snapshot. Each snapshot is limited to 4 MiB. The database retains the newest 25 revisions and the desktop restores the latest. Keep an independent file for longer retention.
+
+By default, the database login password also unlocks the encrypted snapshot. This lets a new computer recover using the same credentials. Anyone who knows that password and has the data can decrypt it. If the database operator should be unable to read saved logins, use a long, independent **encryption password** from the start. Keep that password separately. Losing it makes the data unrecoverable. The app derives a key using Argon2id and a fresh random salt and encrypts each revision with XChaCha20-Poly1305. The database sees sizes, times and revision numbers. It can still withhold or replay data. A local master key protects credentials on this computer independently.
+
+After a saved change, HopTerm waits about a second to combine edits, then uploads the encrypted revision and checks the stored bytes. It retries temporary failures after 30 seconds. Unlock the vault if the status says **Locked**. Closing before confirmation leaves a pending change for the next launch when the login is remembered. Wait for **Synced** before wiping this device. A lost acknowledgement or a competing change may require reconnecting for review. Removing the last profile requires confirmation before syncing an empty list.
+
+## Manual backups
+
+Use **Tools → Sync & backups → Manual backup…** for a separate recovery code and one-time snapshot. The following steps cover that optional workflow.
 
 ## Make a local backup first
 
-1. Open **Tools → Backups** and choose **Encrypted file**. All saved profiles and appearance settings are included. Passwords are excluded by default.
+1. Open **Tools → Sync & backups → Manual backup…** and choose **Encrypted file**. All saved profiles and appearance settings are included. Passwords are excluded by default.
 2. Choose **Generate** for a new recovery code or enter an existing one. Store it separately from your backup, for example in an independent password manager. Keep track of which code belongs to which snapshots. Generating another code leaves older snapshots encrypted under their original code. Check **Saved separately** once you have a safe copy.
 3. If needed, select individual saved passwords. An encrypted vault must be unlocked to export its entries. Prompt-only passwords and agent credentials are never included.
 4. Choose **Create backup** and a **new** local filename ending in `.hopbackup`. HopTerm encrypts on the desktop, writes the file, then reads it back and compares the decrypted bytes with the original. Keep the code until you have successfully restored the backup.
@@ -66,7 +107,7 @@ The pairing command prints the sole active **server token**. Protect it from log
 ## Use your active SSH tab
 
 1. Connect to the backup server in HopTerm and verify its host key through a trusted channel. Keep that SSH tab active.
-2. Open **Tools → Backups → SSH session**. Check the username, server and tab shown. Confirm permission to send the server token for this operation.
+2. Open **Tools → Sync & backups → Manual backup… → SSH session**. Check the username, server and tab shown. Confirm permission to send the server token for this operation.
 3. Enter the server token and your recovery code. Select passwords individually if needed and choose **Create backup**. HopTerm reads back and decrypts the new revision before reporting success. Record the revision separately. If the connection drops, inspect history before retrying.
 
 HopTerm opens a [direct SSH channel](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2) only to `127.0.0.1:8741` on that server. The account must allow forwarding to this destination, which an administrator can restrict with [PermitOpen](https://man.openbsd.org/sshd_config#PermitOpen). No second login, shell command or local listener is required. Changing tabs or losing trust invalidates approval. HopTerm never redirects the operation to a different tab or port. The backup service receives the bearer token and encrypted snapshot. The recovery code stays on your device.

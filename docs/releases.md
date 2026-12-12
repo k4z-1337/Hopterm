@@ -19,10 +19,12 @@ Install [stable Rust](https://rustup.rs/). On Windows install the [MSVC tools an
 
 ```sh
 sudo apt-get update
-sudo apt-get install build-essential pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri
+sudo apt-get install build-essential cmake libssl-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri
 ```
 
 From the project root on any desktop, use `cargo run --locked -p hopterm` for development or `cargo build --release --locked -p hopterm -p hopterm-mcp` for optimized binaries. The [Rust workspace](../Cargo.toml) uses the committed lockfile. The [browser preview](../design/index.html) is independent.
+
+The desktop includes all three database drivers. On Linux, CI also runs `python3 scripts/sync-smoke.py` with Docker. It creates a private PostgreSQL container, tests database creation and encrypted recovery in a fresh workspace, and removes the test container. The separate backup service remains optional.
 
 ## Run the checks
 
@@ -75,7 +77,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 ## Prepare a desktop prerelease
 
 1. Keep both license files at the project root. The workspace must contain a package and executable both named `hopterm`. Choose an unused version ending in `-alpha.N`, `-beta.N` or `-rc.N`.
-2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.3`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
+2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.4`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
 3. The [release workflow](../.github/workflows/release.yml) checks [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html), repeats CI and builds the optimized executable. Only the final job has repository write access. It checks all four archives and rejects existing tags or releases before creating an [unpublished draft](https://cli.github.com/manual/gh_release_create) for the tested commit.
 
 ## Review before publishing

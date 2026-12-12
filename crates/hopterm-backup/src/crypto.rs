@@ -77,11 +77,19 @@ fn cipher(code: &str) -> Result<XChaCha20Poly1305> {
 
 pub fn seal(code: &str, revision: u64, data: &[u8]) -> Result<Vec<u8>> {
     check_size(data)?;
-    let cipher = cipher(code)?;
+    encrypt(MAGIC, revision, data, |_| cipher(code))
+}
+fn encrypt(
+    magic: &[u8; 8],
+    revision: u64,
+    data: &[u8],
+    key: impl FnOnce(&[u8; 24]) -> Result<XChaCha20Poly1305>,
+) -> Result<Vec<u8>> {
     let mut nonce = [0; 24];
     getrandom::fill(&mut nonce).map_err(|_| BAD_RANDOM)?;
+    let cipher = key(&nonce)?;
     let mut out = Vec::with_capacity(HEADER + data.len() + TAG);
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(magic);
     out.extend_from_slice(&revision.to_be_bytes());
     out.extend_from_slice(&nonce);
     let mut body = Zeroizing::new(data.to_vec());
@@ -108,10 +116,16 @@ pub fn open(code: &str, expected: Option<u64>, bytes: &[u8]) -> Result<Vec<u8>> 
     if expected.is_some_and(|n| n != actual) {
         return Err("The server returned a different revision.");
     }
+    decrypt(bytes, |_| cipher(code))
+}
+fn decrypt(
+    bytes: &[u8],
+    key: impl FnOnce(&[u8; 24]) -> Result<XChaCha20Poly1305>,
+) -> Result<Vec<u8>> {
     let (aad, sealed) = bytes.split_at(HEADER);
     let (_, nonce) = aad.split_last_chunk::<24>().ok_or(BAD_FORMAT)?;
     let (body, tag) = sealed.split_last_chunk::<TAG>().ok_or(BAD_FORMAT)?;
-    let cipher = cipher(code)?;
+    let cipher = key(nonce)?;
     let mut data = body.to_vec();
     if cipher
         .decrypt_inout_detached(nonce.into(), aad, data.as_mut_slice().into(), tag.into())
@@ -122,3 +136,51 @@ pub fn open(code: &str, expected: Option<u64>, bytes: &[u8]) -> Result<Vec<u8>> 
     }
     Ok(data)
 }
+
+// A different envelope separates direct sync from bearer-token service history.
+// The random 192-bit nonce also provides a fresh salt on every write. Cost and
+// key size are fixed locally, regardless of data served by the database.
+#[cfg(feature = "direct")]
+mod sync {
+    use super::*;
+    use argon2::{Algorithm, Argon2, Block, Params, Version};
+    const SYNC: &[u8; 8] = b"HOPSYNC1";
+    const KDF: &str = "Cannot derive the database encryption key.";
+    fn key(secret: &str, nonce: &[u8; 24]) -> Result<XChaCha20Poly1305> {
+        if secret.trim().is_empty() || secret.len() > 1024 {
+            return Err("Check your sync password.");
+        }
+        let p = Params::new(65_536, 3, 4, Some(32)).map_err(|_| KDF)?;
+        let mut mem = Zeroizing::new(Vec::new());
+        mem.try_reserve_exact(p.block_count()).map_err(|_| KDF)?;
+        mem.resize(p.block_count(), Block::default());
+        let mut key = Zeroizing::new([0u8; 32]);
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, p)
+            .hash_password_into_with_memory(
+                secret.as_bytes(),
+                nonce,
+                &mut key[..],
+                mem.as_mut_slice(),
+            )
+            .map_err(|_| KDF)?;
+        XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| KDF)
+    }
+    pub(crate) fn seal_sync(pass: &str, rev: u64, data: &[u8]) -> Result<Vec<u8>> {
+        check_size(data)?;
+        encrypt(SYNC, rev, data, |n| key(pass, n))
+    }
+    pub(crate) fn open_sync(pass: &str, rev: u64, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if !(MIN_BYTES..=MAX_BYTES).contains(&data.len())
+            || !data.starts_with(SYNC)
+            || data[8..16] != rev.to_be_bytes()
+        {
+            return Err(
+                "This database does not contain a compatible sync history. Check its name.",
+            );
+        }
+        decrypt(data,|n|key(pass,n)).map(Zeroizing::new)
+          .map_err(|_|"Cannot decrypt sync data. Check the original encryption password and the database.")
+    }
+}
+#[cfg(feature = "direct")]
+pub(crate) use sync::{open_sync, seal_sync};

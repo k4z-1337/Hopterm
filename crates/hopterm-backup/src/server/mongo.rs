@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const CONFIG: &str = "Use an authenticated MongoDB URI with a dedicated database and verified TLS.";
 const TIMEOUT: Duration = Duration::from_secs(5);
+const KEEP_DIRECT: usize = 25;
 
 struct Mongo {
     client: Client,
@@ -23,7 +24,11 @@ struct Mongo {
 }
 
 fn options(url: &str, allow_plaintext: bool) -> Result<ClientOptions> {
-    let mut uri = ConnectionString::parse(url).map_err(|_| CONFIG)?;
+    let uri = ConnectionString::parse(url).map_err(|_| CONFIG)?;
+    parsed_options(uri, allow_plaintext)
+}
+
+fn parsed_options(mut uri: ConnectionString, allow_plaintext: bool) -> Result<ClientOptions> {
     let name = uri.default_database.as_deref().ok_or(CONFIG)?;
     if name.is_empty()
         || name.len() > 63
@@ -73,7 +78,66 @@ fn options(url: &str, allow_plaintext: bool) -> Result<ClientOptions> {
 }
 
 pub(super) fn connect(url: &str, allow_plaintext: bool) -> Result<Box<dyn Store>> {
-    let client = Client::with_options(options(url, allow_plaintext)?).map_err(|_| STORAGE_ERROR)?;
+    open(options(url, allow_plaintext)?, true)
+}
+
+#[cfg(feature = "direct")]
+fn direct_options(url: &str, allow_plaintext: bool) -> Result<ClientOptions> {
+    use mongodb::options::{HostInfo, ServerAddress};
+    use std::net::IpAddr;
+
+    let mut uri = ConnectionString::parse(url).map_err(|_| CONFIG)?;
+    let name = uri.default_database.as_deref().ok_or(CONFIG)?;
+    if name.len() > 48
+        || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(CONFIG);
+    }
+    let dns = |host: &str| {
+        host.len() <= 253
+            && host.bytes().any(|b| b.is_ascii_alphabetic())
+            && host.split('.').all(|part| {
+                (1..=63).contains(&part.len())
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    let loopback = match &uri.host_info {
+        HostInfo::HostIdentifiers(seeds) => {
+            let [ServerAddress::Tcp { host, port }] = seeds.as_slice() else {
+                return Err(CONFIG);
+            };
+            if *port == Some(0) {
+                return Err(CONFIG);
+            }
+            match host.parse::<IpAddr>() {
+                Ok(ip) => ip.is_loopback(),
+                Err(_) if dns(host) => false,
+                _ => return Err(CONFIG),
+            }
+        }
+        HostInfo::DnsRecord(host) if dns(host) => false,
+        _ => return Err(CONFIG),
+    };
+    // An isolated test may opt in to a numeric loopback address. Do not let
+    // topology discovery extend that exception to a second host.
+    if allow_plaintext && loopback {
+        uri.direct_connection = Some(true);
+    }
+    parsed_options(uri, allow_plaintext && loopback)
+}
+
+#[cfg(feature = "direct")]
+pub(super) fn direct(url: &str, allow_plaintext: bool, create: bool) -> Result<Box<dyn Store>> {
+    open(direct_options(url, allow_plaintext)?, create)
+}
+
+fn open(opts: ClientOptions, create: bool) -> Result<Box<dyn Store>> {
+    let client = Client::with_options(opts).map_err(|_| STORAGE_ERROR)?;
     let db = client.default_database().ok_or(CONFIG)?;
     let hello = db
         .run_command(doc! {"hello": 1, "maxTimeMS": 5000})
@@ -83,11 +147,21 @@ pub(super) fn connect(url: &str, allow_plaintext: bool) -> Result<Box<dyn Store>
         return Err("MongoDB backups require a replica set, including on single-node servers.");
     }
     let guard = db.collection::<Document>("hopterm_credential");
-    guard
-        .update_one(doc! {"_id": 1}, doc! {"$setOnInsert": {"turn": 0_i64}})
-        .upsert(true)
-        .run()
-        .map_err(|_| STORAGE_ERROR)?;
+    // A restore must not materialize a database if the user mistyped its name.
+    if create
+        && guard
+            .find_one(doc! {"_id": 1})
+            .max_time(TIMEOUT)
+            .run()
+            .map_err(|_| STORAGE_ERROR)?
+            .is_none()
+    {
+        guard
+            .update_one(doc! {"_id": 1}, doc! {"$setOnInsert": {"turn": 0_i64}})
+            .upsert(true)
+            .run()
+            .map_err(|_| STORAGE_ERROR)?;
+    }
     Ok(Box::new(Mongo {
         client,
         guard,
@@ -124,8 +198,15 @@ fn number(doc: &Document) -> DbResult<u64> {
 impl Mongo {
     fn transaction<T>(
         &self,
+        on_paired: Option<T>,
         mut work: impl FnMut(&mut ClientSession, &Document) -> DbResult<T>,
     ) -> Result<T> {
+        let mut filter = doc! {"_id": 1};
+        if on_paired.is_some() {
+            // A direct append must never mutate a paired service database,
+            // even if pairing races with a previously successful connection.
+            filter.insert("digest", doc! {"$exists": false});
+        }
         let deadline = Instant::now() + TIMEOUT;
         let mut session = self
             .client
@@ -141,13 +222,20 @@ impl Mongo {
                 .map_err(|_| STORAGE_ERROR)?;
             // Updating first prevents stale snapshot reads after a conflicting
             // token rotation. Keep all network I/O to the desktop outside this transaction.
-            let result = self
+            let guard = self
                 .guard
-                .find_one_and_update(doc! {"_id": 1}, doc! {"$inc": {"turn": 1_i64}})
+                .find_one_and_update(filter.clone(), doc! {"$inc": {"turn": 1_i64}})
                 .max_time(TIMEOUT)
                 .session(&mut session)
-                .run()
-                .and_then(|guard| work(&mut session, &guard.ok_or_else(malformed)?));
+                .run();
+            if matches!(guard, Ok(None)) {
+                session
+                    .abort_transaction()
+                    .run()
+                    .map_err(|_| STORAGE_ERROR)?;
+                return on_paired.ok_or(STORAGE_ERROR);
+            }
+            let result = guard.and_then(|g| work(&mut session, &g.ok_or_else(malformed)?));
             match result {
                 Ok(value) => {
                     // Never replay an operation after an uncertain commit.
@@ -169,6 +257,32 @@ impl Mongo {
             }
         }
         Err(STORAGE_ERROR)
+    }
+
+    fn fetch(&self, revision: i64, session: Option<&mut ClientSession>) -> DbResult<Snapshot> {
+        let filter = if revision == 0 {
+            doc! {}
+        } else {
+            doc! {"_id": revision}
+        };
+        let query = self
+            .snapshots
+            .find_one(filter)
+            .sort(doc! {"_id": -1})
+            .max_time(TIMEOUT);
+        let found = match session {
+            Some(s) => query.session(s).run()?,
+            None => query.run()?,
+        };
+        let Some(row) = found else {
+            return Ok(Snapshot::Missing);
+        };
+        let n = number(&row)?;
+        let data = row.get_binary_generic("sealed").map_err(|_| malformed())?;
+        if !(crypto::MIN_BYTES..=crypto::MAX_BYTES).contains(&data.len()) {
+            return Err(malformed());
+        }
+        Ok(Snapshot::Found(n, data.clone()))
     }
 
     // Ask MongoDB for the actual binary length. Never trust a client-supplied
@@ -230,66 +344,68 @@ impl Store for Mongo {
 
     fn read(&mut self, digest: Option<&[u8]>, revision: u64) -> Result<Snapshot> {
         let revision = i64::try_from(revision).map_err(|_| STORAGE_ERROR)?;
-        self.transaction(|session, guard| {
-            if digest.is_some_and(|d| !matches_digest(guard, d)) {
+        let Some(digest) = digest else {
+            // Direct restore and administrative export are single read-only queries.
+            return self.fetch(revision, None).map_err(|_| STORAGE_ERROR);
+        };
+        self.transaction(None, |session, guard| {
+            if !matches_digest(guard, digest) {
                 return Ok(Snapshot::Denied);
             }
-            let filter = if revision == 0 {
-                doc! {}
-            } else {
-                doc! {"_id": revision}
-            };
-            let Some(row) = self
-                .snapshots
-                .find_one(filter)
-                .sort(doc! {"_id": -1})
-                .max_time(TIMEOUT)
-                .session(session)
-                .run()?
-            else {
-                return Ok(Snapshot::Missing);
-            };
-            let n = number(&row)?;
-            let data = row.get_binary_generic("sealed").map_err(|_| malformed())?;
-            if !(crypto::MIN_BYTES..=crypto::MAX_BYTES).contains(&data.len()) {
-                return Err(malformed());
-            }
-            Ok(Snapshot::Found(n, data.clone()))
+            self.fetch(revision, Some(session))
         })
     }
 
-    fn append(&mut self, digest: &[u8], revision: u64, bytes: &[u8]) -> Result<u8> {
+    fn append(&mut self, digest: Option<&[u8]>, revision: u64, bytes: &[u8]) -> Result<u8> {
         if !(crypto::MIN_BYTES..=crypto::MAX_BYTES).contains(&bytes.len())
             || revision > i64::MAX as u64
         {
             return Err(STORAGE_ERROR);
         }
-        self.transaction(|session, guard| {
-            if !matches_digest(guard, digest) {
-                return Ok(wire::DENIED);
-            }
-            let entries = self.entries(session)?;
-            if entries.first().map_or(0, |e| e.0) + 1 != revision {
-                return Ok(wire::CONFLICT);
-            }
-            let total: u64 = entries.iter().map(|e| e.2).sum();
-            if entries.len() as i64 >= MAX_REVISIONS
-                || total + bytes.len() as u64 > MAX_STORED_BYTES as u64
-            {
-                return Ok(wire::FULL);
-            }
-            self.snapshots
-                .insert_one(doc! {
-                    "_id": revision as i64, "received": DateTime::now(), "sealed": binary(bytes)
-                })
-                .session(session)
-                .run()?;
-            Ok(wire::OK)
-        })
+        self.transaction(
+            digest.is_none().then_some(wire::DENIED),
+            |session, guard| {
+                if digest.is_some_and(|d| !matches_digest(guard, d)) {
+                    return Ok(wire::DENIED);
+                }
+                let mut entries = self.entries(session)?;
+                if entries.first().map_or(0, |e| e.0) + 1 != revision {
+                    return Ok(wire::CONFLICT);
+                }
+                // Compute the quota on the post-prune set. Delete only after a
+                // successful insert, in the same transaction, so failure loses nothing.
+                let prune_through = if digest.is_none() {
+                    let cutoff = entries.get(KEEP_DIRECT - 1).map(|e| e.0);
+                    entries.truncate(KEEP_DIRECT - 1);
+                    cutoff
+                } else {
+                    None
+                };
+                let total: u64 = entries.iter().map(|e| e.2).sum();
+                if entries.len() as i64 >= MAX_REVISIONS
+                    || total + bytes.len() as u64 > MAX_STORED_BYTES as u64
+                {
+                    return Ok(wire::FULL);
+                }
+                self.snapshots
+                    .insert_one(doc! {
+                        "_id": revision as i64, "received": DateTime::now(), "sealed": binary(bytes)
+                    })
+                    .session(&mut *session)
+                    .run()?;
+                if let Some(cutoff) = prune_through {
+                    self.snapshots
+                        .delete_many(doc! {"_id":{"$lte": cutoff as i64}})
+                        .session(session)
+                        .run()?;
+                }
+                Ok(wire::OK)
+            },
+        )
     }
 
     fn pair(&mut self, digest: Option<&[u8]>) -> Result<()> {
-        self.transaction(|session, _| {
+        self.transaction(None, |session, _| {
             let change = match digest {
                 Some(d) => doc! {"$set":{"digest": binary(d)}},
                 None => doc! {"$unset":{"digest":""}},
@@ -312,7 +428,7 @@ impl Store for Mongo {
     }
 
     fn prune(&mut self, revision: u64) -> Result<u64> {
-        self.transaction(|session, _| {
+        self.transaction(None, |session, _| {
             let latest = self
                 .snapshots
                 .find_one(doc! {})
@@ -338,6 +454,31 @@ impl Store for Mongo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "direct")]
+    #[test]
+    fn direct_sync_handles_escaped_logins_and_limits_plaintext_to_loopback() {
+        let url = "mongodb://demo%40team:a%3A%40%2F%3F%23%25@127.0.0.1:27017/hopterm_sync?authSource=admin";
+        let opts = direct_options(url, true).unwrap();
+        assert_eq!(opts.direct_connection, Some(true));
+        let auth = opts.credential.unwrap();
+        assert_eq!(auth.source.as_deref(), Some("admin"));
+        assert_eq!(auth.username.as_deref(), Some("demo@team"));
+        assert_eq!(auth.password.as_deref(), Some("a:@/?#%"));
+        assert!(matches!(
+            direct_options(url, false).unwrap().tls,
+            Some(Tls::Enabled(_))
+        ));
+        let remote = url.replace("127.0.0.1", "db.example");
+        assert!(matches!(
+            direct_options(&remote, true).unwrap().tls,
+            Some(Tls::Enabled(_))
+        ));
+        assert!(direct_options(&format!("{remote}&tls=false"), true).is_err());
+        for db in ["admin", "1bad", "UPPER", "not-valid", &"x".repeat(49)] {
+            assert!(direct_options(&url.replace("hopterm_sync", db), true).is_err());
+        }
+    }
 
     #[test]
     fn requires_a_dedicated_database_and_authenticated_connection() {

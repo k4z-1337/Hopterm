@@ -11,6 +11,7 @@ mod model;
 mod session;
 mod smoke;
 mod style;
+mod sync;
 mod uploads;
 mod window;
 
@@ -56,6 +57,7 @@ struct App {
     store: Option<Store>,
     journal: Option<uploads::Journal>,
     work: Workspace,
+    sync: sync::Controller,
     vault: Option<Vault>,
     unlocked: bool,
     last_activity: Instant,
@@ -148,6 +150,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         Self {
+            sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
             journal,
             work,
@@ -501,7 +504,7 @@ impl App {
                 Some(Dialog::Editor(editor)) if idle || interrupted => {
                     editor.pass = Secret::default()
                 }
-                Some(Dialog::Backup(_)) if idle || interrupted => {
+                Some(Dialog::Backup(_) | Dialog::Sync(_)) if idle || interrupted => {
                     self.dialog = None;
                     self.tell("Closed inactive backup. Check history for any pending upload.");
                 }
@@ -536,6 +539,9 @@ impl App {
             )
         });
         self.guard_secrets(focused, input, SystemTime::now());
+        if let Some(store) = self.store.as_ref() {
+            self.sync.poll(store, &self.work, &mut self.vault);
+        }
 
         for i in 0..self.tabs.len() {
             let t = &mut self.tabs[i];
@@ -607,7 +613,8 @@ impl eframe::App for App {
                 .tabs
                 .iter()
                 .any(|t| t.profile.is_some() && t.state != State::Closed)
-                || self.dialog.is_some())
+                || self.dialog.is_some()
+                || self.sync.pending())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.dialog.is_none() {

@@ -1,16 +1,17 @@
 [package]
 name = "hopterm"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 edition = "2024"
 license.workspace = true
 publish = false
 description = "Native SSH terminal, server explorer and resource monitor"
 
 [dependencies]
+sha2 = "0.11"
 hopterm-ui = { path = "../hopterm-ui" }
 hopterm-terminal = { path = "../hopterm-terminal" }
 hopterm-ssh = { path = "../hopterm-ssh" }
-hopterm-backup = { path = "../hopterm-backup", default-features = false }
+hopterm-backup = { path = "../hopterm-backup", default-features = false, features = ["direct"] }
 hopterm-vault = { path = "../hopterm-vault" }
 hopterm-transfers = { path = "../hopterm-transfers" }
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }

@@ -258,6 +258,9 @@ impl Credential {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
+    // This local binding never goes into a portable snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_binding: Option<Uuid>,
     pub settings: Settings,
     pub hosts: Vec<Profile>,
     pub trust: BTreeMap<String, String>,
@@ -317,6 +320,7 @@ impl Workspace {
 pub struct Store {
     location: PathBuf,
     _guard: fs::File,
+    saves: std::cell::Cell<u64>,
 }
 impl Store {
     pub fn open(dir: &Path) -> io::Result<(Self, Workspace)> {
@@ -348,9 +352,13 @@ impl Store {
             Self {
                 location,
                 _guard: guard,
+                saves: std::cell::Cell::new(0),
             },
             w,
         ))
+    }
+    pub fn generation(&self) -> u64 {
+        self.saves.get()
     }
     pub fn save(&self, w: &Workspace) -> io::Result<()> {
         w.validate()?;
@@ -365,6 +373,7 @@ impl Store {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(&self.location)?;
+        self.saves.set(self.saves.get().wrapping_add(1));
         Ok(())
     }
     pub fn save_vault(&self, work: &mut Workspace, vault: &Vault) -> io::Result<()> {

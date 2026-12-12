@@ -52,7 +52,7 @@ const TOOLS: &[(Cmd, &str, &str)] = &[
     (Cmd::Search, "Find in terminal…", "Ctrl+Shift+F"),
     (Cmd::Transfers, "Transfers…", ""),
     (Cmd::Vault, "Saved passwords…", ""),
-    (Cmd::Backups, "Backups…", ""),
+    (Cmd::Backups, "Sync & backups…", ""),
     (Cmd::Settings, "Settings…", "Ctrl+,"),
 ];
 const HELP: &[(Cmd, &str, &str)] = &[(Cmd::Help, "Explore HopTerm", "F1")];
@@ -231,11 +231,7 @@ impl App {
             Cmd::Split => self.toggle_split(ctx),
             Cmd::Settings => self.dialog = Some(Dialog::Settings),
             Cmd::Transfers => self.dialog = Some(Dialog::Transfers),
-            Cmd::Backups => {
-                self.dialog = Some(Dialog::Backup(Box::new(
-                    crate::backup::Backup::for_session(&self.work, self.tabs.get(self.active)),
-                )))
-            }
+            Cmd::Backups => self.dialog = Some(Dialog::Sync(Box::default())),
             Cmd::Vault => {
                 if self.unlocked {
                     self.lock();

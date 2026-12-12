@@ -111,7 +111,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            cmake libssl-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
             libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri \
             python3-venv xauth xvfb dpkg-dev desktop-file-utils
       - name: Ensure the Windows installer compiler is available
@@ -124,6 +124,9 @@ jobs:
           }
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
+      - name: Restore a fresh desktop workspace from a direct PostgreSQL login
+        if: runner.os == 'Linux'
+        run: python3 scripts/sync-smoke.py
       - name: Test SSH and SFTP against a disposable loopback server
         if: runner.os == 'Linux'
         run: |

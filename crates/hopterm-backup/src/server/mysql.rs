@@ -17,7 +17,12 @@ const SHARE_TOKEN: &str = "SELECT digest FROM hopterm_credential WHERE id = 1 LO
 const LOCK_TOKEN: &str = "SELECT digest FROM hopterm_credential WHERE id = 1 FOR UPDATE";
 const HEAD: &str = "SELECT COALESCE(MAX(revision), 0) FROM hopterm_snapshots";
 
-struct MySql(Conn);
+struct MySql {
+    conn: Conn,
+    direct: bool,
+}
+
+const KEEP_DIRECT: u64 = 25;
 
 fn options(url: &str, allow_plaintext: bool) -> Result<Opts> {
     // Parse only the connection coordinates. Query options could override
@@ -73,7 +78,63 @@ fn one<T: FromRow>(db: &mut impl Queryable, sql: &str, args: impl Into<Params>) 
 }
 
 pub(super) fn connect(url: &str, allow_plaintext: bool) -> Result<Box<dyn Store>> {
-    let mut db = Conn::new(options(url, allow_plaintext)?).map_err(storage)?;
+    let db = Conn::new(options(url, allow_plaintext)?).map_err(storage)?;
+    initialize(db, false)
+}
+
+#[cfg(feature = "direct")]
+fn direct_options(url: &str, allow_plaintext: bool) -> Result<Opts> {
+    let opts = options(url, allow_plaintext)?;
+    let name = opts.get_db_name().ok_or(BAD_URL)?;
+    // Identifiers cannot be bound parameters. Check the decoded database
+    // name again here before using it in the only dynamic SQL statement.
+    if !(1..=48).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_lowercase()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        || matches!(
+            name,
+            "mysql" | "information_schema" | "performance_schema" | "sys"
+        )
+    {
+        return Err(BAD_URL);
+    }
+    if allow_plaintext
+        && !opts
+            .get_ip_or_hostname()
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err("Unencrypted MySQL sync is restricted to loopback test fixtures.");
+    }
+    Ok(opts)
+}
+
+#[cfg(feature = "direct")]
+pub(super) fn direct(url: &str, allow_plaintext: bool, create: bool) -> Result<Box<dyn Store>> {
+    let opts = direct_options(url, allow_plaintext)?;
+    let name = opts.get_db_name().ok_or(BAD_URL)?.to_owned();
+    // Use one authenticated connection for selection, optional creation
+    // and storage. Only ER_BAD_DB_ERROR (1049) permits a creation attempt.
+    let mut db =
+        Conn::new(OptsBuilder::from_opts(opts).db_name(None::<String>)).map_err(storage)?;
+    match db.select_db(&name) {
+        Ok(()) => (),
+        Err(::mysql::Error::MySqlError(error)) if create && error.code == 1049 => {
+            db.query_drop(format!(
+                "CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4"
+            ))
+            .map_err(|_| "Cannot create the MySQL sync database. Pre-create it or grant CREATE on that database.")?;
+            db.select_db(&name).map_err(storage)?;
+        }
+        Err(_) => return Err(STORAGE_ERROR),
+    }
+    initialize(db, true)
+}
+
+fn initialize(mut db: Conn, direct: bool) -> Result<Box<dyn Store>> {
     for statement in [
         "SET SESSION autocommit = 1, time_zone = '+00:00', innodb_lock_wait_timeout = 4, lock_wait_timeout = 4,
             sql_mode = 'STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION'",
@@ -102,12 +163,13 @@ pub(super) fn connect(url: &str, allow_plaintext: bool) -> Result<Box<dyn Store>
     if transactional != 2 {
         return Err(STORAGE_ERROR);
     }
-    db.query_drop(
-        "INSERT INTO hopterm_credential(id,digest) VALUES (1,NULL)
-        ON DUPLICATE KEY UPDATE id = 1",
-    )
-    .map_err(storage)?;
-    Ok(Box::new(MySql(db)))
+    // Never update an existing credential, even for concurrent first opens.
+    match db.query_drop("INSERT INTO hopterm_credential(id,digest) VALUES (1,NULL)") {
+        Ok(()) => (),
+        Err(::mysql::Error::MySqlError(error)) if error.code == 1062 => (),
+        Err(_) => return Err(STORAGE_ERROR),
+    }
+    Ok(Box::new(MySql { conn: db, direct }))
 }
 
 fn digest_row(db: &mut impl Queryable, sql: &str) -> Result<Option<Vec<u8>>> {
@@ -117,24 +179,26 @@ fn digest_row(db: &mut impl Queryable, sql: &str) -> Result<Option<Vec<u8>>> {
 impl Store for MySql {
     fn authorized(&mut self, digest: &[u8]) -> Result<bool> {
         Ok(authorized(
-            digest_row(&mut self.0, READ_TOKEN)?.as_deref(),
+            digest_row(&mut self.conn, READ_TOKEN)?.as_deref(),
             digest,
         ))
     }
 
     fn head(&mut self) -> Result<u64> {
-        one(&mut self.0, HEAD, ())
+        one(&mut self.conn, HEAD, ())
     }
 
     fn read(&mut self, digest: Option<&[u8]>, revision: u64) -> Result<Snapshot> {
         let mut tx = self
-            .0
+            .conn
             .start_transaction(TxOpts::default())
             .map_err(storage)?;
         let stored = digest_row(&mut tx, SHARE_TOKEN)?;
-        if let Some(key) = digest
-            && !authorized(stored.as_deref(), key)
-        {
+        let allowed = match digest {
+            Some(key) => authorized(stored.as_deref(), key),
+            None => !self.direct || stored.is_none(), // local admin export or unpaired sync
+        };
+        if !allowed {
             return Ok(Snapshot::Denied);
         }
         let revision = if revision == 0 {
@@ -157,13 +221,30 @@ impl Store for MySql {
         })
     }
 
-    fn append(&mut self, digest: &[u8], revision: u64, bytes: &[u8]) -> Result<u8> {
+    fn append(&mut self, digest: Option<&[u8]>, revision: u64, bytes: &[u8]) -> Result<u8> {
         let mut tx = self
-            .0
+            .conn
             .start_transaction(TxOpts::default())
             .map_err(storage)?;
-        if !authorized(digest_row(&mut tx, LOCK_TOKEN)?.as_deref(), digest) {
+        let stored = digest_row(&mut tx, LOCK_TOKEN)?;
+        let allowed = match digest {
+            Some(key) => authorized(stored.as_deref(), key),
+            None => self.direct && stored.is_none(),
+        };
+        if !allowed {
             return Ok(wire::DENIED);
+        }
+        if digest.is_none() {
+            // Keep the newest 24 existing snapshots plus the incoming one,
+            // including across revision gaps. Any failed write rolls this back.
+            let cutoff: Option<u64> = tx.exec_first_opt(
+                "SELECT revision FROM hopterm_snapshots ORDER BY revision DESC LIMIT 1 OFFSET ?",
+                (KEEP_DIRECT - 2,),
+            ).map_err(storage)?.transpose().map_err(storage)?;
+            if let Some(n) = cutoff {
+                tx.exec_drop("DELETE FROM hopterm_snapshots WHERE revision < ?", (n,))
+                    .map_err(storage)?;
+            }
         }
         let (head, count, total): (u64, i64, i64) = one(
             &mut tx,
@@ -190,11 +271,11 @@ impl Store for MySql {
     }
 
     fn pair(&mut self, digest: Option<&[u8]>) -> Result<()> {
-        if digest.is_some_and(|d| d.len() != 32) {
+        if self.direct || digest.is_some_and(|d| d.len() != 32) {
             return Err(STORAGE_ERROR);
         }
         // UPDATE takes the same exclusive lock as append and prune.
-        self.0
+        self.conn
             .exec_drop(
                 "UPDATE hopterm_credential SET digest = ? WHERE id = 1",
                 (digest,),
@@ -203,7 +284,7 @@ impl Store for MySql {
     }
 
     fn history(&mut self) -> Result<Vec<Entry>> {
-        self.0
+        self.conn
             .exec_opt(
                 "SELECT revision, DATE_FORMAT(received,'%Y-%m-%d %H:%i:%s'), byte_count
              FROM hopterm_snapshots ORDER BY revision DESC LIMIT ?",
@@ -216,9 +297,12 @@ impl Store for MySql {
     }
 
     fn prune(&mut self, revision: u64) -> Result<u64> {
+        if self.direct {
+            return Err(STORAGE_ERROR);
+        }
         wire::check_revision(revision)?;
         let mut tx = self
-            .0
+            .conn
             .start_transaction(TxOpts::default())
             .map_err(storage)?;
         digest_row(&mut tx, LOCK_TOKEN)?;
@@ -240,6 +324,80 @@ impl Store for MySql {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "direct")]
+    #[test]
+    fn direct_checks_decoded_identifiers_and_only_allows_loopback_test_plaintext() {
+        for name in [
+            "%60",
+            "upperCase",
+            "1start",
+            "a%20b",
+            "a%3BSELECT",
+            "_hidden",
+            "a-b",
+            "mysql",
+            "sys",
+            &"x".repeat(49),
+        ] {
+            let url = format!("mysql://a:b@127.0.0.1:3308/{name}");
+            assert!(direct_options(&url, false).is_err());
+        }
+        let url = "mysql://a%40b:p%3A%2F%40%25@example:3308/hopterm_sync";
+        assert!(direct_options(url, true).is_err());
+        let opts = direct_options(url, false).unwrap();
+        assert!(opts.get_ssl_opts().is_some());
+        assert_eq!(opts.get_user(), Some("a@b"));
+        assert_eq!(opts.get_pass(), Some("p:/@%"));
+        assert_eq!(opts.get_db_name(), Some("hopterm_sync"));
+    }
+
+    #[cfg(feature = "direct")]
+    #[test]
+    #[ignore = "requires a disposable self-signed MySQL on loopback with CREATE on an absent hopterm_driver database"]
+    fn direct_creation_pairing_and_retention_are_atomic() {
+        let path = std::env::var_os("HOPTERM_TEST_MYSQL_DIRECT_FILE").expect("fixture URL file");
+        let url = zeroize::Zeroizing::new(std::fs::read_to_string(path).unwrap());
+        let opts = direct_options(&url, true).unwrap();
+        assert!(opts.get_ip_or_hostname() == "127.0.0.1");
+        assert!(opts.get_tcp_port() != 3306 && opts.get_db_name() == Some("hopterm_driver"));
+        assert!(
+            direct(&url, false, true).is_err(),
+            "untrusted TLS certificate"
+        );
+        assert!(direct(&url, true, false).is_err(), "use an absent fixture");
+        assert!(connect(&url, true).is_err(), "create=false created the DB");
+
+        let mut sync = direct(&url, true, true).unwrap();
+        let mut service = connect(&url, true).unwrap();
+        let key = [15; 32];
+        let code = crate::generate_recovery_code().unwrap();
+        let blob = |n| crypto::seal(&code, n, b"fixture").unwrap();
+        assert_eq!(service.append(None, 1, &blob(1)), Ok(wire::DENIED));
+        service.pair(Some(&key)).unwrap();
+        assert_eq!(sync.append(None, 1, &blob(1)), Ok(wire::DENIED));
+        assert!(matches!(sync.read(None, 0), Ok(Snapshot::Denied)));
+        let full = MAX_REVISIONS as u64;
+        for n in 1..=full {
+            assert_eq!(service.append(Some(&key), n, &blob(n)), Ok(wire::OK));
+        }
+        let next = blob(full + 1);
+        let mut reopened = direct(&url, true, false).unwrap();
+        assert_eq!(reopened.append(None, full + 1, &next), Ok(wire::DENIED));
+        assert!(service.authorized(&key).unwrap());
+        service.pair(None).unwrap();
+        assert_eq!(sync.append(None, full, &blob(full)), Ok(wire::CONFLICT));
+        assert_eq!(service.history().unwrap().len(), full as usize);
+        assert_eq!(sync.append(None, full + 1, &next), Ok(wire::OK));
+        let history = reopened.history().unwrap();
+        assert_eq!(history.len(), 25);
+        assert_eq!(history[24].0, full - 23);
+        assert!(matches!(reopened.read(None, 0), Ok(Snapshot::Found(n,b)) if n==full+1 && b==next));
+        assert!(matches!(
+            reopened.read(None, full - 24),
+            Ok(Snapshot::Missing)
+        ));
+    }
 
     #[test]
     fn url_requires_a_named_database_and_cannot_override_tls_or_authentication() {
@@ -293,7 +451,7 @@ mod tests {
         let gate = Barrier::new(2);
         let write = |db: &mut dyn Store| {
             gate.wait();
-            db.append(&key, 1, &blob(1)).unwrap()
+            db.append(Some(&key), 1, &blob(1)).unwrap()
         };
         let (x, y) = std::thread::scope(|s| {
             let contender = s.spawn(|| write(a.as_mut()));
@@ -306,10 +464,10 @@ mod tests {
         ));
         a.pair(Some(&rotated)).unwrap();
         assert!(!b.authorized(&key).unwrap());
-        assert_eq!(b.append(&key, 2, &blob(2)), Ok(wire::DENIED));
+        assert_eq!(b.append(Some(&key), 2, &blob(2)), Ok(wire::DENIED));
         assert!(matches!(b.read(Some(&key), 1), Ok(Snapshot::Denied)));
         let second = blob(2);
-        assert_eq!(b.append(&rotated, 2, &second), Ok(wire::OK));
+        assert_eq!(b.append(Some(&rotated), 2, &second), Ok(wire::OK));
         assert!(
             matches!(a.read(Some(&rotated),0), Ok(Snapshot::Found(2,bytes)) if bytes == second)
         );
@@ -328,12 +486,12 @@ mod tests {
         let limit = MAX_REVISIONS as u64 + 1;
         a.pair(Some(&rotated)).unwrap();
         for n in 3..=limit {
-            assert_eq!(a.append(&rotated, n, &blob(n)), Ok(wire::OK));
+            assert_eq!(a.append(Some(&rotated), n, &blob(n)), Ok(wire::OK));
         }
         let next = blob(limit + 1);
-        assert_eq!(b.append(&rotated, limit + 1, &next), Ok(wire::FULL));
+        assert_eq!(b.append(Some(&rotated), limit + 1, &next), Ok(wire::FULL));
         assert_eq!(b.prune(limit), Ok(limit - 2));
-        assert_eq!(a.append(&rotated, limit + 1, &next), Ok(wire::OK));
+        assert_eq!(a.append(Some(&rotated), limit + 1, &next), Ok(wire::OK));
         a.pair(None).unwrap();
     }
 }

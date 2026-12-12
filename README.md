@@ -45,7 +45,9 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 
 Passwords are optional. We recommend the [master-password vault](crates/hopterm-vault) if you save them. You can also explicitly choose the OS keychain or enter a password each time.
 
-**Tools → Backups** creates encrypted snapshots of profiles and appearance settings. Include passwords individually if needed. Save to a file or use a [remote PostgreSQL, MySQL or MongoDB database](docs/backup.md#set-up-a-private-backup-server) through the self-hosted backup service. Database credentials stay on that service. A Compose setup can provision a private PostgreSQL database for you. Confirm the server in **SSH session** to skip manual port forwarding. Keep the recovery code separately.
+**Sync and recover.** In **Tools → Sync & backups**, choose PostgreSQL, MySQL or MongoDB. Enter a database server, username and password. HopTerm finds or creates `hopterm_sync`. Choose whether to include saved SSH passwords, then select **Start sync**. Changes to appearance and saved hosts sync automatically. After reinstalling, enter the same login, review the profiles and choose **Restore & sync**. [Setup, permissions and recovery](docs/backup.md#database-sync) · [Desktop screenshot](design/sync.png)
+
+You can also keep a separate [encrypted file](docs/backup.md#make-a-local-backup-first) or use the optional SSH backup service through **Manual backup…**.
 
 ## Connect an agent
 

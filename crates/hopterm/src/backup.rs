@@ -13,7 +13,7 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 const CHANGED: &str = "A selected password changed. Review your selection again.";
-type Selection = HashMap<Uuid, Uuid>; // profile ID -> approved credential ID
+pub(crate) type Selection = HashMap<Uuid, Uuid>; // profile ID -> approved credential ID
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,12 +50,16 @@ fn reveal(c: &Credential, a: &Address, vault: &mut Option<Vault>) -> Result<Pass
 
 // Keep the unwrapped vault key on its owner thread. Only references to explicitly
 // selected OS credentials cross to the worker that talks to the keychain.
-struct Export {
+pub(crate) struct Export {
     data: Snapshot,
     keychain: Vec<(usize, Credential)>,
 }
 impl Export {
-    fn capture(w: &Workspace, selected: &Selection, vault: &mut Option<Vault>) -> Result<Self> {
+    pub(crate) fn capture(
+        w: &Workspace,
+        selected: &Selection,
+        vault: &mut Option<Vault>,
+    ) -> Result<Self> {
         if !selected.is_empty()
             && let Some(header) = &w.header
             && !vault
@@ -98,7 +102,7 @@ impl Export {
         Ok(Self { data, keychain })
     }
 
-    fn encode(mut self) -> Result<Zeroizing<Vec<u8>>> {
+    pub(crate) fn encode(mut self) -> Result<Zeroizing<Vec<u8>>> {
         for (index, c) in self.keychain {
             let p = &mut self.data.profiles[index];
             p.secret = Some(reveal(&c, &p.address, &mut None)?);
@@ -111,6 +115,12 @@ impl Export {
 }
 
 impl Snapshot {
+    pub(crate) fn hosts(&self) -> impl Iterator<Item = (&Address, bool)> {
+        self.profiles
+            .iter()
+            .map(|p| (&p.address, p.secret.is_some()))
+    }
+
     fn validate(&mut self) -> Result<()> {
         if self.version != 1
             || self.profiles.len() > MAX_PROFILES
@@ -132,14 +142,14 @@ impl Snapshot {
         Ok(())
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         let mut data: Self =
             serde_json::from_slice(bytes).map_err(|_| "Invalid HopTerm snapshot.")?;
         data.validate()?;
         Ok(data)
     }
 
-    fn stage(&self, mut vault: Option<&mut Vault>, passwords: bool) -> Result<Import> {
+    pub(crate) fn stage(&self, mut vault: Option<&mut Vault>, passwords: bool) -> Result<Import> {
         let mut staged = Import {
             profiles: Vec::new(),
             settings: self.settings.clone(),
@@ -171,12 +181,12 @@ impl Snapshot {
 }
 
 // A failed keychain write or disconnected receiver must not strand earlier entries.
-struct Import {
+pub(crate) struct Import {
     profiles: Vec<Profile>,
     settings: Settings,
 }
 impl Import {
-    fn apply(mut self, workspace: &mut Workspace, store: &Store) -> Result<()> {
+    pub(crate) fn apply(mut self, workspace: &mut Workspace, store: &Store) -> Result<()> {
         let previous = workspace.hosts.len();
         let old = std::mem::replace(&mut workspace.settings, self.settings.clone());
         workspace.hosts.append(&mut self.profiles);
