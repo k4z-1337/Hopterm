@@ -10,9 +10,13 @@ Thumbs.db
 *.pfx
 *.p12
 *.sqlite*
+!/deploy/backup/compose.sqlite.yaml
 *.db
 *.db-*
 __pycache__/
 node_modules/
 .idea/
 .vscode/
+
+/deploy/backup/*.env
+/deploy/backup/*.url

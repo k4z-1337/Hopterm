@@ -15,7 +15,7 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 | [Live resources](resources.md) | A fixed read-only program on a separate SSH channel queries Linux counters. [hopterm-resources](../crates/hopterm-resources) calculates rates using server uptime. |
 | [Workspace](../crates/hopterm/src/model.rs) | An exclusive file lock and a JSON document hold settings, host profiles, trust records and references to protected credentials. The app writes a temporary sibling, syncs it, then replaces the previous file. |
 | [Local secrets](security.md) | [hopterm-vault](../crates/hopterm-vault) protects passwords with a master password. An explicit alternative uses the [OS keyring](https://docs.rs/keyring/3.6.3/keyring/). |
-| [Backups](backup.md) | An optional client encrypts selected records independently of the vault. Only the separate server binary needs the [SQLite connection](https://docs.rs/rusqlite/latest/rusqlite/struct.Connection.html). |
+| [Backups](backup.md) | An optional client encrypts selected records independently of the vault. The [server](../crates/hopterm-backup/src/server.rs) connects to [PostgreSQL](../crates/hopterm-backup/src/server/postgres.rs), [MySQL](../crates/hopterm-backup/src/server/mysql.rs) or [MongoDB](../crates/hopterm-backup/src/server/mongo.rs). Database drivers stay out of the desktop. Each write serializes token and quota checks with revision allocation. A legacy adapter can open an explicitly configured SQLite file. |
 
 ## From a keystroke to a frame
 

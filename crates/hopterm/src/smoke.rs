@@ -310,7 +310,14 @@ impl Smoke {
                         }
                         3 => app.run(crate::actions::CommandId::New, ctx),
                         4 => app.run(crate::actions::CommandId::Settings, ctx),
-                        5 => app.run(crate::actions::CommandId::Backups, ctx),
+                        5 => {
+                            // Match the disposable server key already pinned by the fixture.
+                            let addr = &first.profile.as_ref().unwrap().address;
+                            app.work
+                                .trust
+                                .insert(addr.endpoint(), first.key.clone().unwrap());
+                            app.run(crate::actions::CommandId::Backups, ctx);
+                        }
                         6 => app.run(crate::actions::CommandId::Commands, ctx),
                         _ if first.profile.is_some() => {
                             app.dialog = None;

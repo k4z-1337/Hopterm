@@ -342,6 +342,19 @@ pub enum BackupView {
 }
 
 impl Backup {
+    pub fn for_session(workspace: &Workspace, active: Option<&Tab>) -> Self {
+        let target = Target::verified(workspace, active);
+        Self {
+            destination: if target.is_some() {
+                Destination::Ssh
+            } else {
+                Destination::File
+            },
+            target,
+            ..Self::default()
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.progress.is_some()
     }
@@ -549,6 +562,10 @@ impl Backup {
                 Icon::Next,
             );
         });
+        ui.horizontal_wrapped(|ui|{
+            ui.weak("Remote storage via PostgreSQL, MySQL or MongoDB");
+            ui.hyperlink_to("Server setup", "https://github.com/mclol0/Hopterm/blob/main/docs/backup.md#set-up-a-private-backup-server");
+        });
         let target = match self.destination {
             Destination::Ssh => Target::verified(w, active),
             _ => None,
@@ -704,6 +721,20 @@ mod tests {
         w
     }
 
+    #[test]
+    fn remote_default_requires_matching_trust_and_separate_consent() {
+        let mut w = test_workspace();
+        let mut tab = Tab::empty(1, "atlas".into());
+        tab.state = State::Live;
+        tab.profile = Some(w.hosts[0].clone());
+        tab.key = w.trust.values().next().cloned();
+        let b = Backup::for_session(&w, Some(&tab));
+        assert!(b.destination == Destination::Ssh && b.target.is_some());
+        assert!(!b.approved && b.token.is_empty());
+        w.trust.clear();
+        assert!(Backup::for_session(&w, Some(&tab)).destination == Destination::File);
+        assert!(Backup::for_session(&w, None).destination == Destination::File);
+    }
     #[test]
     fn snapshot_drops_paths_and_trust() {
         let w = test_workspace();

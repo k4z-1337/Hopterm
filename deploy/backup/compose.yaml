@@ -8,13 +8,17 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8741:8741"
+    env_file:
+      - ${HOPTERM_BACKUP_ENV_FILE:-./backup.env}
+    environment:
+      TOKIO_WORKER_THREADS: "2"
     volumes:
-      - snapshots:/data
+      - exports:/data
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    pids_limit: 32
-    mem_limit: 192m
+    pids_limit: 80
+    mem_limit: 384m
 volumes:
-  snapshots:
+  exports:

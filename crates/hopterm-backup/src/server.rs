@@ -1,8 +1,7 @@
-//! Single-user storage. The admin CLI operates directly on the local database.
+//! Single-user storage. The service owns the database connection and the admin CLI.
 //! No administrative operation is exposed by the network protocol.
 use super::{DEFAULT_PORT, Result, crypto, wire, write_new};
 use ctutils::CtEq;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -13,96 +12,133 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const STORAGE_ERROR: &str = "Cannot access the backup database. Check permissions and free space.";
+const STORAGE_ERROR: &str =
+    "Cannot access backup storage. Check connectivity, TLS, permissions and free space.";
 const MAX_STORED_BYTES: i64 = 256 * 1024 * 1024;
 const MAX_REVISIONS: i64 = 512;
 const USAGE: &str =
     "Usage: hopterm-backup serve | pair | revoke | history | export REV FILE | prune-before REV";
 
-fn database(path: &Path) -> Result<Connection> {
-    let mut options = fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path).map_err(|_| STORAGE_ERROR)?;
-    let conn = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
-    conn.busy_timeout(Duration::from_secs(4))
-        .map_err(|_| STORAGE_ERROR)?;
-    conn.execute_batch(
-        "PRAGMA trusted_schema = OFF;
-         PRAGMA synchronous = FULL;
-         CREATE TABLE IF NOT EXISTS credential (
-             id INTEGER PRIMARY KEY CHECK(id=1), digest BLOB NOT NULL CHECK(length(digest)=32)
-         ) STRICT;
-         CREATE TABLE IF NOT EXISTS snapshots (
-             revision INTEGER PRIMARY KEY CHECK(revision>0),
-             received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-             sealed BLOB NOT NULL
-         ) STRICT;",
-    )
-    .map_err(|_| STORAGE_ERROR)?;
-    Ok(conn)
+#[cfg(feature = "mongo-store")]
+mod mongo;
+#[cfg(feature = "mysql-store")]
+mod mysql;
+#[cfg(feature = "postgres-store")]
+mod postgres;
+mod sqlite;
+
+type Entry = (u64, String, u64);
+enum Snapshot {
+    Denied,
+    Missing,
+    Found(u64, Vec<u8>),
 }
 
-fn authorized(conn: &Connection, digest: &[u8]) -> rusqlite::Result<bool> {
-    let stored: Option<Vec<u8>> = conn
-        .query_row("SELECT digest FROM credential WHERE id=1", [], |row| {
-            row.get(0)
+/// Each worker owns one handle. Operations must finish their transaction
+/// before returning to the network loop. Reads and appends recheck the token
+/// atomically, even when a previous packet already passed authentication.
+trait Store: Send {
+    fn authorized(&mut self, digest: &[u8]) -> Result<bool>;
+    fn head(&mut self) -> Result<u64>;
+    fn read(&mut self, digest: Option<&[u8]>, revision: u64) -> Result<Snapshot>;
+    fn append(&mut self, digest: &[u8], revision: u64, bytes: &[u8]) -> Result<u8>;
+    fn pair(&mut self, digest: Option<&[u8]>) -> Result<()>;
+    fn history(&mut self) -> Result<Vec<Entry>>;
+    fn prune(&mut self, revision: u64) -> Result<u64>;
+}
+fn authorized(stored: Option<&[u8]>, digest: &[u8]) -> bool {
+    stored.is_some_and(|d| d.len() == 32 && bool::from(d.ct_eq(digest)))
+}
+
+const CONFIG_ERROR: &str =
+    "Set exactly one database URL, URL file, or explicit legacy SQLite path.";
+const INVALID_URL: &str =
+    "Expected a PostgreSQL, MySQL or MongoDB URL for a dedicated HopTerm database.";
+#[cfg(not(all(
+    feature = "mysql-store",
+    feature = "postgres-store",
+    feature = "mongo-store"
+)))]
+const NO_DRIVER: &str = "Missing database driver. Build hopterm-backup with --features remote.";
+enum Database {
+    Legacy(PathBuf),
+    Remote {
+        url: Zeroizing<String>,
+        allow_plaintext: bool,
+    },
+}
+impl Database {
+    fn from_env() -> Result<Self> {
+        let direct = env::var_os("HOPTERM_BACKUP_DATABASE_URL");
+        let file = env::var_os("HOPTERM_BACKUP_DATABASE_URL_FILE");
+        let path = env::var_os("HOPTERM_BACKUP_DB");
+        let raw = match (direct, file, path) {
+            (None, None, Some(path)) if !path.is_empty() => return Ok(Self::Legacy(path.into())),
+            (Some(url), None, None) => url.into_string().map_err(|_| INVALID_URL)?,
+            (None, Some(path), None) => {
+                let mut text = String::new();
+                fs::File::open(path)
+                    .and_then(|f| f.take(8195).read_to_string(&mut text))
+                    .map_err(|_| "Cannot read database URL file.")?;
+                text
+            }
+            _ => return Err(CONFIG_ERROR),
+        };
+        let mut url = Zeroizing::new(raw);
+        let len = url.trim_end_matches(['\r', '\n']).len();
+        if url.len() >= 8195 || len > 8192 || len == 0 {
+            return Err(INVALID_URL);
+        }
+        url.truncate(len);
+        if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(INVALID_URL);
+        }
+        let allow_plaintext = match env::var_os("HOPTERM_BACKUP_ALLOW_PLAINTEXT") {
+            None => false,
+            Some(s) if s == "0" => false,
+            Some(s) if s == "1" => true,
+            _ => return Err("Invalid database transport setting."),
+        };
+        Ok(Self::Remote {
+            url,
+            allow_plaintext,
         })
-        .optional()?;
-    Ok(stored.is_some_and(|d| bool::from(d.as_slice().ct_eq(digest))))
-}
-
-fn head(conn: &Connection) -> rusqlite::Result<u64> {
-    conn.query_row("SELECT COALESCE(MAX(revision),0) FROM snapshots", [], |r| {
-        r.get::<_, i64>(0).map(|n| n as u64)
-    })
-}
-
-fn fetch(conn: &Connection, revision: u64) -> rusqlite::Result<Option<Vec<u8>>> {
-    conn.query_row(
-        "SELECT sealed FROM snapshots WHERE revision=?1 AND length(sealed) <= ?2",
-        params![revision as i64, crypto::MAX_BYTES as i64],
-        |row| row.get(0),
-    )
-    .optional()
-}
-
-// No database lock is held during network I/O. Check token rotation and a
-// competing upload again inside the write transaction before committing.
-fn append(
-    conn: &mut Connection,
-    digest: &[u8],
-    revision: u64,
-    bytes: &[u8],
-) -> rusqlite::Result<u8> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !authorized(&tx, digest)? {
-        return Ok(wire::DENIED);
     }
-    if head(&tx)? + 1 != revision {
-        return Ok(wire::CONFLICT);
+
+    fn open(&self) -> Result<Box<dyn Store>> {
+        match self {
+            Self::Legacy(path) => sqlite::connect(path),
+            Self::Remote {
+                url,
+                allow_plaintext,
+            } => connect_remote(url, *allow_plaintext),
+        }
     }
-    let (count, total): (i64, i64) = tx.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(length(sealed)),0) FROM snapshots",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if count >= MAX_REVISIONS || total + bytes.len() as i64 > MAX_STORED_BYTES {
-        return Ok(wire::FULL);
-    }
-    tx.execute(
-        "INSERT INTO snapshots(revision,sealed) VALUES(?1,?2)",
-        params![revision as i64, bytes],
-    )?;
-    tx.commit()?;
-    Ok(wire::OK)
 }
 
-fn handle(conn: &mut Connection, socket: TcpStream) -> Result<()> {
+fn connect_remote(url: &str, allow_plaintext: bool) -> Result<Box<dyn Store>> {
+    let Some((scheme, _)) = url.split_once("://") else {
+        return Err(INVALID_URL);
+    };
+    let _ = allow_plaintext;
+    match scheme {
+        #[cfg(feature = "postgres-store")]
+        "postgres" | "postgresql" => postgres::connect(url, allow_plaintext),
+        #[cfg(not(feature = "postgres-store"))]
+        "postgres" | "postgresql" => Err(NO_DRIVER),
+        #[cfg(feature = "mysql-store")]
+        "mysql" => mysql::connect(url, allow_plaintext),
+        #[cfg(not(feature = "mysql-store"))]
+        "mysql" => Err(NO_DRIVER),
+        #[cfg(feature = "mongo-store")]
+        "mongodb" | "mongodb+srv" => mongo::connect(url, allow_plaintext),
+        #[cfg(not(feature = "mongo-store"))]
+        "mongodb" | "mongodb+srv" => Err(NO_DRIVER),
+        _ => Err(INVALID_URL),
+    }
+}
+
+fn handle(conn: &mut dyn Store, socket: TcpStream) -> Result<()> {
     let mut io = wire::Stream::new(socket);
     if &wire::read::<8>(&mut io)? != wire::MAGIC {
         return Err("Unknown protocol.");
@@ -112,42 +148,41 @@ fn handle(conn: &mut Connection, socket: TcpStream) -> Result<()> {
     io.read_exact(&mut key[..]).map_err(|_| "Missing token.")?;
     let digest = Sha256::digest(&key[..]);
     drop(key);
-    if !authorized(conn, &digest).unwrap_or(false) {
+    if !conn.authorized(&digest)? {
         return wire::write(&mut io, &[wire::DENIED]);
     }
     wire::write(&mut io, &[wire::OK])?;
     match op {
         wire::PUT => {
-            let next = head(conn).map_err(|_| STORAGE_ERROR)? + 1;
+            let next = conn.head()?.checked_add(1).ok_or(STORAGE_ERROR)?;
             wire::check_revision(next)?;
             wire::write(&mut io, &next.to_be_bytes())?;
             let bytes = wire::read_blob(&mut io)?;
             if crypto::revision(&bytes)? != next {
                 return wire::write(&mut io, &[wire::CONFLICT]);
             }
-            let status = append(conn, &digest, next, &bytes).unwrap_or(wire::STORAGE);
+            let status = conn.append(&digest, next, &bytes).inspect_err(|_| {
+                let _ = wire::write(&mut io, &[wire::STORAGE]);
+            })?;
             wire::write(&mut io, &[status])
         }
         wire::GET => {
             let requested = u64::from_be_bytes(wire::read(&mut io)?);
-            let tx = conn.transaction().map_err(|_| STORAGE_ERROR)?;
-            if !authorized(&tx, &digest).unwrap_or(false) {
-                return wire::write(&mut io, &[wire::DENIED]);
-            }
-            let revision = if requested == 0 {
-                head(&tx).map_err(|_| STORAGE_ERROR)?
-            } else {
+            if requested != 0 {
                 wire::check_revision(requested)?;
-                requested
-            };
-            let bytes = fetch(&tx, revision);
-            drop(tx);
-            match bytes {
-                Ok(Some(bytes)) if crypto::revision(&bytes) == Ok(revision) => {
+            }
+            let result = conn.read(Some(&digest), requested).inspect_err(|_| {
+                let _ = wire::write(&mut io, &[wire::STORAGE]);
+            })?;
+            match result {
+                Snapshot::Found(n, bytes)
+                    if (requested == 0 || requested == n) && crypto::revision(&bytes) == Ok(n) =>
+                {
                     wire::write(&mut io, &[wire::OK])?;
                     wire::send_blob(&mut io, &bytes)
                 }
-                Ok(None) => wire::write(&mut io, &[wire::MISSING]),
+                Snapshot::Denied => wire::write(&mut io, &[wire::DENIED]),
+                Snapshot::Missing => wire::write(&mut io, &[wire::MISSING]),
                 _ => wire::write(&mut io, &[wire::STORAGE]),
             }
         }
@@ -155,7 +190,7 @@ fn handle(conn: &mut Connection, socket: TcpStream) -> Result<()> {
     }
 }
 
-fn serve(path: &Path, in_container: bool) -> Result<()> {
+fn serve(db: &Database, in_container: bool) -> Result<()> {
     let port = match env::var("HOPTERM_BACKUP_PORT") {
         Ok(s) => s.parse::<u16>().map_err(|_| "Invalid listening port.")?,
         Err(_) => DEFAULT_PORT,
@@ -168,7 +203,7 @@ fn serve(path: &Path, in_container: bool) -> Result<()> {
     let listener = TcpListener::bind((host, port)).map_err(|_| "Cannot bind the backup port.")?;
     let mut workers = Vec::new();
     for _ in 0..4 {
-        workers.push(database(path)?);
+        workers.push(Some(db.open()?));
     }
     println!(
         "{}",
@@ -184,7 +219,16 @@ fn serve(path: &Path, in_container: bool) -> Result<()> {
                     match socket {
                         Ok(socket) => {
                             // Malformed requests affect one connection only. Never log packet bytes.
-                            let _ = handle(&mut conn, socket);
+                            if conn.is_none() {
+                                conn = db.open().ok();
+                            }
+                            if let Some(store) = conn.as_mut()
+                                && handle(store.as_mut(), socket) == Err(STORAGE_ERROR)
+                            {
+                                // A commit may have succeeded before the connection dropped.
+                                // Reconnect for the next request without replaying the write.
+                                conn = None;
+                            }
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(100)),
                     }
@@ -204,77 +248,50 @@ fn number(s: &str) -> Result<u64> {
 }
 
 pub fn run() -> Result<()> {
-    let path = env::var_os("HOPTERM_BACKUP_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("hopterm-backup.sqlite3"));
     let args: Vec<_> = env::args().skip(1).collect();
-    if args == ["serve"] {
-        return serve(&path, false);
-    }
-    // Docker publishes this port on host loopback only.
-    if args == ["serve", "--container"] {
-        return serve(&path, true);
-    }
     if args.is_empty() || args[0] == "--help" {
         println!("{USAGE}");
         return Ok(());
     }
-    let conn = database(&path)?;
+    let db = Database::from_env()?;
+    if args == ["serve"] {
+        return serve(&db, false);
+    }
+    if args == ["serve", "--container"] {
+        return serve(&db, true);
+    }
+    let mut conn = db.open()?;
     match args.as_slice() {
         [cmd] if cmd == "pair" => {
             let token = Zeroizing::new(crypto::generate(crypto::TOKEN)?);
             let key = crypto::decode(&token, crypto::TOKEN)?;
             let digest = Sha256::digest(&key[..]);
-            conn.execute(
-                "INSERT OR REPLACE INTO credential(id,digest) VALUES(1,?1)",
-                [&digest[..]],
-            )
-            .map_err(|_| STORAGE_ERROR)?;
+            conn.pair(Some(&digest))?;
             println!("{}", token.as_str());
         }
-        [cmd] if cmd == "revoke" => {
-            conn.execute("DELETE FROM credential", [])
-                .map_err(|_| STORAGE_ERROR)?;
-        }
+        [cmd] if cmd == "revoke" => conn.pair(None)?,
         [cmd] if cmd == "history" => {
-            let mut rows = conn
-                .prepare(
-                    "SELECT revision,received,length(sealed) FROM snapshots ORDER BY revision DESC",
-                )
-                .map_err(|_| STORAGE_ERROR)?;
-            let entries = rows
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                })
-                .map_err(|_| STORAGE_ERROR)?;
+            let rows = conn.history()?;
             println!("Revision\tReceived (UTC)\tBytes");
-            for entry in entries {
-                let (revision, time, len) = entry.map_err(|_| STORAGE_ERROR)?;
+            for (revision, time, len) in rows {
+                if time.chars().any(char::is_control) {
+                    return Err(STORAGE_ERROR);
+                }
                 println!("{revision}\t{time}\t{len}");
             }
         }
         [cmd, rev, output] if cmd == "export" => {
             let n = number(rev)?;
-            let bytes = fetch(&conn, n)
-                .map_err(|_| STORAGE_ERROR)?
-                .ok_or("No matching revision.")?;
-            if crypto::revision(&bytes)? != n {
+            let Snapshot::Found(found, bytes) = conn.read(None, n)? else {
+                return Err("No matching revision.");
+            };
+            if found != n || crypto::revision(&bytes)? != n {
                 return Err("Revision mismatch.");
             }
             write_new(Path::new(output), &bytes)?;
         }
         [cmd, rev] if cmd == "prune-before" => {
-            let n = number(rev)?;
-            if n > head(&conn).map_err(|_| STORAGE_ERROR)? {
-                return Err("Cannot remove the latest revision.");
-            }
-            let removed = conn
-                .execute("DELETE FROM snapshots WHERE revision < ?1", [n as i64])
-                .map_err(|_| STORAGE_ERROR)?;
+            let removed = conn.prune(number(rev)?)?;
             println!("Removed {removed} earlier revisions.");
         }
         _ => return Err(USAGE),

@@ -1,0 +1,25 @@
+name: hopterm-backup
+services:
+  backup:
+    extends:
+      file: compose.yaml
+      service: backup
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    restart: unless-stopped
+    env_file:
+      - ${HOPTERM_POSTGRES_ENV_FILE:-./postgres.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-postgres.sql:/docker-entrypoint-initdb.d/10-hopterm.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hopterm", "-d", "hopterm"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:
+  exports:

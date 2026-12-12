@@ -6,13 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, Option<PathBuf>);
 impl Scratch {
     fn new() -> Self {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("backup-{}", getrandom::u64().unwrap()));
         fs::create_dir(&dir).unwrap();
-        Self(dir)
+        Self(dir, None)
     }
 }
 impl Drop for Scratch {
@@ -101,9 +101,22 @@ mod service {
     impl Scratch {
         fn command(&self) -> Command {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_hopterm-backup"));
-            cmd.env("HOPTERM_BACKUP_DB", self.0.join("snapshot.db"))
-                .env("HOPTERM_BACKUP_PORT", "0")
-                .current_dir(&self.0);
+            for key in [
+                "HOPTERM_BACKUP_DATABASE_URL",
+                "HOPTERM_BACKUP_DATABASE_URL_FILE",
+                "HOPTERM_BACKUP_DB",
+                "HOPTERM_BACKUP_ALLOW_PLAINTEXT",
+                "HOPTERM_TEST_DATABASE_URL_FILE",
+            ] {
+                cmd.env_remove(key);
+            }
+            if let Some(path) = &self.1 {
+                cmd.env("HOPTERM_BACKUP_DATABASE_URL_FILE", path)
+                    .env("HOPTERM_BACKUP_ALLOW_PLAINTEXT", "1");
+            } else {
+                cmd.env("HOPTERM_BACKUP_DB", self.0.join("snapshot.db"));
+            }
+            cmd.env("HOPTERM_BACKUP_PORT", "0").current_dir(&self.0);
             cmd
         }
 
@@ -133,6 +146,138 @@ mod service {
             assert!(address.ip().is_loopback());
             (server, address.port())
         }
+    }
+
+    #[test]
+    fn invalid_remote_settings_never_use_sqlite_or_print_secrets() {
+        let dir = Scratch::new();
+        for url in [
+            "",
+            "unsupported://user:test-marker@localhost/db",
+            "postgres://test-marker",
+            "mysql://test-marker",
+            "mongodb://test-marker",
+            "postgres://a:b@host/db\nsecond-line",
+        ] {
+            let out = dir
+                .command()
+                .env_remove("HOPTERM_BACKUP_DB")
+                .env("HOPTERM_BACKUP_DATABASE_URL", url)
+                .arg("history")
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(!contains(&out.stderr, b"test-marker") && out.stdout.is_empty());
+        }
+        let missing = dir
+            .command()
+            .env_remove("HOPTERM_BACKUP_DB")
+            .arg("history")
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        let clash = dir
+            .command()
+            .env(
+                "HOPTERM_BACKUP_DATABASE_URL",
+                "mysql://a:test-marker@host/db",
+            )
+            .arg("history")
+            .output()
+            .unwrap();
+        assert!(!clash.status.success());
+        assert!(dir.0.read_dir().unwrap().next().is_none());
+    }
+
+    #[cfg(any(
+        feature = "postgres-store",
+        feature = "mysql-store",
+        feature = "mongo-store"
+    ))]
+    #[test]
+    #[ignore = "requires a disposable, empty loopback database and HOPTERM_TEST_DATABASE_URL_FILE"]
+    fn remote_store_roundtrip() {
+        let mut d = Scratch::new();
+        let path = std::env::var_os("HOPTERM_TEST_DATABASE_URL_FILE")
+            .expect("Provide the test database URL file.");
+        let url = zeroize::Zeroizing::new(fs::read_to_string(&path).unwrap());
+        let authority = url.split_once("://").unwrap().1.split('/').next().unwrap();
+        let host = authority.rsplit_once('@').unwrap().1;
+        assert!(
+            host.starts_with("127.0.0.1:") && host[10..].parse::<u16>().is_ok(),
+            "Only disposable loopback fixtures are supported."
+        );
+        d.1 = Some(Path::new(&path).canonicalize().unwrap());
+        // None of the disposable test servers have a trusted TLS certificate.
+        let unsafe_transport = d
+            .command()
+            .env_remove("HOPTERM_BACKUP_ALLOW_PLAINTEXT")
+            .arg("history")
+            .output()
+            .unwrap();
+        assert!(
+            !unsafe_transport.status.success(),
+            "TLS must be verified by default"
+        );
+        assert!(!contains(&unsafe_transport.stderr, url.trim().as_bytes()));
+        assert_eq!(
+            d.admin(&["history"]).lines().count(),
+            1,
+            "Expected a new test database."
+        );
+        let token = d.admin(&["pair"]);
+        let code = generate_recovery_code().unwrap();
+        let (server, port) = d.start();
+        assert!(restore(port, &token, &code, None).is_err());
+        let mut competing = pending(port, &token);
+        let mut revoked = pending(port, &token);
+        assert_eq!(upload(port, &token, &code, SAMPLE), Ok(1));
+        d.admin(&["export", "1", "one.hopbackup"]);
+        let sealed = fs::read(d.0.join("one.hopbackup")).unwrap();
+        assert!(!contains(&sealed, b"test-marker-not-real"));
+        assert_eq!(
+            load_file(&d.0.join("one.hopbackup"), &code).unwrap(),
+            SAMPLE
+        );
+        let reply = |s: &mut TcpStream| {
+            s.write_all(&(sealed.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(&sealed).unwrap();
+            let mut status = [0];
+            s.read_exact(&mut status).unwrap();
+            status[0]
+        };
+        assert_eq!(
+            reply(&mut competing),
+            3,
+            "concurrent writer must be rejected"
+        );
+        let next = d.admin(&["pair"]);
+        assert_eq!(
+            reply(&mut revoked),
+            1,
+            "recheck authentication when committing"
+        );
+        assert!(restore(port, &token, &code, None).is_err());
+        let large = vec![b'G'; MAX_PLAINTEXT];
+        assert_eq!(upload(port, &next, &code, &large), Ok(2));
+        drop(server);
+        let (_running, port) = d.start();
+        assert_eq!(restore(port, &next, &code, None).unwrap(), large);
+        assert_eq!(restore(port, &next, &code, Some(1)).unwrap(), SAMPLE);
+        assert_eq!(d.admin(&["history"]).lines().count(), 3);
+        assert!(
+            !d.command()
+                .args(["prune-before", "3"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        d.admin(&["prune-before", "2"]);
+        assert!(restore(port, &next, &code, Some(1)).is_err());
+        assert_eq!(d.admin(&["history"]).lines().count(), 2);
+        d.admin(&["revoke"]);
+        assert!(restore(port, &next, &code, None).is_err());
     }
 
     #[test]

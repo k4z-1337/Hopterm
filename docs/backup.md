@@ -1,6 +1,6 @@
 # Encrypted backups
 
-HopTerm works offline. A manual backup can go to a local file or to a private server you operate. Both use the same encrypted format. The server stores a history of complete snapshots in SQLite. There is no account, scheduled upload or live synchronization.
+HopTerm works offline. A manual backup can go to a local file or to a private server you operate. Both use the same encrypted format. The self-hosted Rust service stores encrypted HopTerm snapshots in PostgreSQL, MySQL or MongoDB. It does not dump or back up application databases. There is no account, scheduled upload or live synchronization.
 
 **Release candidate.** Try a restore with test accounts first. The vault and backup format still need independent review. Keep a separate copy of important data.
 
@@ -21,17 +21,47 @@ Skip saving to use prompts, a key file or an SSH agent. Alternatively, explicitl
 
 ## Set up a private backup server
 
-Use a trusted SSH host with Docker Engine 28 or newer and Docker Compose. Older Docker versions have a [localhost exposure caveat](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Start in a checkout of the same version of HopTerm **on the server**.
+The desktop encrypts the snapshot, then sends it through a verified SSH session to the HopTerm service. Only the service needs the database URL. The desktop uses a pairing token and keeps the recovery code locally.
+
+Start in `deploy/backup` in the server checkout. Use Docker Engine 28 or newer and Docker Compose. Older Docker versions have a [localhost exposure caveat](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). Choose one setup per deployment.
+
+### Use an existing database
+
+Give HopTerm a **dedicated empty database and user**. Use a database host reachable from the container. The address `127.0.0.1` inside the container refers to the container itself. Set one `HOPTERM_BACKUP_DATABASE_URL` in `backup.env` using the [example file](../deploy/backup/backup.env.example). Percent-encode reserved characters in the login. Keep the file private. Anyone with Docker administrative access may read container environment variables.
+
+| Storage | Example URL with placeholders | Requirements |
+| --- | --- | --- |
+| PostgreSQL | `postgresql://hopterm:REPLACE@db.example:5432/hopterm` | Give the role access to the database and permission to create tables and indexes in the public schema. |
+| MySQL | `mysql://hopterm:REPLACE@db.example:3306/hopterm` | Use MySQL 8 with InnoDB. Grant CREATE, SELECT, INSERT, UPDATE and DELETE in the dedicated database. Allow at least 8 MiB per packet. URL options are rejected. |
+| MongoDB | `mongodb://hopterm:REPLACE@db.example:27017/hopterm?replicaSet=rs0&authSource=hopterm` | Use a [replica set](https://www.mongodb.com/docs/manual/core/transactions-production-consideration/) with transaction support and a readWrite role scoped to the database. A single-node replica set works. Use your actual set name and authentication database. Standard `mongodb+srv://` URLs are accepted. |
+
+The service creates `hopterm_credential` and `hopterm_snapshots`. External connections require verified TLS by default. Use a hostname matching a trusted certificate. If that fails, fix the certificate or trust chain. The service refuses an invalid or missing URL and never switches databases automatically.
 
 ```sh
-cd deploy/backup
+umask 077
+test -e backup.env || cp backup.env.example backup.env
+vi backup.env
 docker compose up -d --build
 docker compose exec backup hopterm-backup pair
 ```
 
-[Compose](../deploy/backup/compose.yaml) builds the Rust service locally, publishes only `127.0.0.1:8741` on the host and keeps SQLite in a [named volume](https://docs.docker.com/engine/storage/volumes/). Keep its container network private. The container-only flag `serve --container` listens on all interfaces inside that network. Never use it directly on an exposed host.
+### Start a private PostgreSQL instance on this server
 
-The last command prints the sole active **server token**. Protect it from logs and screen sharing. This is a long-lived bearer credential for reading and appending encrypted snapshots. Running `pair` again invalidates the old token for everyone. The server saves only its hash.
+If you do not have a database yet, the [setup script](../deploy/backup/setup-postgres.sh) uses OpenSSL to generate separate administrator and application passwords. It refuses to overwrite existing settings. Save `postgres.env` and `backup.env` securely. PostgreSQL uses them at first initialization. Generating new files does not rotate a running database's password.
+
+```sh
+sh setup-postgres.sh
+docker compose -f compose.postgres.yaml up -d --build --wait
+docker compose -f compose.postgres.yaml exec backup hopterm-backup pair
+```
+
+Use `docker compose -f compose.postgres.yaml` in place of `docker compose` in the administrative commands below. The [PostgreSQL deployment](../deploy/backup/compose.postgres.yaml) has a persistent database volume, a dedicated application role and no published database port. It explicitly allows plaintext database traffic within the private Compose network. Keep that network restricted to these containers. Do not copy `HOPTERM_BACKUP_ALLOW_PLAINTEXT=1` to an external database setup.
+
+Both [deployment modes](../deploy/backup/compose.yaml) publish the backup service only on `127.0.0.1:8741`. The `serve --container` flag binds all interfaces inside a container. Never use it directly on an exposed host.
+
+### Pair the desktop
+
+The pairing command prints the sole active **server token**. Protect it from logs and screen sharing. This is a long-lived bearer credential for reading and appending encrypted snapshots. Running `pair` again invalidates the old token for everyone. The server saves only its hash.
 
 ## Use your active SSH tab
 
@@ -63,13 +93,23 @@ docker compose exec backup hopterm-backup export 3 /data/backup-3.hopbackup
 docker compose cp backup:/data/backup-3.hopbackup ./backup-3.hopbackup
 ```
 
-Move the encrypted export off the server and test a restore. A Docker volume cannot survive loss of the underlying disk. For an online copy of the entire database, use a tool implementing [SQLite's backup API](https://www.sqlite.org/backup.html).
+Move the encrypted export off the server and test a restore. Keep an independent database backup. Removing volumes with `docker compose down -v` destroys the bundled database.
+
+### Run without Docker
+
+Build `cargo build --release --locked -p hopterm-backup --features remote` for all three drivers. The default server build includes PostgreSQL. For a smaller build choose `--no-default-features --features mysql-store` or `--no-default-features --features mongo-store`. Set `HOPTERM_BACKUP_DATABASE_URL_FILE` to a private file containing **only the URL** or set `HOPTERM_BACKUP_DATABASE_URL` directly. Use the same settings for the service and each administrative command. Keep the password out of command arguments. The CLI reads the database directly. Keep it on the server.
+
+### Keep an older SQLite backup
+
+Existing installations can still open the original volume with `docker compose -f compose.sqlite.yaml up -d --build` using the original Compose project name. A native legacy service needs an explicit `HOPTERM_BACKUP_DB` path. Keep the old volume and recovery codes. Export and test the old revisions before switching. After connecting the new service, create a fresh snapshot and verify it through Preview restore. Switching URLs does not migrate history or pairing tokens.
+
+### Administration
 
 | Server command | Effect |
 | --- | --- |
 | `revoke` | Disable token access until the next `pair`. Existing copies remain readable with their recovery codes. |
 | `prune-before N` | Permanently remove database revisions earlier than N. Export and verify a separate copy first. The latest revision must remain. |
-| `serve` | Run the native binary on loopback without Docker. Set `HOPTERM_BACKUP_DB` to the same private database path for every command and optionally set `HOPTERM_BACKUP_PORT`. |
+| `serve` | Run the native binary on loopback without Docker. Use the same URL configuration for every command. Optionally set `HOPTERM_BACKUP_PORT`. |
 
 The server limits each backup to 4 MiB of plaintext and retains up to 512 revisions or 256 MiB of encrypted payloads. It rejects further uploads at capacity until the operator prunes history. Concurrent writes to the same revision conflict. There is no automatic deletion or merging.
 
@@ -79,4 +119,4 @@ The [client](../crates/hopterm-backup/src/crypto.rs) generates an independent 25
 
 [RustCrypto XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) authenticates the format version, revision and [fresh 24-byte nonce](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) with each snapshot. The server sees timing, sizes and revision numbers. A malicious server can replay or withhold valid snapshots, and a stolen token can append unusable ones. An independent record of the expected revision helps detect rollback. Keep credentials and payloads out of [diagnostics](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
 
-Run `cargo test --locked -p hopterm-backup` to exercise file and loopback SQLite round trips, tamper rejection, restart, token rotation and revocation. The [SSH loopback test](../crates/hopterm-ssh/tests/loopback.rs) uses an isolated fixture to test upload, readback, restore, disconnect and refused forwarding. Before relying on a deployment, test recovery after container recreation, a failed upload and loss of the original desktop.
+Run `cargo test --locked -p hopterm-backup --features remote` for offline tests. To exercise a new empty authenticated loopback fixture without a trusted certificate, set `HOPTERM_TEST_DATABASE_URL_FILE` to its private URL file and run `cargo test --locked -p hopterm-backup --features remote --test roundtrip remote_store_roundtrip -- --ignored`. This writes, rotates tokens and prunes test revisions. Use only a disposable database. The [SSH loopback test](../crates/hopterm-ssh/tests/loopback.rs) uses an isolated fixture to test upload, readback, restore, disconnect and refused forwarding. Before relying on a deployment, test recovery after container recreation, a failed upload and loss of the original desktop.

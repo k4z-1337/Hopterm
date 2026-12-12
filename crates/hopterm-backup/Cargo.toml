@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 publish = false
-description = "Encrypted HopTerm snapshots and optional SQLite backup service"
+description = "Encrypted HopTerm snapshots and self-hosted backup service"
 
 [features]
-default = ["server"]
+default = ["postgres-store"]
 server = ["dep:rusqlite"]
+remote = ["postgres-store", "mysql-store", "mongo-store"]
+postgres-store = ["server", "dep:postgres", "dep:postgres-native-tls", "dep:native-tls"]
+mysql-store = ["server", "dep:mysql"]
+mongo-store = ["server", "dep:mongodb"]
 
 [[bin]]
 name = "hopterm-backup"
@@ -16,6 +20,11 @@ path = "src/main.rs"
 required-features = ["server"]
 
 [dependencies]
+postgres = { version = "0.19", optional = true }
+postgres-native-tls = { version = "0.5", optional = true }
+native-tls = { version = "0.2", optional = true }
+mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust", "native-tls"], optional = true }
+mongodb = { version = "3.11.0", features = ["sync", "redact-errors"], optional = true }
 base64ct = "1.8"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
 ctutils = "0.4"

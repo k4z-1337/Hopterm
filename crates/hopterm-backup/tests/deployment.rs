@@ -1,25 +1,28 @@
 //! Opt-in CI exercise. Never adopt an operator's Compose project or volume.
 use hopterm_backup::{DEFAULT_PORT, generate_recovery_code, restore, upload};
 use std::{
+    fs,
     net::{Ipv4Addr, TcpListener},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 use zeroize::Zeroizing;
 
-struct Project(String);
+struct Project(String, PathBuf);
 
 impl Project {
     fn compose(&self) -> Command {
         let mut cmd = Command::new("docker");
-        cmd.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/backup"))
+        cmd.env("HOPTERM_BACKUP_ENV_FILE", self.1.join("backup.env"))
+            .env("HOPTERM_POSTGRES_ENV_FILE", self.1.join("postgres.env"))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/backup"))
             .args([
                 "compose",
                 "--project-name",
                 &self.0,
                 "--file",
-                "compose.yaml",
+                "compose.postgres.yaml",
             ]);
         cmd
     }
@@ -47,6 +50,7 @@ impl Drop for Project {
             .compose()
             .args(["down", "--volumes", "--timeout", "3"])
             .status();
+        let _ = fs::remove_dir_all(&self.1);
     }
 }
 
@@ -57,7 +61,21 @@ fn encrypted_snapshot_survives_recreation() {
     drop(
         TcpListener::bind((Ipv4Addr::LOCALHOST, DEFAULT_PORT)).expect("Backup port already in use"),
     );
-    let project = Project(format!("hopterm-test-{:016x}", getrandom::u64().unwrap()));
+    let name = format!("hopterm-test-{:016x}", getrandom::u64().unwrap());
+    let dir = std::env::temp_dir().join(&name);
+    fs::create_dir(&dir).unwrap();
+    let project = Project(name, dir);
+    let setup = project.1.join("setup-postgres.sh");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/backup/setup-postgres.sh"),
+        &setup,
+    )
+    .unwrap();
+    assert!(Command::new("sh").arg(&setup).status().unwrap().success());
+    assert!(
+        !Command::new("sh").arg(&setup).status().unwrap().success(),
+        "Setup must not reset credentials"
+    );
     project.run(&["up", "--build", "--detach", "--wait"]);
     let old = project.pair();
     let code = generate_recovery_code().unwrap();

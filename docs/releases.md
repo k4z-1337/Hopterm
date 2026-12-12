@@ -41,7 +41,7 @@ Pushes and pull requests run [offline checks](../scripts/check_repo.py) for requ
 
 Windows uses NSIS 3 and tests a private installation, upgrade, blocked update and removal. The macOS jobs create a DMG, mount it read-only and verify the app, architecture, checksums and Applications shortcut. Linux builds a Debian package with dpkg-dev, validates its desktop entry with desktop-file-utils, unpacks the package and compares payload hashes.
 
-The Linux job also installs `python3-venv`, `xauth` and `xvfb`. It runs the SSH integration suite and exercises the native desktop with local and SSH shells under Xvfb. Each desktop run has a 45-second timeout and must produce a screenshot. [Resource calculations](resources.md) have deterministic fixtures. The [backup tests](../crates/hopterm-backup/tests/roundtrip.rs) use an isolated SQLite database on loopback.
+The Linux job also installs `python3-venv`, `xauth` and `xvfb`. It runs the SSH integration suite and exercises the native desktop with local and SSH shells under Xvfb. Each desktop run has a 45-second timeout and must produce a screenshot. [Resource calculations](resources.md) have deterministic fixtures. The [backup tests](../crates/hopterm-backup/tests/roundtrip.rs) exercise encrypted local files and isolated database fixtures. The PostgreSQL job recreates the service and database containers and verifies a restore after token rotation.
 
 ## Smoke-test the desktop
 
@@ -75,7 +75,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 ## Prepare a desktop prerelease
 
 1. Keep both license files at the project root. The workspace must contain a package and executable both named `hopterm`. Choose an unused version ending in `-alpha.N`, `-beta.N` or `-rc.N`.
-2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.2`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
+2. Open **Actions → Draft prerelease → Run workflow** on the default branch. Enter the exact Cargo version, such as `1.0.0-rc.3`, and select the confirmation checkbox. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) is the only release trigger.
 3. The [release workflow](../.github/workflows/release.yml) checks [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html), repeats CI and builds the optimized executable. Only the final job has repository write access. It checks all four archives and rejects existing tags or releases before creating an [unpublished draft](https://cli.github.com/manual/gh_release_create) for the tested commit.
 
 ## Review before publishing

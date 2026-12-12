@@ -231,7 +231,11 @@ impl App {
             Cmd::Split => self.toggle_split(ctx),
             Cmd::Settings => self.dialog = Some(Dialog::Settings),
             Cmd::Transfers => self.dialog = Some(Dialog::Transfers),
-            Cmd::Backups => self.dialog = Some(Dialog::Backup(Box::default())),
+            Cmd::Backups => {
+                self.dialog = Some(Dialog::Backup(Box::new(
+                    crate::backup::Backup::for_session(&self.work, self.tabs.get(self.active)),
+                )))
+            }
             Cmd::Vault => {
                 if self.unlocked {
                     self.lock();

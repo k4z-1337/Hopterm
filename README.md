@@ -45,7 +45,7 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 
 Passwords are optional. We recommend the [master-password vault](crates/hopterm-vault) if you save them. You can also explicitly choose the OS keychain or enter a password each time.
 
-**Tools → Backups** creates encrypted snapshots of profiles and appearance settings. Include passwords individually if needed. Save to a file or connect to a [self-hosted SQLite service](docs/backup.md) through a verified SSH tab. Confirm the server in **SSH session** to skip manual port forwarding. Keep the recovery code separately.
+**Tools → Backups** creates encrypted snapshots of profiles and appearance settings. Include passwords individually if needed. Save to a file or use a [remote PostgreSQL, MySQL or MongoDB database](docs/backup.md#set-up-a-private-backup-server) through the self-hosted backup service. Database credentials stay on that service. A Compose setup can provision a private PostgreSQL database for you. Confirm the server in **SSH session** to skip manual port forwarding. Keep the recovery code separately.
 
 ## Connect an agent
 

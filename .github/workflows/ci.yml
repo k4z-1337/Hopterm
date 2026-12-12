@@ -53,9 +53,9 @@ jobs:
           npm test
 
   backup:
-    name: SQLite backup deployment
+    name: PostgreSQL backup deployment
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +65,8 @@ jobs:
           HOPTERM_TEST_DOCKER: "1"
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
-          cargo +stable test --locked -p hopterm-backup --test deployment -- --ignored
+          cargo +stable test --locked -p hopterm-backup --features remote -- --skip encrypted_snapshot_survives_recreation
+          cargo +stable test --locked -p hopterm-backup --features remote --test deployment -- --ignored
 
   rust:
     name: Rust / ${{ matrix.target }}
