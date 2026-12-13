@@ -9,7 +9,7 @@ description = "HopTerm SSH, SFTP and remote Linux measurements"
 [dependencies]
 hopterm-resources = { path = "../hopterm-resources" }
 russh = { version = "0.66.1", default-features = false, features = [
-    "ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption",
+    "ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "kex-sntrup", "key-ecdsa", "key-rsa", "key-encryption",
 ] }
 russh-sftp = "4"
 rand = "0.10"

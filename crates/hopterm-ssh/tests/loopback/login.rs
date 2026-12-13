@@ -223,6 +223,12 @@ fn native_openssh() {
         false,
     ));
     until(&plain, |e| matches!(e, Event::Connected));
+    let exchange = plain
+        .key_exchange()
+        .expect("missing negotiated key exchange");
+    if let Ok(expected) = std::env::var("HOPTERM_SSHD_EXPECT_KEX") {
+        assert_eq!(exchange.as_ref(), expected);
+    }
     #[cfg(target_os = "linux")]
     {
         plain

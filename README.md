@@ -32,7 +32,8 @@ The [security model](docs/security.md) still needs independent review. Test reco
 
 ## What’s new in 1.2.0
 
-- **Right-click the terminal** to copy, paste, select all, copy a line or the screen or find text. Shift + right-click opens the menu in programs that capture the mouse. Multiline paste still gets a review.
+- **Hybrid SSH key exchange** is automatic when the server supports it. Look for **Hybrid** in the status bar or hover over the SSH endpoint to see the exact algorithm. [How this protects your sessions](docs/security.md#ssh-key-exchange)
+- **Right-click the terminal** for Copy, Paste, Select all, Copy line, Copy screen and Find. Shift + right-click opens the menu in programs that capture the mouse. Multiline paste still gets a review.
 - **Help → Check for updates** shows what changed in the latest stable GitHub release. HopTerm checks daily by default, selects the matching OS and CPU package and installs verified updates when you quit. Turn off **Settings → Automatically update from GitHub** to stop checks and cancel a pending update.
 - **Coming from 1.0 or 1.1?** Install 1.2.0 once to get automatic updates. Debian installations use the system package manager. See [update behavior by platform](docs/compatibility.md#automatic-updates) and [release history](https://github.com/mclol0/Hopterm/releases).
 

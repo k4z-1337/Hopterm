@@ -302,6 +302,9 @@ impl Tab {
             let _ = r.tx.send(cmd);
         }
     }
+    pub fn key_exchange(&self) -> Option<ssh::KeyExchange> {
+        self.remote.as_ref().and_then(ssh::Session::key_exchange)
+    }
     pub fn windows_server(&self) -> bool {
         self.remote
             .as_ref()

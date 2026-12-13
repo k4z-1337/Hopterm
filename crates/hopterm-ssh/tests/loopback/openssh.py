@@ -61,6 +61,15 @@ def main():
             "Subsystem sftp internal-sftp\n",
             encoding="ascii",
         )
+        # Match the best hybrid available on this runner, independently
+        # of the compiled client. Check classical fallback on older servers.
+        settings = subprocess.check_output([daemon, "-T", "-f", config], text=True)
+        offered = next(line.split()[1].split(",") for line in settings.splitlines()
+                       if line.startswith("kexalgorithms "))
+        preferences = ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
+                       "sntrup761x25519-sha512@openssh.com", "curve25519-sha256",
+                       "curve25519-sha256@libssh.org")
+        env["HOPTERM_SSHD_EXPECT_KEX"] = next(k for k in preferences if k in offered)
         agent = subprocess.Popen(["ssh-agent", "-D", "-a", sock],
                                  stdout=subprocess.DEVNULL, env=env)
         try:

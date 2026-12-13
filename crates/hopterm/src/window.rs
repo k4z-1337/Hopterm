@@ -23,6 +23,51 @@ fn destination(t: &Tab) -> String {
         |p| format!("{}@{}", p.address.user, p.address.name),
     )
 }
+
+fn hybrid_exchange(algorithm: &str) -> Option<&'static str> {
+    match algorithm {
+        "mlkem768x25519-sha256" => Some("Hybrid · ML-KEM"),
+        "sntrup761x25519-sha512" | "sntrup761x25519-sha512@openssh.com" => Some("Hybrid · SNTRUP"),
+        _ => None,
+    }
+}
+
+fn exchange_tip(ui: &mut Ui, algorithm: &str) {
+    ui.label(if hybrid_exchange(algorithm).is_some() {
+        "Hybrid SSH key exchange"
+    } else {
+        "SSH key exchange"
+    });
+    ui.monospace(algorithm);
+}
+
+// Use the remaining footer space without displacing the tunnel control or shell.
+// The lock and endpoint still expose the algorithm if even the short label won't fit.
+fn exchange_status(ui: &Ui, slot: Rect, algorithm: &str) {
+    let hybrid = hybrid_exchange(algorithm);
+    let color = if hybrid.is_some() {
+        accent(ui)
+    } else {
+        muted(ui)
+    };
+    let labels = match hybrid {
+        Some(label) => [label, "Hybrid"],
+        None => ["Key exchange", "KEX"],
+    };
+    for label in labels {
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.into(), FontId::proportional(12.), color);
+        if text.size().x <= slot.width() {
+            let rect = Align2::LEFT_CENTER.anchor_size(slot.left_center(), text.size());
+            ui.painter().galley(rect.min, text, color);
+            ui.interact(rect, ui.id().with("key-exchange"), Sense::hover())
+                .on_hover_ui(|ui| exchange_tip(ui, algorithm));
+            break;
+        }
+    }
+}
+
 impl App {
     pub fn window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if self.dialog.is_none() && !Popup::is_any_open(ctx) {
@@ -865,6 +910,11 @@ impl App {
             State::Live if t.profile.is_some() => "SSH",
             _ => "Local",
         };
+        let ssh = t.profile.is_some() && t.state == State::Live;
+        let exchange = if ssh { t.key_exchange() } else { None };
+        let algorithm: Option<&str> = exchange.as_ref().map(AsRef::as_ref);
+        let show_tunnels = ssh && !t.files_only && r.width() >= 610.;
+        let controls = r.right() - if show_tunnels { 229. } else { 125. };
         let pos = r.left_center() + vec2(34., 0.);
         icon(
             ui,
@@ -874,17 +924,23 @@ impl App {
                 "terminal"
             },
             pos,
-            muted(ui),
+            if algorithm.and_then(hybrid_exchange).is_some() {
+                accent(ui)
+            } else {
+                muted(ui)
+            },
         );
         let endpoint = if t.profile.is_some() {
             format!("{label} · {}", destination(t))
         } else {
             format!("{label} shell")
         };
-        let view = Rect::from_min_max(
-            r.min,
-            r.left_bottom() + vec2((r.width() * 0.45).min(310.), 0.),
-        );
+        let mut width = (r.width() * 0.45).min(310.);
+        if algorithm.is_some() {
+            // Leave room for latency and at least the compact exchange label.
+            width = width.min(controls - r.left() - 165.);
+        }
+        let view = Rect::from_min_max(r.min, r.left_bottom() + vec2(width, 0.));
         let info = p.with_clip_rect(view).text(
             pos + vec2(13., 0.),
             Align2::LEFT_CENTER,
@@ -893,12 +949,19 @@ impl App {
             ink,
         );
         ui.interact(
-            info.intersect(view),
+            info.union(Rect::from_center_size(pos, vec2(16., 16.)))
+                .intersect(view),
             ui.id().with("endpoint"),
             Sense::hover(),
         )
-        .on_hover_text(t.title());
-        let offset = info.right().min(view.right()) + 15.;
+        .on_hover_ui(|ui| {
+            ui.label(t.title());
+            if let Some(algorithm) = algorithm {
+                ui.separator();
+                exchange_tip(ui, algorithm);
+            }
+        });
+        let mut offset = info.right().min(view.right()) + 15.;
         let divider = |x| {
             p.vline(x, r.y_range().shrink(6.), Stroke::new(1.0f32, line(ui)));
         };
@@ -924,9 +987,17 @@ impl App {
             );
             ui.interact(rect, ui.id().with("rtt"), Sense::hover())
                 .on_hover_text("Monitor request and response, including server collection time");
-            divider(rect.right() + 15.);
+            offset = rect.right() + 15.;
+            divider(offset);
         }
-        if !t.files_only && t.profile.is_some() && t.state == State::Live && r.width() >= 610. {
+        if let Some(algorithm) = algorithm {
+            let slot = Rect::from_min_max(
+                pos2(offset + 12., r.top()),
+                pos2(controls - 10., r.bottom()),
+            );
+            exchange_status(ui, slot, algorithm);
+        }
+        if show_tunnels {
             let count = t.tunnels.count();
             let txt = match count {
                 0 => "SSH tunnels".to_owned(),
@@ -1120,5 +1191,44 @@ impl App {
         if let Some(i) = retry {
             self.reconnect(i, ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_indicator_fits_its_slot_and_only_marks_negotiated_hybrids() {
+        let ctx = Context::default();
+        let label = |algorithm: &str, width| {
+            let slot = Rect::from_min_size(pos2(20., 20.), vec2(width, FOOTER));
+            let output = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| exchange_status(ui, slot, algorithm));
+            });
+            output.shapes.into_iter().find_map(|shape| {
+                if let Shape::Text(text) = shape.shape {
+                    assert!(slot.contains_rect(Rect::from_min_size(text.pos, text.galley.size())));
+                    Some(text.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+        };
+        let mlkem = "mlkem768x25519-sha256";
+        assert_eq!(label(mlkem, 150.).as_deref(), Some("Hybrid · ML-KEM"));
+        for name in [
+            "sntrup761x25519-sha512",
+            "sntrup761x25519-sha512@openssh.com",
+        ] {
+            assert_eq!(label(name, 150.).as_deref(), Some("Hybrid · SNTRUP"));
+        }
+        assert_eq!(label(mlkem, 55.).as_deref(), Some("Hybrid"));
+        assert_eq!(label("curve25519-sha256", 55.).as_deref(), Some("KEX"));
+        assert_eq!(
+            label("mlkem-unknown", 150.).as_deref(),
+            Some("Key exchange")
+        );
+        assert_eq!(label(mlkem, 8.), None);
     }
 }

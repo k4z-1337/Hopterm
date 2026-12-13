@@ -10,6 +10,14 @@ Double-click a host. **Unlock vault** means a login is present and HopTerm needs
 
 Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.2.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
 
+## SSH key exchange
+
+HopTerm prefers `mlkem768x25519-sha256`. It also supports `sntrup761x25519-sha512` and the older `@openssh.com` spelling. Both designs combine a post-quantum algorithm with X25519. They help protect recorded sessions against later decryption. Servers without either hybrid can still negotiate a classical key exchange. HopTerm does not enforce a hybrid-only policy. See [OpenSSH’s explanation](https://www.openssh.org/pq.html) and [NIST’s ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final).
+
+The status bar shows **Hybrid** when the current SSH session actually negotiated one of these methods. Hover over the endpoint for the exact name. Check each jump host separately. A hybrid connection to a gateway says nothing about the next hop. Third-party SSH programs and external tools negotiate their own algorithms.
+
+This protects session key agreement. Server and user signatures, GitHub update signatures, password storage and database TLS have separate security properties. Always verify host fingerprints. For the encrypted vault and database snapshots, use long, independent passphrases. The eight-character minimum permits weak choices. [NIST discusses quantum search and symmetric keys](https://csrc.nist.gov/Projects/post-quantum-cryptography/faqs).
+
 ## Update verification
 
 Automatic checks send the HopTerm version in a user agent to the public [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). A newer version can trigger requests to GitHub’s release storage and raw file service. No profiles, server addresses, credentials, terminal output or device identifier are attached. To disable checks, clear **Settings → Automatically update from GitHub**. The local preference stays outside database sync and backup.

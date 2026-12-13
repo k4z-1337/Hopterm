@@ -155,9 +155,12 @@ impl client::Handler for Verifier {
     async fn kex_done(
         &mut self,
         _: Option<&[u8]>,
-        _: &russh::Names,
+        names: &russh::Names,
         session: &mut client::Session,
     ) -> Result<(), Self::Error> {
+        if let Ok(mut kex) = self.events.kex.lock() {
+            *kex = Some(names.kex);
+        }
         // Windows OpenSSH accepts a POSIX exec request even when the default
         // shell cannot run it. Use the login shell from the start. The version
         // string is a compatibility hint only, after normal key verification.

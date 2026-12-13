@@ -18,6 +18,7 @@ pub use files::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, copy_betwee
 pub use hopterm_resources::{FileHandles, Mount, Rates};
 pub use keygen::{GeneratedKey, generate_ed25519};
 pub use persistent::PersistentShell;
+pub use russh::kex::Name as KeyExchange;
 pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 
 /// Cancellation receipt for a resumable upload whose verified staging file
@@ -35,6 +36,7 @@ struct Waker {
 
 #[derive(Clone)]
 struct Events {
+    kex: Arc<Mutex<Option<KeyExchange>>>,
     windows_server: Arc<std::sync::atomic::AtomicBool>,
     authenticated: Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::SyncSender<Event>,
@@ -104,6 +106,7 @@ pub enum Auth {
 }
 
 pub struct Session {
+    kex: Arc<Mutex<Option<KeyExchange>>>,
     windows_server: Arc<std::sync::atomic::AtomicBool>,
     authenticated: Arc<std::sync::atomic::AtomicBool>,
     gateway: Arc<std::sync::OnceLock<Gateway>>,
@@ -120,6 +123,7 @@ impl Session {
         let waker = Arc::default();
         let relays = Arc::new(tokio::sync::Semaphore::new(0));
         let sender = Events {
+            kex: Arc::default(),
             windows_server: Arc::default(),
             authenticated: Arc::default(),
             tx: events,
@@ -128,6 +132,7 @@ impl Session {
         };
         (
             Self {
+                kex: Arc::clone(&sender.kex),
                 windows_server: Arc::clone(&sender.windows_server),
                 authenticated: Arc::clone(&sender.authenticated),
                 gateway: Arc::default(),
@@ -139,6 +144,12 @@ impl Session {
             commands,
             sender,
         )
+    }
+
+    /// Negotiated by this hop, including any later rekey. This is separate
+    /// from the host signature and the user's login method.
+    pub fn key_exchange(&self) -> Option<KeyExchange> {
+        *self.kex.lock().ok()?
     }
 
     /// A compatibility hint from the negotiated server identification.
