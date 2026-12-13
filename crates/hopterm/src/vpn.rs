@@ -1,0 +1,496 @@
+//! SSH coordinates public pairing. Linux keeps the keys and enforcement outside the UI.
+use super::{App, Tab, style::*};
+use egui::{ComboBox, Key, TextEdit, Ui};
+use hopterm_ssh::{Command, VpnAction, VpnRequest};
+use hopterm_vpn::{Identity, Plan, Setup};
+use std::{
+    io::Write,
+    process::{Command as Process, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
+
+const SUPPORTED: bool = cfg!(target_os = "linux");
+type Reply = Result<Vec<u8>, String>;
+const LOST: &str = "Result unknown. Check the client and gateway before trying again.";
+
+fn local(action: VpnAction) -> Receiver<Reply> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let run = || -> Reply {
+            let (op, bytes) = match action {
+                VpnAction::Identity => ("client-identity", None),
+                VpnAction::Status => ("client-status", None),
+                VpnAction::Stop => ("client-stop", None),
+                VpnAction::Start(bytes) => ("client-start", Some(bytes)),
+            };
+            if !SUPPORTED || cfg!(test) {
+                return Err("This computer needs a Linux VPN helper.".into());
+            }
+            let mut child = Process::new("/usr/bin/pkexec")
+                .args(["--disable-internal-agent", "/usr/bin/hopterm-vpn", op])
+                .stdin(if bytes.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "Install pkexec and the Linux VPN helper first.")?;
+            if let Some(input) = bytes
+                && !child
+                    .stdin
+                    .take()
+                    .is_some_and(|mut w| w.write_all(&input).is_ok())
+            {
+                let _ = child.wait();
+                return Err(
+                    "Pairing interrupted. Check the VPN helper and administrator approval.".into(),
+                );
+            }
+            let out = child.wait_with_output().map_err(|_| LOST)?;
+            if !out.status.success() {
+                return Err("Local helper failed or approval was cancelled. Check prerequisites and status. Use Disconnect to release a remaining kill switch.".into());
+            }
+            Ok(out.stdout)
+        };
+        let _ = tx.send(run());
+    });
+    rx
+}
+
+fn request(t: &Tab, action: VpnAction) -> Receiver<Reply> {
+    let (reply, rx) = mpsc::sync_channel(1);
+    t.send(Command::Vpn(Box::new(VpnRequest { action, reply })));
+    rx
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Gateway {
+    tab: u64,
+    account: String,
+    key: String,
+    host: String,
+}
+impl Gateway {
+    fn for_tab(t: &Tab, app: &App) -> Option<Self> {
+        let addr = &t.profile.as_ref()?.address;
+        if t.files_only
+            || t.windows_server()
+            || addr.via.is_some()
+            || !t.pinned_at_connect
+            || !t.trusted(&app.work)
+        {
+            return None;
+        }
+        Some(Self {
+            tab: t.id,
+            account: addr.target(),
+            key: t.key.clone()?,
+            host: addr.host.clone(),
+        })
+    }
+    fn current<'a>(&self, app: &'a App) -> Result<&'a Tab, String> {
+        app.tabs
+            .iter()
+            .find(|t| t.id == self.tab && Self::for_tab(t, app).as_ref() == Some(self))
+            .ok_or_else(|| "SSH session changed. Choose the gateway and review again.".into())
+    }
+}
+struct Pair {
+    server: Gateway,
+    client: Setup,
+}
+impl Pair {
+    fn gateway(&self) -> Setup {
+        Setup {
+            plan: self.client.plan.gateway(),
+            own: self.client.peer.clone(),
+            peer: self.client.own.clone(),
+        }
+    }
+}
+
+enum Waiting {
+    LocalKeys(Gateway, Plan),
+    RemoteKeys(Gateway, Plan, Identity),
+    GatewayStart(Pair),
+    ClientStart,
+    GatewayStop,
+    ClientStop,
+    Status(&'static str),
+}
+enum Review {
+    Pair(Pair),
+    Stop(Gateway),
+    Disconnect,
+}
+
+pub struct Panel {
+    tab: u64,
+    endpoint: String,
+    full: bool,
+    routes: String,
+    dns: String,
+    review: Option<Review>,
+    waiting: Option<(Waiting, Receiver<Reply>)>,
+    note: String,
+    error: String,
+    consent: bool,
+}
+impl Panel {
+    pub fn open(app: &App) -> Self {
+        let best = app
+            .tabs
+            .get(app.active)
+            .and_then(|t| Gateway::for_tab(t, app));
+        let mut panel = Self {
+            tab: 0,
+            endpoint: String::new(),
+            full: false,
+            routes: String::new(),
+            dns: String::new(),
+            review: None,
+            waiting: None,
+            note: String::new(),
+            error: String::new(),
+            consent: false,
+        };
+        if let Some(g) = best {
+            panel.select(&g)
+        }
+        panel
+    }
+    fn select(&mut self, g: &Gateway) {
+        self.tab = g.tab;
+        self.endpoint = g
+            .host
+            .parse::<std::net::Ipv4Addr>()
+            .map_or_else(|_| String::new(), |ip| ip.to_string());
+        self.consent = false;
+        self.note.clear();
+        self.error.clear();
+    }
+    fn begin(&mut self, step: Waiting, rx: Receiver<Reply>) {
+        self.note.clear();
+        self.error.clear();
+        self.waiting = Some((step, rx));
+        self.consent = false;
+    }
+    fn receive(&mut self, app: &App, step: Waiting, bytes: Vec<u8>) -> Result<(), String> {
+        let exact = |ok: &str| {
+            if bytes == format!("{ok}\n").as_bytes() {
+                Ok(())
+            } else {
+                Err(LOST)
+            }
+        };
+        match step {
+            Waiting::LocalKeys(g, plan) => {
+                let own = Identity::decode(&bytes)?;
+                let rx = request(g.current(app)?, VpnAction::Identity);
+                self.begin(Waiting::RemoteKeys(g, plan, own), rx);
+            }
+            Waiting::RemoteKeys(server, plan, own) => {
+                server.current(app)?;
+                let client = Setup {
+                    plan,
+                    own,
+                    peer: Identity::decode(&bytes)?,
+                };
+                client.validate()?;
+                self.review = Some(Review::Pair(Pair { server, client }));
+            }
+            Waiting::GatewayStart(pair) => {
+                exact("started")?;
+                pair.server.current(app)?;
+                let data = serde_json::to_vec(&pair.client).map_err(|_| LOST)?;
+                self.begin(Waiting::ClientStart, local(VpnAction::Start(data)));
+            }
+            Waiting::ClientStart => {
+                exact("started")?;
+                self.note="VPN started. Check local status for a recent handshake. Closing HopTerm leaves protection active.".into();
+            }
+            Waiting::ClientStop => {
+                exact("stopped")?;
+                self.note="Disconnected locally. Normal routing restored. Stop the gateway separately over SSH.".into()
+            }
+            Waiting::GatewayStop => {
+                exact("stopped")?;
+                self.note =
+                    "Gateway stopped. Local protection stays active until you disconnect.".into()
+            }
+            Waiting::Status(label) => {
+                let status = match bytes.as_slice() {
+                    b"Stopped\n" => "Stopped",
+                    b"Connected\n" => "Recent WireGuard handshake and Rosenpass running",
+                    b"Waiting for handshake\n" => "Waiting for handshake",
+                    b"WireGuard handshake is stale\n" => "WireGuard handshake is stale",
+                    b"VPN protection incomplete. Disconnect and retry\n" => {
+                        "Protection incomplete. Disconnect and retry."
+                    }
+                    b"Rosenpass is not running. Disconnect and retry\n" => {
+                        "Rosenpass stopped. Disconnect and retry."
+                    }
+                    _ => "Check the VPN helper on this machine. Status could not be verified.",
+                };
+                self.note = format!("{label} · {status}");
+            }
+        }
+        Ok(())
+    }
+    fn form(&mut self, ui: &mut Ui, app: &App) {
+        let choices = app
+            .tabs
+            .iter()
+            .filter_map(|t| Gateway::for_tab(t, app))
+            .collect::<Vec<_>>();
+        let mut current = choices.iter().find(|g| g.tab == self.tab);
+        ui.horizontal(|ui| {
+            ui.strong("SSH gateway");
+            ComboBox::from_id_salt("vpn-tab")
+                .selected_text(
+                    current.map_or("Select a trusted Linux session", |g| g.account.as_str()),
+                )
+                .width(ui.available_width() - 2.)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for g in &choices {
+                        if ui
+                            .selectable_label(
+                                g.tab == self.tab,
+                                format!("#{}   {}", g.tab, g.account),
+                            )
+                            .clicked()
+                        {
+                            self.select(g);
+                            current = Some(g);
+                        }
+                    }
+                });
+        });
+        if let Some(g) = current {
+            ui.horizontal(|ui| {
+                ui.label("Public IPv4");
+                ui.add(
+                    TextEdit::singleline(&mut self.endpoint)
+                        .desired_width(158.)
+                        .hint_text("Gateway address")
+                        .char_limit(15),
+                );
+                ui.weak("WireGuard 51820   ·   Rosenpass 51821");
+            });
+            rule(ui);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.full, false, "Selected networks");
+                ui.selectable_value(&mut self.full, true, "Full tunnel");
+            });
+            if self.full {
+                ui.label("Route all IPv4 through this gateway. Block IPv6 until you disconnect.");
+                ui.add(
+                    TextEdit::singleline(&mut self.dns)
+                        .desired_width(290.)
+                        .hint_text("DNS server IPv4 via the VPN")
+                        .char_limit(15),
+                );
+            } else {
+                ui.label("Protect these IPv4 networks only. Other traffic and DNS stay local.");
+                ui.add(
+                    TextEdit::singleline(&mut self.routes)
+                        .desired_width(540.)
+                        .hint_text("10.40.0.0/16, 172.16.1.0/24")
+                        .char_limit(512),
+                );
+            }
+            ui.colored_label(accent(ui), "Kill switch always on for protected traffic");
+            ui.label("Prepare generates keys on both machines. Only public keys are exchanged.");
+            let plan = Plan::client(
+                &self.endpoint,
+                (!self.full).then_some(self.routes.as_str()),
+                &self.dns,
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(plan.is_ok(), ActionButton::primary("Prepare keys…"))
+                    .clicked()
+                    && let Ok(plan) = &plan
+                {
+                    self.begin(
+                        Waiting::LocalKeys(g.clone(), plan.clone()),
+                        local(VpnAction::Identity),
+                    );
+                }
+                if ui.add(ActionButton::new("Gateway status")).clicked()
+                    && let Ok(tab) = g.current(app)
+                {
+                    self.begin(Waiting::Status("Gateway"), request(tab, VpnAction::Status));
+                }
+                if ui.add(ActionButton::new("Stop gateway…")).clicked() {
+                    self.review = Some(Review::Stop(g.clone()));
+                }
+            });
+            if let Err(e) = plan {
+                ui.weak(e);
+            }
+        } else {
+            ui.label("Open a direct Linux SSH shell with a previously verified host key. After verifying a new host, reconnect once.");
+        }
+        rule(ui);
+        ui.horizontal(|ui| {
+            if ui.add(ActionButton::new("Local status")).clicked() {
+                self.begin(Waiting::Status("This computer"), local(VpnAction::Status));
+            }
+            if ui.add(ActionButton::new("Disconnect…")).clicked() {
+                self.review = Some(Review::Disconnect);
+            }
+            ui.weak("Available even without SSH");
+        });
+    }
+    fn review(&mut self, ui: &mut Ui, app: &App, review: Review) -> Result<(), String> {
+        let mut can_accept = true;
+        let label = match &review {
+            Review::Pair(p) => {
+                let plan = &p.client.plan;
+                ui.strong(format!(
+                    "#{}  {}   ·   {}",
+                    p.server.tab, p.server.account, plan.endpoint
+                ));
+                ui.monospace(format!("SSH     {}", p.server.key));
+                ui.monospace(format!("Client  {}", p.client.own.fingerprint()));
+                ui.monospace(format!("Gateway {}", p.client.peer.fingerprint()));
+                rule(ui);
+                if let Some(dns) = plan.dns {
+                    ui.strong(format!("All IPv4   ·   DNS {dns}   ·   IPv6 blocked"));
+                } else {
+                    ui.strong(
+                        plan.routes
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+                ui.label("This will enable forwarding for this computer on the gateway and start Rosenpass on both machines. Your SSH session may disconnect.");
+                ui.label("The kill switch blocks protected traffic if the tunnel fails. It stays on when HopTerm closes. Disconnect locally to restore ordinary routing.");
+                "Start VPN"
+            }
+            Review::Stop(g) => {
+                ui.label(format!(
+                    "Stop forwarding and key exchange on {}?",
+                    g.account
+                ));
+                ui.monospace(&g.key);
+                ui.label("This does not disable the kill switch on the client.");
+                "Stop gateway"
+            }
+            Review::Disconnect => {
+                ui.label("Disconnect this computer and remove the VPN kill switch? Protected traffic may use your normal internet connection again.");
+                ui.label("The gateway stays active until you stop it separately.");
+                "Disconnect"
+            }
+        };
+        let gateway = match &review {
+            Review::Pair(p) => Some(&p.server),
+            Review::Stop(g) => Some(g),
+            _ => None,
+        };
+        if let Some(g) = gateway
+            && let Err(e) = g.current(app)
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+            can_accept = false;
+        }
+        ui.checkbox(&mut self.consent, "I reviewed and approve this change");
+        let (go, back) = ui
+            .horizontal(|ui| {
+                (
+                    ui.add_enabled(can_accept && self.consent, ActionButton::primary(label))
+                        .clicked(),
+                    ui.add(ActionButton::new("Back")).clicked(),
+                )
+            })
+            .inner;
+        if !go && !back {
+            self.review = Some(review);
+            return Ok(());
+        }
+        self.consent = false;
+        if go {
+            match review {
+                Review::Pair(pair) => {
+                    let tab = pair.server.current(app)?;
+                    let data = serde_json::to_vec(&pair.gateway())
+                        .map_err(|_| "Cannot prepare public keys")?;
+                    self.begin(
+                        Waiting::GatewayStart(pair),
+                        request(tab, VpnAction::Start(data)),
+                    );
+                }
+                Review::Stop(g) => self.begin(
+                    Waiting::GatewayStop,
+                    request(g.current(app)?, VpnAction::Stop),
+                ),
+                Review::Disconnect => self.begin(Waiting::ClientStop, local(VpnAction::Stop)),
+            }
+        }
+        Ok(())
+    }
+    pub fn show(&mut self, ui: &mut Ui, app: &App) -> bool {
+        ui.horizontal(|ui| {
+            ui.heading("WireGuard VPN");
+            ui.weak("Rosenpass   ·   Linux preview");
+        });
+        rule(ui);
+        if let Some((step, rx)) = self.waiting.take() {
+            let result = match rx.try_recv() {
+                Ok(Ok(bytes)) => self.receive(app, step, bytes),
+                Ok(Err(e)) => Err(e),
+                Err(TryRecvError::Disconnected) => Err(LOST.into()),
+                Err(TryRecvError::Empty) => {
+                    self.waiting = Some((step, rx));
+                    Ok(())
+                }
+            };
+            if let Err(error) = result {
+                self.error = error
+            }
+        }
+        if self.waiting.is_some() {
+            ui.spinner();
+            ui.label("Waiting for the VPN helper. Check for administrator approval.");
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return false;
+        }
+        if !SUPPORTED && !cfg!(test) {
+            ui.strong("This VPN needs Linux on both computers.");
+            ui.label("The Linux helper uses WireGuard, Rosenpass and nftables. This build cannot install a VPN or enforce its kill switch on this operating system.");
+            ui.label("For individual apps, use Tools → SSH tunnels → SOCKS5. That option leaves system routes unchanged and has no kill switch.");
+        } else if let Some(review) = self.review.take() {
+            if let Err(e) = ui
+                .push_id("vpn-review", |ui| self.review(ui, app, review))
+                .inner
+            {
+                self.error = e
+            }
+        } else {
+            ui.push_id("vpn-connect", |ui| self.form(ui, app));
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+        }
+        if !self.note.is_empty() {
+            ui.label(&self.note);
+        }
+        rule(ui);
+        ui.horizontal(|ui| {
+            let done = ui.add(ActionButton::new("Done")).clicked();
+            ui.hyperlink_to(
+                "Setup & recovery",
+                "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md",
+            );
+            done || ui.input(|i| i.key_pressed(Key::Escape))
+        })
+        .inner
+    }
+}

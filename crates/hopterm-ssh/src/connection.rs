@@ -1,6 +1,6 @@
 use crate::{
     Command, Config, Event, Events, Outcome, PersistentShell, Session, auth, files, monitor,
-    persistent, tunnels,
+    persistent, tunnels, vpn,
 };
 use russh::{
     Channel, ChannelMsg, Disconnect, client,
@@ -383,6 +383,8 @@ async fn serve(
     let prompted = Arc::new(AtomicBool::new(false));
     let monitor_enabled = config.monitor;
     let pinned = config.known_fingerprint.is_some();
+    // Trust granted during this handshake is insufficient for privileged actions.
+    let direct_pinned = pinned && via.is_none();
     let forwards = tunnels::Routes::default();
     let verifier = Verifier {
         known: config.known_fingerprint.clone(),
@@ -402,6 +404,7 @@ async fn serve(
                     if let Some(answer)=trust.take(){ let _=answer.send(accept); }
                 }
                 None | Some(Command::Close) =>return Ok(()),
+                Some(Command::Vpn(request)) => request.refuse(),
                 _ => (), // Never replay keystrokes buffered before authentication.
             }
         }
@@ -418,6 +421,7 @@ async fn serve(
                 _ = tick.tick() => if transport.is_closed() { break; },
                 command = commands.recv() => match command {
                     None | Some(Command::Close) => break,
+                    Some(Command::Vpn(request)) => request.refuse(),
                     Some(Command::Trust(_) | Command::Input(_) | Command::Resize {..}
                         | Command::Monitor(_) | Command::MonitorNetwork(_) | Command::Backup(_) | Command::StartTunnel {..}
                         | Command::StopTunnel(_)) => (),
@@ -446,6 +450,7 @@ async fn serve(
     let live = crate::backup::Live::new(transport.clone());
     let mut monitor = monitor::Sampler::new(transport.clone(), events.clone());
     let windows_server = events.windows_server.load(Ordering::Acquire);
+    let mut vpn = vpn::Manager::new(direct_pinned && !windows_server);
     monitor.set_enabled(monitor_enabled && !windows_server);
     let result = loop {
         tokio::select! {
@@ -474,10 +479,12 @@ async fn serve(
                 Some(Command::StartTunnel{id,spec})=>tunnels.start(id, spec),
                 Some(Command::StopTunnel(id))=>tunnels.stop(id),
                 Some(Command::Backup(request))=>request.grant(&live),
+                Some(Command::Vpn(request))=>vpn.submit(&transport, *request),
                 Some(command)=>files.submit(command),
             }
         }
     };
+    drop(vpn);
     drop(live);
     if let Some(directory) = directory {
         directory.abort();

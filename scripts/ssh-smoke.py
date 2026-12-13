@@ -645,6 +645,26 @@ async def main():
         (app / "logs/access.log").write_bytes(("\n".join(access_log()) + "\n").encode())
         (app / "logs/error.log").touch()
 
+        async def gateway(process):
+            # Protocol fixture only. Never run a helper, sudo or any shell.
+            operation = process.command.removeprefix("sudo -n /usr/bin/hopterm-vpn gateway-")
+            if process.term_type or operation not in ("identity", "start", "stop", "status"):
+                return process.exit(126)
+            payload = await process.stdin.read()
+            if (operation == "start") != bool(payload):
+                return process.exit(2)
+            process.stderr.write(b"fixture-diagnostic\x1b[2J")
+            if payload == b"hold":
+                await stopping.wait()
+                return
+            if payload == b"oversize":
+                process.stdout.write(b"!" * (1024 * 1024 + 1))
+            else:
+                process.stdout.write(operation.encode() + payload[:24])
+            if payload == b"no-status":
+                return process.close()
+            process.exit(1 if payload == b"refuse" else 0)
+
         async def respond(process):
             command = process.command
             if "windows-id" in faults:
@@ -656,6 +676,8 @@ async def main():
                 return
             if workspace:
                 await workspace.handle(process)
+            elif command and command.startswith("sudo -n /usr/bin/hopterm-vpn gateway-"):
+                await gateway(process)
             elif command and "/proc/uptime" in command and "echo HT1" in command:
                 await monitor(process)
             elif not command or "HOPTERM_RC" in command:

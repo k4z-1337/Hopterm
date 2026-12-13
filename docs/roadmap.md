@@ -15,6 +15,8 @@ Version 1.4.0 adds transfer recovery and dynamic forwarding. Earlier improvement
 
 ## Compatibility and release checks
 
+- [ ] **VPN preview** — [Linux WireGuard with Rosenpass](vpn.md) supports this computer only, with selected IPv4 networks or full IPv4 routing and an active-session kill switch. Exercise real internet gateways, key rotation under load, DNS, sleep, roaming, recovery and firewall coexistence. Windows and macOS need separate implementations and leak tests before enabling the VPN.
+
 - [ ] **SSH** — Exercise jump chains, keyboard-interactive login and saved local forwards with interrupted connections and server-side limits. Verify each hop independently.
 - [ ] **Recovery** — Test laptop sleep, VPN changes and expired SSH agent keys. Confirm [workspace recovery](workspace.md) distinguishes a fresh login from a tmux reattachment and never replays command history.
 - [ ] **File transfers** — Verify drag, drop and paste with Explorer, Finder, GNOME Files and Dolphin. Test Wayland and X11 separately. Document where users need the file dialog.

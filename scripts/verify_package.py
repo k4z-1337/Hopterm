@@ -23,7 +23,7 @@ DOCUMENTS = {
     "design/explorer-settings.png", "design/desktop.png", "design/light.png",
     "design/split.png", "design/editor.png", "design/tunnels.png",
     "design/resume.png", "design/copy-to-server.png",
-    "docs/workspace.md", "docs/tunnels.md", "docs/mcp.md", "docs/backup.md",
+    "docs/workspace.md", "docs/tunnels.md", "docs/vpn.md", "docs/mcp.md", "docs/backup.md",
     "docs/security.md", "docs/terminal.md", "docs/transfers.md", "docs/resources.md", "docs/releases.md",
     "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md", "docs/mobaxterm.md",
 }
@@ -91,7 +91,7 @@ def verify_windows(root, setup, version):
             raise ValueError(f"Unexpected Windows version metadata for {path.name}: {info}")
 
 
-def verify_deb(root, image, version, binaries):
+def verify_deb(root, image, version, binaries, helper):
     for key, value in (("Package", "hopterm"), ("Architecture", "amd64"),
                        ("Version", version.replace("-", "~", 1))):
         if _run("dpkg-deb", "--field", image, key) != value:
@@ -102,6 +102,7 @@ def verify_deb(root, image, version, binaries):
     files = {f"{doc}/{name}": root / name for name in DOCUMENTS}
     files["usr/share/pixmaps/hopterm.png"] = root / "design/hopterm.png"
     programs = {f"usr/bin/{name}": root / name for name in binaries}
+    programs["usr/bin/hopterm-vpn"] = helper
     _verify(files | programs, extracted, programs)
     for name in programs:
         with (extracted / name).open("rb") as stream:
@@ -184,7 +185,7 @@ def verify(target, version, release, dist):
         elif mac:
             verify_mac(root, image, version, target, files, binaries, release / "hopterm")
         else:
-            verify_deb(root, image, version, binaries)
+            verify_deb(root, image, version, binaries, release / "hopterm-vpn")
     print(f"Verified {archive.name}, {image.name} and {manifest.name}")
 
 

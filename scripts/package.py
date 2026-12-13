@@ -92,7 +92,7 @@ def archive(target, version, release_dir, dist):
                      "design/sync.png", "design/sync-restore.png", "design/explorer-settings.png",
                      "design/desktop.png", "design/light.png", "design/split.png", "design/editor.png",
                      "design/tunnels.png", "design/resume.png", "design/copy-to-server.png",
-                     "docs/workspace.md", "docs/tunnels.md", "docs/mcp.md", "docs/backup.md", "docs/security.md",
+                     "docs/workspace.md", "docs/tunnels.md", "docs/vpn.md", "docs/mcp.md", "docs/backup.md", "docs/security.md",
                      "docs/terminal.md", "docs/transfers.md", "docs/resources.md", "docs/releases.md",
                      "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md",
                      "docs/mobaxterm.md"):
@@ -110,6 +110,9 @@ def archive(target, version, release_dir, dist):
         else:
             from unix_installer import build
             installer = dist / (name + (".dmg" if target.endswith("darwin") else ".deb"))
+        if installer.suffix == ".deb":
+            # Install the admin helper in a root-owned system path only.
+            shutil.copy2(release_dir / "hopterm-vpn", stage)
         build(stage, installer, version)
         checks = dist / f"{name}.sha256"
         manifest = ""

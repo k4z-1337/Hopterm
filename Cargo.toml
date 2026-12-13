@@ -9,6 +9,7 @@ members = [
     "crates/hopterm-transfers",
     "crates/hopterm-ui",
     "crates/hopterm-vault",
+    "crates/hopterm-vpn",
 ]
 resolver = "3"
 

@@ -77,11 +77,11 @@ def _dependencies(tmp, binaries):
 def _deb(stage, image, version, tmp):
     root = tmp / "package"
     doc = Path("usr/share/doc/hopterm")
-    binaries = [Path("usr/bin") / name for name in ("hopterm", "hopterm-mcp")]
+    binaries = [Path("usr/bin") / name for name in ("hopterm", "hopterm-mcp", "hopterm-vpn")]
     files = {path: stage / path.name for path in binaries}
     files[Path("usr/share/pixmaps/hopterm.png")] = stage / "design/hopterm.png"
     for source in stage.rglob("*"):
-        if source.is_file() and source.name not in ("hopterm", "hopterm-mcp"):
+        if source.is_file() and source.name not in ("hopterm", "hopterm-mcp", "hopterm-vpn"):
             files[doc / source.relative_to(stage)] = source
 
     for relative, source in files.items():

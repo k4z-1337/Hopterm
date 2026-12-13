@@ -2869,6 +2869,7 @@ dependencies = [
  "hopterm-transfers",
  "hopterm-ui",
  "hopterm-vault",
+ "hopterm-vpn",
  "image",
  "keyring",
  "rfd",
@@ -2975,6 +2976,20 @@ dependencies = [
  "argon2",
  "chacha20poly1305",
  "getrandom 0.4.3",
+ "zeroize",
+]
+
+[[package]]
+name = "hopterm-vpn"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "ipnet",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
  "zeroize",
 ]
 

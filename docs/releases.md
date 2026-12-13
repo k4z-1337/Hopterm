@@ -26,7 +26,9 @@ sudo apt-get update
 sudo apt-get install build-essential cmake libssl-dev pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dri
 ```
 
-From the project root on any desktop, use `cargo run --locked -p hopterm` for development or `cargo build --release --locked -p hopterm -p hopterm-mcp` for optimized binaries. The [Rust workspace](../Cargo.toml) uses the committed lockfile. The [browser preview](../design/index.html) is independent.
+From the project root on any desktop, use `cargo run --locked -p hopterm` for development or `cargo build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn` for optimized binaries. The [Rust workspace](../Cargo.toml) uses the committed lockfile. The [browser preview](../design/index.html) is independent.
+
+The Linux Debian package also installs the [VPN helper](vpn.md). CI exercises its route and firewall rules in disposable network namespaces. A separate unprivileged check observes two matching Rosenpass key exchanges over loopback. Neither test establishes a VPN to a public gateway.
 
 The desktop includes all three database drivers. On Linux, CI also runs `python3 scripts/sync-smoke.py` with Docker. It creates a private PostgreSQL container, tests database creation and encrypted recovery in a fresh workspace, and removes the test container. The separate backup service remains optional.
 
@@ -41,7 +43,7 @@ rustup component add --toolchain stable rustfmt clippy
 cargo +stable fmt --all -- --check
 cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 cargo +stable test --locked --workspace
-cargo +stable build --release --locked -p hopterm -p hopterm-mcp
+cargo +stable build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn
 ```
 
 Pushes and pull requests run [offline checks](../scripts/check_repo.py) for required files, local links, PNG signatures and common private key headers. Linux checks formatting. All four [native runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) run Clippy, tests and builds with the committed lockfile.

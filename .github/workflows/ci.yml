@@ -65,6 +65,23 @@ jobs:
           cargo +stable test --locked -p hopterm-backup --features remote -- --skip encrypted_snapshot_survives_recreation
           cargo +stable test --locked -p hopterm-backup --features remote --test deployment -- --ignored
 
+  vpn:
+    name: Linux VPN and key rotation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test routes and kill switch in disposable network namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y nftables iproute2 wireguard-tools iputils-ping
+          rustup toolchain install stable --profile minimal --no-self-update
+          python3 scripts/vpn-smoke.py
+      - name: Verify two real Rosenpass exchanges without root
+        run: python3 scripts/rosenpass-smoke.py
+
   rust:
     name: Rust / ${{ matrix.target }}
     needs: repository
@@ -147,7 +164,7 @@ jobs:
           cargo +stable test --locked -p hopterm editor_saves_through_the_modal -- --ignored
           cargo +stable test --locked -p hopterm saved_login_survives -- --ignored
           cargo +stable test --locked -p hopterm productivity:: -- --ignored
-      - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp
+      - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn
       - name: Smoke-test the desktop with local and SSH shells on X11
         if: runner.os == 'Linux'
         env:

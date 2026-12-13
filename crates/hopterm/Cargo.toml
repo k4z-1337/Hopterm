@@ -12,6 +12,7 @@ hex = "0.4"
 semver = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.11"
+hopterm-vpn = { path = "../hopterm-vpn" }
 hopterm-ui = { path = "../hopterm-ui" }
 hopterm-terminal = { path = "../hopterm-terminal" }
 hopterm-ssh = { path = "../hopterm-ssh" }

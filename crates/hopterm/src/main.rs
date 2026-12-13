@@ -26,6 +26,7 @@ mod sync;
 mod tunnels;
 mod updates;
 mod uploads;
+mod vpn;
 mod window;
 
 use dialogs::{Dialog, Editor};

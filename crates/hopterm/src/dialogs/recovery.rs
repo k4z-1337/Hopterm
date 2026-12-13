@@ -118,10 +118,19 @@ impl App {
                 );
             }
             let mut action = None;
-            ui.push_id(item.token, |ui| {
+            // A connection can become ready mid-click. A press on Connect
+            // or Switch must never count as consent to resume a transfer.
+            let ready = item.available(&self.tabs[self.active]);
+            let target = if ready {
+                Some(self.active)
+            } else {
+                self.tabs.iter().position(|t| item.available(t))
+            };
+            let controls = (item.token, trusted, ready, target.map(|i| self.tabs[i].id));
+            let id = ui.id().with(("verify-download", item.token));
+            ui.push_id(controls, |ui| {
                 let mut verify_remote = false;
-                if download && item.bytes > 0 && trusted && item.available(&self.tabs[self.active]) {
-                    let id = ui.id().with("verify-download");
+                if download && item.bytes > 0 && trusted && ready {
                     verify_remote = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
                     if crate::style::check(ui, &mut verify_remote, "Recheck saved bytes on server").changed() {
                         ui.data_mut(|d| d.insert_temp(id, verify_remote));
@@ -134,7 +143,7 @@ impl App {
                 }
                 ui.horizontal_wrapped(|ui| {
                     if trusted {
-                        if item.available(&self.tabs[self.active]) {
+                        if ready {
                             if confirm(
                                 ui,
                                 &format!("Resume on tab #{}", self.tabs[self.active].id),
@@ -147,7 +156,7 @@ impl App {
                                     Err(reason) => self.tell(reason),
                                 }
                             }
-                        } else if let Some(i) = self.tabs.iter().position(|t| item.available(t)) {
+                        } else if let Some(i) = target {
                             if confirm(
                                 ui,
                                 &format!("Switch to tab #{}", self.tabs[i].id),

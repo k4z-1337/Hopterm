@@ -29,6 +29,7 @@ pub enum CommandId {
     Search,
     Transfers,
     Tunnels,
+    Vpn,
     Macros,
     Transcript,
     Highlight,
@@ -79,6 +80,7 @@ const TOOLS: &[(Cmd, &str, &str)] = &[
     (Cmd::Search, "Find in terminal…", "Ctrl+Shift+F"),
     (Cmd::Transfers, "Transfers…", ""),
     (Cmd::Tunnels, "SSH tunnels…", ""),
+    (Cmd::Vpn, "WireGuard VPN…", ""),
     (Cmd::Macros, "Macros & broadcast…", ""),
     (Cmd::Transcript, "Terminal transcript…", ""),
     (Cmd::Highlight, "Highlight & scrolling…", ""),
@@ -124,6 +126,7 @@ impl CommandId {
             Cmd::Collections => "folder",
             Cmd::Transfers | Cmd::Updates => "download",
             Cmd::Tunnels => "host",
+            Cmd::Vpn => "lock",
             Cmd::Previous => "back",
             Cmd::Duplicate => "copy",
             _ => "right",
@@ -324,6 +327,7 @@ impl App {
                 self.dialog = Some(Dialog::Settings);
             }
             Cmd::Transfers => self.dialog = Some(Dialog::Transfers),
+            Cmd::Vpn => self.dialog = Some(Dialog::Vpn(Box::new(crate::vpn::Panel::open(self)))),
             Cmd::Tunnels => self.dialog = Some(Dialog::Tunnels(self.tunnel_target())),
             Cmd::Backups => self.dialog = Some(Dialog::Sync(Box::default())),
             Cmd::Vault => {

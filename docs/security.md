@@ -86,3 +86,7 @@ Keep [MCP](mcp.md) opt-in and separate from the vault. Use a dedicated, least-pr
 ## Before production use
 
 Run `cargo test --locked -p hopterm-vault` with synthetic data. Require independent review of the implementation and [desktop integration](architecture.md#local-secrets-and-recovery). On each supported platform, test lock during unlock, host-key changes, damaged records, rejected credentials, disk-full errors, interrupted rotation and recovery on a clean device. Verify that failures preserve the last valid state, the shell stays responsive and secrets never enter logs, crash reports or temporary files. Block release on any bypass, credential disclosure or silent data loss.
+
+## VPN trust and privileges
+
+The [Linux VPN preview](vpn.md) manages a single peer. The desktop stays unprivileged and sends only public pairing data to a pinned direct SSH session. The privileged Linux helper creates persistent local keys, a transient systemd unit, scoped firewall rules and an interface. A session may outlive the desktop. Disconnect explicitly on each end. No privileged change is required for ordinary SSH or SFTP.

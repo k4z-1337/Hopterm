@@ -155,6 +155,8 @@ fn change(session: &Session, cmd: Command) -> Result<(), String> {
 
 #[path = "loopback/login.rs"]
 mod login;
+#[path = "loopback/vpn.rs"]
+mod vpn;
 
 mod workspace {
     use super::*;

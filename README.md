@@ -33,6 +33,7 @@ The [security model](docs/security.md) still needs independent review. Test reco
 ## What’s new in 1.4.0
 
 - **Pause and resume files.** Choose **Tools → Transfers** to pause a regular upload or download. After a restart, confirm both paths and reconnect to the same account to [resume a transfer](docs/transfers.md#pause-and-resume-files).
+- **Try the Linux VPN preview.** [Pair this computer with a Linux SSH gateway](docs/vpn.md) using WireGuard and ongoing Rosenpass key exchange. Choose selected IPv4 networks or a full IPv4 tunnel with IPv6 blocked. A kill switch protects the selected traffic. Both machines need the Linux helper.
 - **Use a SOCKS5 proxy.** Under **Tools → SSH tunnels**, choose a session and start a [local SOCKS5 listener](docs/tunnels.md#use-a-socks5-proxy). Configure just the application that needs it. Stop the tunnel when finished.
 - **Review broadcasts after reconnecting.** If a selected terminal is replaced, HopTerm discards its approval. Review the current [target tabs](docs/terminal.md#send-a-command-to-several-tabs) before sending.
 

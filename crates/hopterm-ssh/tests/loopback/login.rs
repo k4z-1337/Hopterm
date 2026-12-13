@@ -2,7 +2,7 @@ use super::*;
 use hopterm_ssh::{AuthQuestion, AuthRequest, connect_via};
 use zeroize::Zeroizing;
 
-fn fixture(destination: Option<&Server>) -> Server {
+pub(super) fn fixture(destination: Option<&Server>) -> Server {
     let secret = Uuid::new_v4().to_string();
     let python = std::env::var_os("HOPTERM_TEST_PYTHON").unwrap_or_else(|| "python".into());
     let mut child = Process::new(python)
@@ -31,7 +31,7 @@ fn fixture(destination: Option<&Server>) -> Server {
     }
 }
 
-fn config(server: &Server) -> Config {
+pub(super) fn config(server: &Server) -> Config {
     server.config(Some(server.fingerprint.clone()), false)
 }
 

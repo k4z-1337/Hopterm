@@ -43,6 +43,7 @@ pub enum Dialog {
     Collections(Box<crate::resume::collections::Panel>),
     Relay(Box<crate::relay::Review>),
     Tunnels(u64),
+    Vpn(Box<crate::vpn::Panel>),
     Import(Box<crate::import::Import>),
     Group(Box<groups::Review>),
     Recover(Option<Uuid>),
@@ -257,6 +258,7 @@ impl App {
                     Dialog::Transfers
                         | Dialog::Recover(_)
                         | Dialog::Tunnels(_)
+                        | Dialog::Vpn(_)
                         | Dialog::TerminalTools(_)
                         | Dialog::Clients(_)
                         | Dialog::Collections(_)
@@ -770,6 +772,13 @@ impl App {
             }
             Dialog::Import(import) => {
                 if import.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Vpn(panel) => {
+                if panel.show(ui, self) {
                     Action::Close
                 } else {
                     Action::Stay
@@ -1430,7 +1439,10 @@ impl App {
             rule(ui);
             let mut stop = None;
             for j in t.files.jobs.iter_mut().rev() {
-                ui.horizontal_wrapped(|ui| {
+                // A recovery banner or another row can appear between pointer
+                // down and up. Never reuse a live job's Cancel ID for its neighbor.
+                let row_id = ("transfer", t.id, j.id, j.done, j.token.is_some());
+                let row = |ui: &mut Ui| {
                     ui.label(match j.direction {
                         super::session::Direction::Upload => "Upload",
                         super::session::Direction::Download => "Download",
@@ -1515,7 +1527,8 @@ impl App {
                     } else {
                         ui.colored_label(accent(ui), "Complete");
                     }
-                });
+                };
+                ui.push_id(row_id, |ui| ui.horizontal_wrapped(row));
                 if let Some(message) = j.recovery_warning {
                     warn(ui, message);
                 }

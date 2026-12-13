@@ -11,6 +11,7 @@ mod keygen;
 mod monitor;
 mod persistent;
 mod tunnels;
+mod vpn;
 pub use auth::{AuthQuestion, AuthRequest, Identity, Prompt};
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::{Gateway, connect, connect_files, connect_persistent, connect_via};
@@ -23,6 +24,7 @@ pub use keygen::{GeneratedKey, generate_ed25519};
 pub use persistent::PersistentShell;
 pub use russh::kex::Name as KeyExchange;
 pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
+pub use vpn::{VpnAction, VpnRequest};
 
 /// Cancellation receipt for a resumable upload whose verified staging file
 /// was removed or confirmed absent. Other errors keep the recovery record.
@@ -213,6 +215,7 @@ pub enum Command {
     #[doc(hidden)]
     Relay(Box<files::Relay>),
     Backup(BackupRequest),
+    Vpn(Box<VpnRequest>),
     List(String),
     #[doc(hidden)]
     FileTool(Box<files::FileRequest>),

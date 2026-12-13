@@ -1258,6 +1258,85 @@ fn socks5_is_manual_and_stoppable_at_minimum_size() {
     assert!(h.app.work.hosts[0].presets.is_empty());
 }
 
+fn queue_download(h: &mut Harness, name: &str) -> std::path::PathBuf {
+    use crate::session::Direction;
+    let tab = &mut h.app.tabs[0];
+    tab.pinned_at_connect = true;
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    tab.key = Some(fingerprint.clone());
+    h.app.work.trust.insert(
+        tab.profile.as_ref().unwrap().address.endpoint(),
+        fingerprint,
+    );
+    tab.files.path = "/var".into();
+    tab.files.entries.push(hopterm_ssh::Entry {
+        name: name.into(),
+        is_dir: false,
+        is_link: false,
+        size: 1234,
+        modified: Some(31),
+    });
+    let dst = h.dir.path().join(name);
+    tab.transfer(Direction::Download, dst.clone(), format!("/var/{name}"));
+    dst
+}
+
+fn click_during_update(h: &mut Harness, pos: egui::Pos2, update: impl FnOnce(&mut App)) {
+    let pointer = |pressed| Input::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.draw(vec![Input::PointerMoved(pos)]);
+    h.draw(vec![pointer(true)]);
+    update(&mut h.app);
+    h.draw(vec![pointer(false)]);
+    h.draw(vec![]);
+}
+
+#[test]
+fn recovery_banner_cannot_redirect_cancel_to_another_transfer() {
+    let mut h = Harness::new();
+    for name in ["first.log", "second.log", "third.log"] {
+        queue_download(&mut h, name);
+    }
+    h.app.dialog = Some(Dialog::Transfers);
+    h.button("Cancel");
+    let mut buttons: Vec<_> = h
+        .visible
+        .iter()
+        .filter(|(label, _)| label == "Cancel")
+        .map(|(_, rect)| rect.center())
+        .collect();
+    buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(buttons.len(), 3);
+    click_during_update(&mut h, buttons[1], |app| {
+        let failed = &mut app.tabs[0].files.jobs[0];
+        failed.done = true;
+        failed.error = Some("Interrupted".into());
+    });
+    h.button("Resume transfers (1)…");
+    assert!(h.app.tabs[0].files.jobs.iter().all(|j| !j.cancelling));
+    h.activate("Cancel");
+    let jobs = &h.app.tabs[0].files.jobs;
+    assert_eq!(jobs.iter().filter(|j| j.cancelling).count(), 1);
+}
+
+#[test]
+fn connect_click_cannot_resume_a_transfer_when_the_session_becomes_ready() {
+    let mut h = Harness::new();
+    queue_download(&mut h, "empty-prefix.log");
+    h.app.tabs[0].files.jobs[0].done = true;
+    h.app.tabs[0].state = State::Connecting;
+    h.app.offer_recovery();
+    let pos = h.button("Connect…").center();
+    click_during_update(&mut h, pos, |app| app.tabs[0].state = State::Live);
+    assert_eq!(h.app.interrupted().len(), 1);
+    h.activate("Resume on tab #1");
+    assert!(h.app.interrupted().is_empty());
+}
+
 #[test]
 fn download_pause_review_and_local_preference_at_minimum_size() {
     use crate::session::Direction;
@@ -1270,24 +1349,7 @@ fn download_pause_review_and_local_preference_at_minimum_size() {
     assert!(h.app.tabs.iter().all(|tab| !tab.recover_downloads));
     h.activate(option);
     assert!(h.app.tabs.iter().all(|tab| tab.recover_downloads));
-    let tab = &mut h.app.tabs[0];
-    tab.pinned_at_connect = true;
-    let fingerprint = format!("SHA256:{}", "A".repeat(43));
-    tab.key = Some(fingerprint.clone());
-    h.app.work.trust.insert(
-        tab.profile.as_ref().unwrap().address.endpoint(),
-        fingerprint,
-    );
-    tab.files.path = "/var".into();
-    tab.files.entries.push(hopterm_ssh::Entry {
-        name: "example.log".into(),
-        is_dir: false,
-        is_link: false,
-        size: 1234,
-        modified: Some(31),
-    });
-    let dst = h.dir.path().join("example.log");
-    tab.transfer(Direction::Download, dst.clone(), "/var/example.log".into());
+    let dst = queue_download(&mut h, "example.log");
     h.activate("Pause");
     let j = &mut h.app.tabs[0].files.jobs[0];
     assert!(j.cancelling && j.token.is_some());
@@ -1324,4 +1386,38 @@ fn download_pause_review_and_local_preference_at_minimum_size() {
     drop(app);
     let (_, work) = Store::open(dir.path()).unwrap();
     assert!(work.disable_download_recovery);
+}
+
+#[test]
+fn vpn_control_requires_pretrusted_ssh_and_rejects_a_reconnected_session() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Disconnect…");
+    assert!(!h.visible.iter().any(|(name, _)| name == "Prepare keys…"));
+    h.activate("Done");
+    let tab = &mut h.app.tabs[0];
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    tab.key = Some(fingerprint.clone());
+    tab.pinned_at_connect = true;
+    h.app.work.trust.insert(
+        tab.profile.as_ref().unwrap().address.endpoint(),
+        fingerprint,
+    );
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    h.activate("Full tunnel");
+    h.button("Disconnect…");
+    h.activate("Stop gateway…");
+    h.activate("I reviewed and approve this change");
+    h.app.tabs[0].id = 44;
+    h.activate("Stop gateway");
+    h.button("SSH session changed. Choose the gateway and review again.");
+    h.activate("Back");
+    h.activate("Disconnect…");
+    h.activate("Disconnect");
+    h.button("I reviewed and approve this change");
+    h.activate("Back");
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
 }
