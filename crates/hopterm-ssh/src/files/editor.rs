@@ -12,6 +12,8 @@ pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 const CHANGED: &str = "The server item changed. Refresh and review it again.";
 const CONFLICT: &str = "The original changed on the server. Save your edits as a new file.";
 const UNSUPPORTED: &str = "Choose a UTF-8 text file up to 256 KiB without NUL bytes.";
+const WINDOWS_MODE: &str =
+    "Windows OpenSSH reports inconsistent permissions. Server changes are disabled for this item.";
 const STAGE: &str = "Cannot verify a private working folder or preserve ownership and permissions.";
 const UNCONFIRMED: &str = "Could not confirm the server change. Check the item before retrying.";
 
@@ -21,11 +23,15 @@ pub struct FileSnapshot {
     path: String,
     attrs: FileAttributes,
     original: Option<Arc<Zeroizing<String>>>,
+    preview_only: bool,
 }
 
 impl FileSnapshot {
     pub fn text(&self) -> Option<&str> {
         self.original.as_ref().map(|s| s.as_str())
+    }
+    pub fn preview_only(&self) -> bool {
+        self.preview_only
     }
     pub fn permissions(&self) -> u32 {
         self.attrs.permissions.unwrap_or_default() & 0o7777
@@ -56,7 +62,7 @@ impl FileSnapshot {
         Ok(())
     }
 
-    async fn chmod(&self, sftp: &Sftp, mode: u32) -> Outcome<()> {
+    async fn chmod(&self, sftp: &Sftp, mode: u32, windows: bool) -> Outcome<()> {
         if mode > 0o777 || self.permissions() > 0o777 {
             return Err("Special permission bits cannot be changed in HopTerm.");
         }
@@ -76,7 +82,7 @@ impl FileSnapshot {
         .handle;
         let changed = async {
             if !self.matches(&opened(sftp, &h).await?) {
-                return Err(CHANGED);
+                return Err(if windows { WINDOWS_MODE } else { CHANGED });
             }
             self.check(sftp).await?;
             sftp.fsetstat(h.clone(), permissions(mode))
@@ -156,6 +162,10 @@ impl FileAction {
     }
 
     async fn execute(self, shared: &Arc<Shared>, sftp: &Sftp) -> Outcome<FileReply> {
+        let windows = shared
+            .events
+            .windows_server
+            .load(std::sync::atomic::Ordering::Acquire);
         match self {
             Self::Inspect {
                 parent,
@@ -174,35 +184,40 @@ impl FileAction {
                 {
                     return Err(CHANGED);
                 }
-                let original = if read_text {
-                    Some(Arc::new(read(sftp, &path, &attrs).await?))
+                let (original, preview_only) = if read_text {
+                    let (text, preview) = read(sftp, &path, &attrs, windows).await?;
+                    (Some(Arc::new(text)), preview)
                 } else {
-                    None
+                    (None, false)
                 };
                 return Ok(FileReply::Inspected(FileSnapshot {
                     owner: Arc::downgrade(shared),
                     path,
                     attrs,
                     original,
+                    preview_only,
                 }));
             }
             Self::Save { file, text } => {
                 file.validate(shared)?;
+                if file.preview_only {
+                    return Err(WINDOWS_MODE);
+                }
                 if file.text().is_none()
                     || file.permissions() > 0o777
                     || file.permissions() & 0o222 == 0
                 {
                     return Err("Choose Save a copy for read-only files or special permissions.");
                 }
-                save(sftp, &file.path, &text, Some(&file)).await?;
+                save(sftp, &file.path, &text, Some(&file), windows).await?;
             }
             Self::Create { parent, name, text } => {
                 let path = child(&parent, &name)?;
-                save(sftp, &path, &text, None).await?;
+                save(sftp, &path, &text, None, windows).await?;
             }
             Self::Permissions { file, mode } => {
                 file.validate(shared)?;
-                file.chmod(sftp, mode).await?;
+                file.chmod(sftp, mode, windows).await?;
             }
             Self::Delete(file) => {
                 file.validate(shared)?;
@@ -248,7 +263,36 @@ async fn opened(sftp: &Sftp, h: &SftpHandle) -> Outcome<FileAttributes> {
     Ok(sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs)
 }
 
-async fn read(sftp: &Sftp, path: &str, before: &FileAttributes) -> Outcome<Zeroizing<String>> {
+// The Windows OpenSSH SFTP server can return 0600 from LSTAT and
+// 0666 from FSTAT for the very same file. This exception is only for a
+// read-only preview on an authenticated Windows transport. Both observations
+// of the handle and both observations of the path must independently match.
+fn preview_handle(path: &FileAttributes, handle: &FileAttributes, windows: bool) -> Outcome<bool> {
+    if same_file(path, handle) {
+        return Ok(false);
+    }
+    if windows
+        && let (Some(mode), Some(open)) = (path.permissions, handle.permissions)
+        && path.uid.is_some()
+        && path.gid.is_some()
+        && path.mtime.is_some()
+        && matches!((mode, open), (0o100600, 0o100666) | (0o100400, 0o100444))
+    {
+        let mut adjusted = handle.clone();
+        adjusted.permissions = Some(mode);
+        if same_file(path, &adjusted) {
+            return Ok(true);
+        }
+    }
+    Err(CHANGED)
+}
+
+async fn read(
+    sftp: &Sftp,
+    path: &str,
+    before: &FileAttributes,
+    windows: bool,
+) -> Outcome<(Zeroizing<String>, bool)> {
     if !before.is_regular() || !before.size.is_some_and(|n| n <= MAX_TEXT_BYTES as u64) {
         return Err(UNSUPPORTED);
     }
@@ -258,14 +302,13 @@ async fn read(sftp: &Sftp, path: &str, before: &FileAttributes) -> Outcome<Zeroi
         .map_err(sftp_error)?
         .handle;
     let result = async {
-        if !same_file(before, &opened(sftp, &h).await?) {
-            return Err(CHANGED);
-        }
+        let initial = opened(sftp, &h).await?;
+        let preview = preview_handle(before, &initial, windows)?;
         let text = read_handle(sftp, &h, before.size.ok_or(CHANGED)? as usize).await?;
-        if !same_file(before, &opened(sftp, &h).await?) {
+        if !same_file(&initial, &opened(sftp, &h).await?) {
             return Err(CHANGED);
         }
-        Ok(text)
+        Ok((text, preview))
     }
     .await;
     let closed = sftp.close(h).await;
@@ -310,13 +353,33 @@ async fn folder_ok(sftp: &Sftp, path: &str, expected: &FileAttributes) -> Outcom
     Ok(())
 }
 
-async fn save(sftp: &Sftp, path: &str, text: &str, original: Option<&FileSnapshot>) -> Outcome<()> {
+async fn save(
+    sftp: &Sftp,
+    path: &str,
+    text: &str,
+    original: Option<&FileSnapshot>,
+    windows: bool,
+) -> Outcome<()> {
     if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
         return Err(UNSUPPORTED);
     }
     let parent = parent_for_change(path)?;
     verify_parent(sftp, parent).await?;
     let folder = stat(sftp, parent).await?;
+    if windows {
+        // Probe without creating anything. A Windows server that cannot
+        // consistently identify an open directory cannot verify our stage.
+        let h = sftp
+            .open(parent, OpenFlags::READ, FileAttributes::default())
+            .await
+            .map_err(|_| WINDOWS_MODE)?
+            .handle;
+        let handle = opened(sftp, &h).await;
+        sftp.close(h).await.map_err(sftp_error)?;
+        if !folder.is_dir() || !same_owner_and_mode(&folder, &handle?) {
+            return Err(WINDOWS_MODE);
+        }
+    }
     if let Some(file) = original {
         file.check(sftp).await.map_err(|_| CONFLICT)?;
     } else {
@@ -405,7 +468,9 @@ async fn save(sftp: &Sftp, path: &str, text: &str, original: Option<&FileSnapsho
         if let Some(file) = original {
             // SFTP v3 mtime has one-second resolution. Check every original
             // byte too. There is no server-side compare-and-swap primitive.
-            let current = read(sftp, path, &file.attrs).await.map_err(|_| CONFLICT)?;
+            let (current, _) = read(sftp, path, &file.attrs, false)
+                .await
+                .map_err(|_| CONFLICT)?;
             if Some(current.as_str()) != file.text() {
                 return Err(CONFLICT);
             }
@@ -449,6 +514,53 @@ async fn save(sftp: &Sftp, path: &str, text: &str, original: Option<&FileSnapsho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_permission_variance_is_limited_to_read_only_previews() {
+        let path = FileAttributes {
+            permissions: Some(0o100600),
+            size: Some(23),
+            uid: Some(0),
+            gid: Some(0),
+            mtime: Some(123),
+            ..Default::default()
+        };
+        let mut handle = path.clone();
+        handle.permissions = Some(0o100666);
+        assert_eq!(preview_handle(&path, &path, false), Ok(false));
+        assert_eq!(preview_handle(&path, &path, true), Ok(false));
+        assert_eq!(preview_handle(&path, &handle, false), Err(CHANGED));
+        assert_eq!(preview_handle(&path, &handle, true), Ok(true));
+        assert!(!same_file(&path, &handle));
+        for changed in [
+            FileAttributes {
+                permissions: Some(0o120666),
+                ..handle.clone()
+            },
+            FileAttributes {
+                permissions: Some(0o100777),
+                ..handle.clone()
+            },
+            FileAttributes {
+                uid: Some(1),
+                ..handle.clone()
+            },
+            FileAttributes {
+                gid: Some(1),
+                ..handle.clone()
+            },
+            FileAttributes {
+                mtime: Some(456),
+                ..handle.clone()
+            },
+            FileAttributes {
+                size: Some(24),
+                ..handle.clone()
+            },
+        ] {
+            assert_eq!(preview_handle(&path, &changed, true), Err(CHANGED));
+        }
+    }
 
     #[test]
     fn tool_targets_are_canonical_siblings() {

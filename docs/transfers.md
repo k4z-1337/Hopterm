@@ -27,6 +27,8 @@ Select one UTF-8 file up to 256 KiB and press **F4**, or right-click **Edit text
 
 The [save worker](../crates/hopterm-ssh/src/files/editor.rs) writes a draft in a private directory, reads the bytes back and checks the original contents, size, modification time, owner, group and mode before replacement. Saving in place needs the [OpenSSH POSIX rename extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). It never deletes the original to emulate replacement. If the original changes or atomic replacement is unavailable, keep your edits with **Save a copy…**. New files use mode `0600` and a no-overwrite rename. Ordinary transfers still refuse occupied names.
 
+On Windows OpenSSH, an open file can report different permission bits from its directory entry. When only the recognized Windows permission discrepancy is present and the file’s other identity checks pass, HopTerm offers **Read only** with search and copy. It refuses an editor save, new file or permission change when it cannot verify the relevant access mode. This depends on the server, regardless of your desktop OS.
+
 Use trusted folders. SFTP v3 cannot prevent another process replacing a file between the final check and a rename or removal. Replacing a file changes its inode. Other hard links, ACLs and extended attributes may no longer match. Use a new name if you need to preserve those properties. A connection failure can leave a hidden `.hopterm-….part` working directory on the server. Check the destination before retrying.
 
 ## Change permissions or remove an item

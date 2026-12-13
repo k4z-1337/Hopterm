@@ -77,7 +77,7 @@ impl App {
                     box_at(main.min, 0., main.height() - FOOTER, main.width(), FOOTER),
                 ));
                 let t = &self.tabs[self.active];
-                let stats = if !t.files_only && t.profile.is_some() && t.state == State::Live {
+                let stats = if t.supports_monitor() {
                     if self.collapsed { 34. } else { 109. }
                 } else {
                     0.
@@ -942,8 +942,11 @@ impl App {
         }
         let shell = match &t.profile {
             Some(_) if t.shell_id.is_some() => "tmux",
+            Some(_) if t.files_only => "SFTP",
+            Some(_) if t.windows_server() => "ssh",
             Some(p) if p.address.bash => "bash",
             Some(_) => "ssh",
+            None if t.program.is_some() => "client",
             None if cfg!(windows) => "PowerShell",
             None => "local",
         };

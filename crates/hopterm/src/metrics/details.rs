@@ -48,7 +48,7 @@ impl Selection {
     }
 
     fn pick(&mut self, ui: &mut Ui, m: &Metrics) {
-        ui.label("Filesystem");
+        let volume_label = ui.label("Filesystem");
         ComboBox::from_id_salt("volume")
             .selected_text(self.mount.as_deref().unwrap_or("/   ·   Root"))
             .width(ui.available_width() - 1.)
@@ -68,11 +68,13 @@ impl Selection {
                     )
                     .on_hover_text(&disk.path);
                 }
-            });
+            })
+            .response
+            .labelled_by(volume_label.id);
         ui.checkbox(&mut self.network, "Query network volumes, including NFS")
             .on_hover_text("May wake sleeping mounts or delay readings. Applies only to this tab.");
         ui.add_space(4.);
-        ui.label("Network interface");
+        let interface_label = ui.label("Network interface");
         let automatic = m
             .interface
             .as_deref()
@@ -87,7 +89,9 @@ impl Selection {
                 for (name, _) in m.devices.iter() {
                     ui.selectable_value(&mut self.interface, Some(name.clone()), name);
                 }
-            });
+            })
+            .response
+            .labelled_by(interface_label.id);
     }
 
     fn csv(&self, samples: &VecDeque<Metrics>) -> String {

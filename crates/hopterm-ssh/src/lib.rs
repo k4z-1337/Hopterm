@@ -35,6 +35,7 @@ struct Waker {
 
 #[derive(Clone)]
 struct Events {
+    windows_server: Arc<std::sync::atomic::AtomicBool>,
     authenticated: Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     waker: Arc<Mutex<Waker>>,
@@ -103,6 +104,7 @@ pub enum Auth {
 }
 
 pub struct Session {
+    windows_server: Arc<std::sync::atomic::AtomicBool>,
     authenticated: Arc<std::sync::atomic::AtomicBool>,
     gateway: Arc<std::sync::OnceLock<Gateway>>,
     pub tx: mpsc::Sender<Command>,
@@ -118,6 +120,7 @@ impl Session {
         let waker = Arc::default();
         let relays = Arc::new(tokio::sync::Semaphore::new(0));
         let sender = Events {
+            windows_server: Arc::default(),
             authenticated: Arc::default(),
             tx: events,
             waker: Arc::clone(&waker),
@@ -125,6 +128,7 @@ impl Session {
         };
         (
             Self {
+                windows_server: Arc::clone(&sender.windows_server),
                 authenticated: Arc::clone(&sender.authenticated),
                 gateway: Arc::default(),
                 tx,
@@ -135,6 +139,13 @@ impl Session {
             commands,
             sender,
         )
+    }
+
+    /// A compatibility hint from the negotiated server identification.
+    /// This hint never grants trust or changes authentication.
+    pub fn windows_server(&self) -> bool {
+        self.windows_server
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Authentication and the later shell request are separate SSH steps.

@@ -1485,3 +1485,17 @@ fn sftp_only_lists_on_an_authenticated_transport_without_a_shell() {
     s.tx.send(Command::Close).unwrap();
     assert!(matches!(next(&s), Event::Closed));
 }
+
+#[test]
+#[ignore = "requires isolated AsyncSSH"]
+fn windows_openssh_uses_the_default_shell_even_with_bash_selected() {
+    let (server, _) = Server::with_fault(false, "windows-id");
+    let mut cfg = server.config(Some(server.fingerprint.clone()), true);
+    cfg.shell_integration = true;
+    let client = connect(cfg);
+    assert!(matches!(next(&client), Event::Connected));
+    assert!(client.windows_server());
+    sees(&client, "default login ready");
+    client.tx.send(Command::Close).unwrap();
+    until(&client, |e| matches!(e, Event::Closed));
+}

@@ -789,11 +789,21 @@ fn saved_login_survives_pty_denial_and_reconnects_on_unlock() {
         .save_vault(&mut h.app.work, &v)
         .unwrap();
     h.app.vault = Some(v);
-    h.app.unlocked = true;
-    let mut edit = Editor::new(p);
-    edit.pass = Secret::new(pw.clone());
-    edit.remember = Remember::Vault;
-    h.app.connect(&mut edit).unwrap();
+    // An existing 1.0.0 profile can have a trusted key and an initialized
+    // vault even though the password was lost after the terminal was denied.
+    h.app.lock();
+    p.address.normalize().unwrap();
+    h.app.save_profile(p.clone()).unwrap();
+    h.app.open_profile(p);
+    h.button("Vault");
+    h.draw(vec![Input::Text(pw.clone())]);
+    assert!(matches!(h.app.dialog.as_ref(),Some(Dialog::Editor(e)) if !e.pass.is_empty()));
+    h.activate("Vault");
+    h.activate("Connect & save");
+    assert!(matches!(h.app.dialog, Some(Dialog::Master(_))));
+    h.button("Unlock");
+    h.draw(vec![Input::Text("vault888".into())]);
+    h.activate("Unlock");
     let until = |h: &mut Harness, state: State| {
         let start = Instant::now();
         while h.app.active == 0 || h.app.tabs[h.app.active].state != state {
@@ -830,8 +840,9 @@ fn saved_login_survives_pty_denial_and_reconnects_on_unlock() {
             .contains(&pw)
     );
 
-    let Harness { ctx, dir, app, .. } = h;
+    let Harness { dir, app, .. } = h;
     drop(app);
+    let ctx = Context::default();
     let mut app = App::open(&ctx, Some(dir.path().to_owned()));
     app.add(Tab::empty(1, "Local".into()));
     assert!(!app.unlocked);

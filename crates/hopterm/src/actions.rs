@@ -241,9 +241,7 @@ impl App {
         let t = &self.tabs[self.active];
         match cmd {
             Cmd::Files => t.profile.is_some(),
-            Cmd::Monitor | Cmd::ResourceDetails => {
-                !t.files_only && t.profile.is_some() && t.state == State::Live
-            }
+            Cmd::Monitor | Cmd::ResourceDetails => t.supports_monitor(),
             Cmd::Search
             | Cmd::Detach
             | Cmd::Transcript

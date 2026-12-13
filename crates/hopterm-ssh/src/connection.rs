@@ -152,6 +152,24 @@ impl client::Handler for Verifier {
         Ok(true)
     }
 
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // Windows OpenSSH accepts a POSIX exec request even when the default
+        // shell cannot run it. Use the login shell from the start. The version
+        // string is a compatibility hint only, after normal key verification.
+        self.events.windows_server.store(
+            session
+                .remote_sshid()
+                .starts_with(b"SSH-2.0-OpenSSH_for_Windows_"),
+            Ordering::Release,
+        );
+        Ok(())
+    }
+
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: Stream,
@@ -267,7 +285,7 @@ async fn open(
             &session,
             config.cols,
             config.rows,
-            config.shell_integration,
+            config.shell_integration && !events.windows_server.load(Ordering::Acquire),
             mode,
         ),
     )
@@ -424,7 +442,8 @@ async fn serve(
     // Separate lifetime from the transport used to drain outstanding file transfers.
     let live = crate::backup::Live::new(transport.clone());
     let mut monitor = monitor::Sampler::new(transport.clone(), events.clone());
-    monitor.set_enabled(monitor_enabled);
+    let windows_server = events.windows_server.load(Ordering::Acquire);
+    monitor.set_enabled(monitor_enabled && !windows_server);
     let result = loop {
         tokio::select! {
             msg=shell.wait()=>match msg {
@@ -447,7 +466,7 @@ async fn serve(
                         break Err("PTY resize failed or timed out");
                     }
                 }
-                Some(Command::Monitor(on))=>monitor.set_enabled(on),
+                Some(Command::Monitor(on))=>monitor.set_enabled(on && !windows_server),
                 Some(Command::MonitorNetwork(on))=>monitor.set_network(on),
                 Some(Command::StartTunnel{id,spec})=>tunnels.start(id, spec),
                 Some(Command::StopTunnel(id))=>tunnels.stop(id),

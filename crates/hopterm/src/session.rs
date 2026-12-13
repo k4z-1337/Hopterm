@@ -302,6 +302,17 @@ impl Tab {
             let _ = r.tx.send(cmd);
         }
     }
+    pub fn windows_server(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(ssh::Session::windows_server)
+    }
+    pub fn supports_monitor(&self) -> bool {
+        !self.files_only
+            && self.profile.is_some()
+            && self.state == State::Live
+            && !self.windows_server()
+    }
     pub fn title(&self) -> String {
         if let Some(p) = &self.program {
             return if p.args.is_empty() {

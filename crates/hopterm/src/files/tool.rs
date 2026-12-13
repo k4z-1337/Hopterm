@@ -118,6 +118,7 @@ impl Tool {
                 self.mode = snapshot.permissions();
                 if let Some(text) = snapshot.text() {
                     self.editor.load(text);
+                    self.editor.preview_only = snapshot.preview_only();
                 }
                 self.file = Some(snapshot);
             }
@@ -158,6 +159,7 @@ impl Tool {
         });
         let available = tab.is_some() && self.pending.is_none();
         let heading = match self.kind {
+            Kind::Edit if self.editor.preview_only => "View remote file",
             Kind::Edit => "Edit remote file",
             Kind::Create => "New remote text file",
             Kind::Permissions => "Permissions",

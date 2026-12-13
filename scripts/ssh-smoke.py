@@ -623,6 +623,13 @@ async def main():
 
         async def respond(process):
             command = process.command
+            if "windows-id" in faults:
+                if command:
+                    process.exit(1)
+                else:
+                    process.stdout.write(b"default login ready\r\n")
+                    await process.stdin.read()
+                return
             if workspace:
                 await workspace.handle(process)
             elif command and "/proc/uptime" in command and "echo HT1" in command:
@@ -636,6 +643,7 @@ async def main():
         active = set()
         listener = await asyncssh.create_server(
             Server, "127.0.0.1", 0, server_host_keys=[host_key],
+            **({"server_version": "OpenSSH_for_Windows_10.4"} if "windows-id" in faults else {}),
             process_factory=None if "window-first" in faults else respond, encoding=None, line_editor=False,
             sftp_factory=None if "window-first" in faults else
                 lambda channel: LocalFiles(channel, root, faults, stopping, active),

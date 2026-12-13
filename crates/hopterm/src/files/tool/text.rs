@@ -38,6 +38,7 @@ pub(super) struct Editor {
     dirty: bool,
     discard: bool,
     paste_rejected: bool,
+    pub(super) preview_only: bool,
     searching: bool,
     find: Secret,
     replacement: Secret,
@@ -142,6 +143,12 @@ impl Editor {
             next |= ui
                 .add(ActionButton::new("Next").with_icon(Icon::Next))
                 .clicked();
+            if self.preview_only {
+                if let Some(message) = &self.note {
+                    ui.weak(message);
+                }
+                return;
+            }
             ui.add(
                 TextEdit::singleline(&mut *self.replacement)
                     .id(id("replace"))
@@ -180,7 +187,7 @@ impl Editor {
             TextEdit::store_state(ui.ctx(), body_id, state);
             ui.memory_mut(|m| m.request_focus(body_id));
         }
-        if ui.memory(|m| m.has_focus(body_id)) {
+        if !self.preview_only && ui.memory(|m| m.has_focus(body_id)) {
             // Normalize Windows newlines before egui applies its character
             // limit. Otherwise a truncated CRLF paste could shrink back below
             // the wire limit and become silently saveable.
@@ -211,7 +218,14 @@ impl Editor {
                     .max_height(height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let output = TextEdit::multiline(&mut *self.text)
+                        let mut view;
+                        let buffer: &mut dyn TextBuffer = if self.preview_only {
+                            view = self.text.as_str();
+                            &mut view
+                        } else {
+                            &mut *self.text
+                        };
+                        let output = TextEdit::multiline(buffer)
                             .code_editor()
                             .id(body_id)
                             // One character beyond the wire limit leaves a visible
@@ -221,7 +235,7 @@ impl Editor {
                             .desired_width(f32::INFINITY)
                             .min_size(vec2(ui.available_width(), height))
                             .show(ui);
-                        if output.response.changed() {
+                        if !self.preview_only && output.response.changed() {
                             if self.text.contains('\r') {
                                 self.text = Secret::new(normalize(&self.text));
                             }
@@ -271,8 +285,13 @@ impl Editor {
         }
 
         ui.horizontal_wrapped(|ui| {
+            let label = if self.preview_only {
+                "Find"
+            } else {
+                "Find & replace"
+            };
             if ui
-                .add(ActionButton::new("Find & replace").selected(self.searching))
+                .add(ActionButton::new(label).selected(self.searching))
                 .on_hover_text("Ctrl+F to find · F3 for next match")
                 .clicked()
             {
@@ -283,6 +302,10 @@ impl Editor {
             }
             ui.separator();
             ui.weak("UTF-8");
+            if self.preview_only {
+                ui.colored_label(accent(ui), "Read only");
+                return;
+            }
             for (choice, label) in [
                 (Endings::Lf, "LF"),
                 (Endings::CrLf, "CRLF"),
@@ -312,6 +335,15 @@ impl Editor {
             None
         };
         self.body(ui, hit);
+        if self.preview_only {
+            ui.weak(
+                "Windows OpenSSH reports inconsistent permissions. You can find and copy text.",
+            );
+            return (
+                ui.add(ActionButton::new("Close")).clicked() || (escaped && !escape_search),
+                false,
+            );
+        }
 
         let name_ok = self.copy_name.as_ref().is_none_or(|s| {
             !s.trim().is_empty()
@@ -433,6 +465,46 @@ mod tests {
         editor.replacement = "abc".repeat(100).into();
         assert_eq!(editor.replace_all(), "Result exceeds 256 KiB.");
         assert_eq!(editor.text.len(), 2048);
+    }
+
+    #[test]
+    fn windows_preview_blocks_typing_replace_and_save() {
+        let mut editor = Editor {
+            preview_only: true,
+            searching: true,
+            ..Default::default()
+        };
+        editor.load("immutable\r\n");
+        let ctx = Context::default();
+        for events in [
+            vec![],
+            vec![
+                Event::Paste("ignored".into()),
+                Event::Key {
+                    key: Key::S,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+        ] {
+            ctx.memory_mut(|m| m.request_focus(id("body")));
+            let _ = ctx.run(
+                RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        assert_eq!(editor.show(ui, true, Some("test.txt")), (false, false));
+                    });
+                },
+            );
+        }
+        assert_eq!(editor.text.as_str(), "immutable\n");
+        assert!(!editor.dirty);
     }
 
     #[test]
