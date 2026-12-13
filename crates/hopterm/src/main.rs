@@ -70,6 +70,9 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
+    #[cfg(windows)]
+    return startup::windows::run(options, smoke, startup);
+    #[cfg(not(windows))]
     eframe::run_native(
         "HopTerm",
         options,

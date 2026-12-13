@@ -1,6 +1,6 @@
 [package]
 name = "hopterm"
-version = "1.6.2"
+version = "1.6.3"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -46,6 +46,8 @@ flate2 = "1"
 rustix = {version="1.1.6", features=["fs", "process"]}
 
 [target.'cfg(windows)'.dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["wgpu"] }
+wgpu = { version = "=27.0.1", default-features = false, features = ["dx12", "std", "wgsl"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 winreg = { version = "0.56", features = ["transactions"] }
 

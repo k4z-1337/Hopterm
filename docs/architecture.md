@@ -6,7 +6,7 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 
 | Component | Boundary |
 | --- | --- |
-| [Desktop](../crates/hopterm/src) | [eframe and egui](https://docs.rs/eframe/0.33.3/eframe/) with the Glow renderer. Owns tabs, split focus, theme, profile editing and the visible file and resource panels. |
+| [Desktop](../crates/hopterm/src) | [eframe and egui](https://docs.rs/eframe/0.33.3/eframe/) with Glow and, on Windows, a Direct3D 12 renderer. Owns tabs, split focus, theme, profile editing and the visible file and resource panels. |
 | [Controls](../crates/hopterm-ui) | The desktop, terminal and approval windows share egui buttons and vector icons. Focus, hover and press change the paint without moving the hit area. |
 | [Terminal](../crates/hopterm-terminal) | One [Alacritty terminal grid](https://docs.rs/alacritty_terminal/latest/alacritty_terminal/) per pane, a custom egui renderer, keyboard and IME handling, mouse selection, clipboard review and 5,000 lines of scrollback. |
 | [Local shell](../crates/hopterm-terminal/src/pty.rs) | [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/) launches a real child shell, connects its byte streams and handles resize and termination. |
@@ -17,6 +17,10 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 | [Local secrets](security.md) | [hopterm-vault](../crates/hopterm-vault) protects passwords with a master password. An explicit alternative uses the [OS keyring](https://docs.rs/keyring/3.6.3/keyring/). |
 | [Database sync and backups](backup.md) | The [desktop sync worker](../crates/hopterm/src/sync.rs) uses [direct database connections](../crates/hopterm-backup/src/server/direct.rs) to PostgreSQL, MySQL or MongoDB. It verifies the last revision before appending an encrypted snapshot. The optional manual service uses a separate token and database. |
 | [VPN preview](vpn.md) | The [desktop](../crates/hopterm/src/vpn.rs) uses a verified SSH connection for [gateway setup](vpn.md#install-through-an-open-ssh-tab) and public key pairing. The SSH worker runs fixed programs on separate channels and keeps sudo prompts out of the terminal. A separate [privileged helper](../crates/hopterm-vpn) owns the network session and Rosenpass key rotation. Windows isolates [WireGuardNT](../crates/hopterm-wireguard) and [Windows Filtering Platform](../crates/hopterm-wfp) integration in dedicated crates. |
+
+## Windows rendering
+
+A Remote Desktop session starts with Direct3D 12. A local session tries OpenGL first, then Direct3D 12. If hardware acceleration is unavailable, HopTerm can use Microsoft WARP on the CPU. [Force software rendering](compatibility.md#windows-server-and-remote-desktop) to test this path independently. Windows initialization errors use a native dialog so the message is visible before egui can draw.
 
 ## Opening a local directory
 
@@ -66,4 +70,4 @@ Repeat on Windows, both Mac architectures and Linux under Wayland and X11. Recor
 - Measure startup, idle CPU, memory and p95 local echo latency with one and eight tabs. Track the [performance targets](roadmap.md#performance-targets) and report software rendering separately.
 - Test recovery on a clean device before relying on password backups. Review dependencies, licenses and enabled features in the committed lockfile before [publishing](releases.md).
 
-The [feature inventory](mobaxterm.md) covers longer-term options. Earlier design candidates included [Iced](https://github.com/iced-rs/iced) with [advanced widgets](https://docs.rs/crate/iced/latest/features), its [IME interface](https://docs.rs/iced/latest/iced/advanced/input_method/enum.Event.html), and a custom [winit](https://github.com/rust-windowing/winit) and [wgpu](https://github.com/gfx-rs/wgpu) renderer. The current desktop uses egui on OpenGL.
+The [feature inventory](mobaxterm.md) covers longer-term options. Earlier design candidates included [Iced](https://github.com/iced-rs/iced) with [advanced widgets](https://docs.rs/crate/iced/latest/features), its [IME interface](https://docs.rs/iced/latest/iced/advanced/input_method/enum.Event.html), and a custom [winit](https://github.com/rust-windowing/winit) and [wgpu](https://github.com/gfx-rs/wgpu) renderer. The same egui interface runs on each renderer.

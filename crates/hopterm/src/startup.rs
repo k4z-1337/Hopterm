@@ -1,5 +1,8 @@
 //! Handle Explorer and command-line launches before creating a native window.
 //! A working directory is always an OS path, never shell input.
+#[cfg(windows)]
+pub mod windows;
+
 use crate::{Store, Workspace, launch, model::Result, smoke::Smoke};
 use std::{
     ffi::OsString,

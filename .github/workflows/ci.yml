@@ -165,6 +165,56 @@ jobs:
           cargo +stable test --locked -p hopterm saved_login_survives -- --ignored
           cargo +stable test --locked -p hopterm productivity:: -- --ignored
       - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn
+      - name: Check Windows Server desktop startup and software rendering
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $failed = $false
+          foreach ($mode in 'default', 'warp') {
+            $env:HOPTERM_SOFTWARE_RENDERING = if ($mode -eq 'warp') { '1' } else { $null }
+            $dir = Join-Path $env:RUNNER_TEMP "hopterm-$mode-$([guid]::NewGuid())"
+            $launch = @{
+              FilePath = (Resolve-Path 'target/release/hopterm.exe').Path
+              ArgumentList = '--smoke-test "' + $dir + '"'
+              RedirectStandardError = "$dir.stderr"
+              RedirectStandardOutput = "$dir.stdout"
+              WindowStyle = 'Hidden'
+              PassThru = $true
+            }
+            $app = Start-Process @launch
+            $reason = @()
+            if (!$app.WaitForExit(60000)) {
+              $app.Kill($true)
+              $reason += 'Timed out'
+            } elseif ($app.ExitCode -ne 0) {
+              $reason += "Exit $($app.ExitCode)"
+            }
+            foreach ($file in 'desktop.png', 'changelog.png') {
+              $path = Join-Path $dir $file
+              if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -lt 1024 -or
+                  [Convert]::ToHexString([byte[]](Get-Content -LiteralPath $path -AsByteStream -TotalCount 8)) -ne '89504E470D0A1A0A') {
+                $reason += "Invalid or missing $file"
+              }
+            }
+            # Never include raw logs, user paths or screenshot contents in annotations.
+            $tail = (Get-Content -LiteralPath "$dir.stderr","$dir.stdout" -Tail 15) -join ' '
+            $renderer = [regex]::Match($tail, 'HopTerm renderer: (Direct3D|OpenGL|Software)\b').Groups[1].Value
+            if ($mode -eq 'warp' -and $renderer -and $renderer -ne 'Software') {
+              $reason += 'Software renderer was not selected'
+            }
+            if ($reason) {
+              $failed = $true
+              $source = Get-Content -LiteralPath "$dir/panic-location.txt" -First 1 -ErrorAction SilentlyContinue
+              if ($source -match '^[a-zA-Z0-9_-]{1,64}\.rs:\d{1,6}$') { $reason += $source }
+              $tags = [regex]::Matches($tail, '(?i)\b(dx12|d3d12|dxgi|warp|OpenGL|glutin|wgpu|panic|timeout|adapter|surface|window)\b') |
+                ForEach-Object Value | Select-Object -Unique -First 8
+              Write-Host "::error title=Windows desktop $($mode)::$($reason -join ', ') $renderer $($tags -join ' ')"
+            } else {
+              Write-Host "::notice::Windows desktop $mode $renderer passed both screenshot checks"
+            }
+          }
+          if ($failed) { exit 1 }
       - name: Build Windows Rosenpass and check two matching keys
         if: runner.os == 'Windows'
         shell: pwsh
