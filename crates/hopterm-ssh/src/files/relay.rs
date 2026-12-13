@@ -3,7 +3,8 @@
 //! between the two workers, and neither worker holds the other's setup lock.
 use super::{
     Command, FileAttributes, INTERRUPTED, INVALID, Manager, Outcome, Sftp, Shared, Stop,
-    copy::vacant, parent_for_change, sftp_error, verify_parent,
+    closed_file, copy::vacant, parent_for_change, same_file, same_owner_and_mode, sftp_error,
+    verify_parent,
 };
 use crate::Session;
 use russh_sftp::protocol::{OpenFlags, SftpHandle};
@@ -224,24 +225,6 @@ impl Manager {
     }
 }
 
-fn same_owner_and_mode(a: &FileAttributes, b: &FileAttributes) -> bool {
-    a.uid == b.uid && a.gid == b.gid && a.permissions == b.permissions
-}
-
-// Some SFTP servers commit mtime only at CLOSE. Compare that field between
-// stable observations, never across the close of our own writable handle.
-fn closed_file(a: &FileAttributes, b: &FileAttributes) -> bool {
-    a.file_type().is_file()
-        && b.file_type().is_file()
-        && a.size.is_some()
-        && a.size == b.size
-        && same_owner_and_mode(a, b)
-}
-
-fn same_file(a: &FileAttributes, b: &FileAttributes) -> bool {
-    closed_file(a, b) && a.mtime == b.mtime
-}
-
 async fn stat(sftp: &Sftp, path: &str) -> Outcome<FileAttributes> {
     Ok(sftp.lstat(path).await.map_err(sftp_error)?.attrs)
 }
@@ -354,7 +337,7 @@ impl Spec {
             {
                 return Err(CHANGED);
             }
-            Ok(())
+            Ok(empty)
         }
         .await;
         let expected = opened(output, &write).await;
@@ -371,10 +354,10 @@ impl Spec {
         }
         .await?;
         let publish = async {
-            copied?;
+            let initial = copied?;
             read_closed.map_err(sftp_error)?;
             write_closed.map_err(sftp_error)?;
-            if ours.size != Some(self.size) {
+            if ours.size != Some(self.size) || !same_owner_and_mode(&initial, &ours) {
                 return Err(DAMAGED);
             }
             verify_parent(input, source_parent).await?;

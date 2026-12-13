@@ -59,6 +59,20 @@ fn profile(v: &mut Option<Vault>, password: &str) -> Profile {
 }
 
 #[test]
+fn unusable_encryption_password_stops_before_database_creation() {
+    let mut setup = Setup {
+        separate: true,
+        ..Default::default()
+    };
+    for secret in [" ".into(), "x".repeat(1025), "é".repeat(513)] {
+        setup.account.encryption = secret;
+        assert!(setup.connect().is_err());
+        assert!(setup.worker.is_none());
+    }
+    assert!(hopterm_backup::direct::validate_sync_password(&"é".repeat(512)).is_ok());
+}
+
+#[test]
 fn consent_is_required_before_linking_or_replacing_a_database() {
     let mut setup = Setup::default();
     let mut v = None;
@@ -182,7 +196,7 @@ fn reinstall_uses_only_a_database_login() {
     store.save(&w).unwrap();
     // Reopen before the debounce expires. The local stamp must resume the queued change.
     drop((c, store, first, v, w));
-    let (store, w) = Store::open(dir.path()).unwrap();
+    let (store, mut w) = Store::open(dir.path()).unwrap();
     let mut c = Controller::open(Some(dir.path()));
     let mut v = Some(Vault::from_header(w.header.as_ref().unwrap()).unwrap());
     c.poll(&store, &w, &mut v);
@@ -196,7 +210,7 @@ fn reinstall_uses_only_a_database_login() {
         .unwrap();
     flush(&mut c, &store, &w, &mut v);
     assert_eq!(c.link.as_ref().unwrap().revision, 2);
-    c.forget().unwrap();
+    c.forget(&mut w, &store).unwrap();
     drop((c, store, v, w, dir));
     // All original device files and the database keychain entry are gone.
     let other = tempfile::tempdir().unwrap();
@@ -238,7 +252,7 @@ fn reinstall_uses_only_a_database_login() {
     w.settings.font = 22.;
     let data = capture(&w, &mut v, true).unwrap();
     assert_eq!(login.push(2, data), Err(CONFLICT));
-    c.forget().unwrap();
+    c.forget(&mut w, &store).unwrap();
 }
 
 #[test]
@@ -262,12 +276,62 @@ fn orphaned_link_never_targets_a_recreated_workspace() {
         .save_profile(&mut w, profile(&mut v, "synthetic"))
         .unwrap();
     drop((c, store, w));
-    let (store, w) = Store::open(dir.path()).unwrap();
+    let (store, mut w) = Store::open(dir.path()).unwrap();
     c = Controller::open(Some(dir.path()));
     c.poll(&store, &w, &mut v);
     assert_eq!(c.error, Some(MISSING));
     assert!(c.pending.is_none() && c.due.is_none());
-    c.forget().unwrap();
+    c.forget(&mut w, &store).unwrap();
+    assert!(account::recall(key).is_ok());
+    account::forget(key).unwrap();
+}
+
+#[test]
+fn missing_or_corrupt_sync_file_still_allows_local_login_removal() {
+    for corrupt in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut w) = Store::open(dir.path()).unwrap();
+        let key = account::remember(&Account::default()).unwrap();
+        w.sync_binding = Some(key);
+        store.save(&w).unwrap();
+        if corrupt {
+            fs::write(dir.path().join(SYNC_FILE), b"{").unwrap();
+        }
+        let mut c = Controller::open(Some(dir.path()));
+        c.poll(&store, &w, &mut None);
+        assert_eq!(c.error, Some(MISSING));
+        assert!(c.pending.is_none() && c.due.is_none());
+        c.forget(&mut w, &store).unwrap();
+        assert!(account::recall(key).is_err());
+        assert!(w.sync_binding.is_none());
+        assert!(!dir.path().join(SYNC_FILE).exists());
+        drop(store);
+        let (store, w) = Store::open(dir.path()).unwrap();
+        let mut c = Controller::open(Some(dir.path()));
+        c.poll(&store, &w, &mut None);
+        assert_eq!(c.status(), "Off");
+    }
+}
+
+#[test]
+fn interrupted_disconnect_can_be_retried_without_a_saved_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut w) = Store::open(dir.path()).unwrap();
+    let key = account::remember(&Account::default()).unwrap();
+    w.sync_binding = Some(key);
+    store.save(&w).unwrap();
+    let mut c = Controller::open(Some(dir.path()));
+    let font = w.settings.font;
+    w.settings.font = 0.; // Simulate a refused workspace save after keychain deletion.
+    assert_eq!(c.forget(&mut w, &store), Err(SAVE_ERROR));
+    assert_eq!(w.sync_binding, Some(key));
+    assert!(account::recall(key).is_err());
+    assert_eq!(c.error, Some(MISSING));
+    w.settings.font = font;
+    c.forget(&mut w, &store).unwrap();
+    assert_eq!(c.status(), "Off");
+    drop(store);
+    assert!(Store::open(dir.path()).unwrap().1.sync_binding.is_none());
 }
 
 #[test]
@@ -304,7 +368,7 @@ fn unacknowledged_write_stays_pending_after_revert_and_restart() {
     let mut c = Controller::open(Some(dir.path()));
     c.poll(&store, &w, &mut None);
     assert_eq!(c.status(), "Pending");
-    c.forget().unwrap();
+    c.forget(&mut w, &store).unwrap();
 }
 
 #[test]
@@ -360,5 +424,5 @@ fn fresh_restore_without_a_master_key_stages_passwords_in_the_system_store() {
     );
     let id = p.id;
     store.remove_profile(&mut w, id).unwrap();
-    c.forget().unwrap();
+    c.forget(&mut w, &store).unwrap();
 }

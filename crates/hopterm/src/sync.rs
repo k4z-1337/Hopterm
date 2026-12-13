@@ -174,16 +174,25 @@ impl Controller {
     pub fn pending(&self) -> bool {
         self.due.is_some() || self.pending.is_some() || self.error.is_some()
     }
-    fn forget(&mut self) -> Result<()> {
+    fn forget(&mut self, w: &mut Workspace, store: &Store) -> Result<()> {
         if self.pending.is_some() {
             return Err("Wait for the current sync to finish.");
         }
-        if let Some(id) = self.link.as_ref().and_then(|l| l.key) {
+        // The link file may be corrupt, missing or copied from another
+        // workspace. Only retire the login owned by this workspace.
+        if let Some(id) = w.sync_binding {
             account::forget(id)?;
+            w.sync_binding = None;
+            if store.save(w).is_err() {
+                w.sync_binding = Some(id);
+                self.fail(MISSING);
+                return Err(SAVE_ERROR);
+            }
         }
         if let Err(e) = fs::remove_file(&self.path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
+            self.fail(MISSING);
             return Err(SAVE_ERROR);
         }
         *self = Self {
@@ -228,15 +237,14 @@ impl Controller {
         Ok(())
     }
     pub fn poll(&mut self, store: &Store, w: &Workspace, v: &mut Option<Vault>) {
-        if self.link.is_none() || self.error == Some(MISSING) {
+        if self.error == Some(MISSING) {
             return;
         }
-        if self
-            .link
-            .as_ref()
-            .is_some_and(|l| l.key.is_some() && l.key != w.sync_binding)
-        {
+        if self.link.as_ref().and_then(|l| l.key) != w.sync_binding {
             self.fail(MISSING);
+            return;
+        }
+        if self.link.is_none() {
             return;
         }
         if let Some(rx) = &self.pending {

@@ -13,6 +13,7 @@ struct State {
     fail_after: Option<usize>,
     refuse_delete: bool,
     lose_write: bool,
+    lose_ack: bool,
 }
 thread_local!(static STATE:RefCell<State> = RefCell::default());
 
@@ -27,6 +28,9 @@ pub fn refuse_delete() {
 }
 pub fn lose_write() {
     STATE.with_borrow_mut(|s| s.lose_write = true);
+}
+pub fn lose_acknowledgement() {
+    STATE.with_borrow_mut(|s| s.lose_ack = true);
 }
 pub fn count() -> usize {
     STATE.with_borrow(|s| s.entries.len())
@@ -76,6 +80,9 @@ impl Entry {
             }
             if !s.lose_write {
                 s.entries.insert(self.0.clone(), Secret::new(value.into()));
+            }
+            if s.lose_ack {
+                return Err(unavailable());
             }
             Ok(())
         })

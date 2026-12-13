@@ -730,6 +730,24 @@ mod between_servers {
 
     #[test]
     #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn copy_refuses_to_publish_when_the_private_stage_becomes_public() {
+        let left = server("");
+        let right = server("widen-stage");
+        let source = left.pinned(false);
+        let target = right.pinned(false);
+        let (data, stamp) = seed(&source, 0);
+        relay(&source, &target, 2, TO, data.len() as u64, stamp).unwrap();
+        assert!(completed(&source, 2).unwrap_err().contains("staged copy"));
+        assert!(list(&target, FOLDER).is_empty());
+        check_bytes(&source, 3, FROM, &data);
+        for session in [source, target] {
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
     fn loss_of_source_mid_copy_cleans_the_other_server_before_retry() {
         let left = server("disconnect-read");
         let right = server("");
@@ -805,6 +823,47 @@ mod between_servers {
             until(&session, |e| matches!(e, Event::Closed));
         }
     }
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn upload_never_publishes_or_cleans_up_a_replaced_stage() {
+    let server = Server::with_fault(false, "replaced-stage").0;
+    let session = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("report");
+    fs::write(&path, b"upload").unwrap();
+    let remote = "/srv/app/backups/report";
+    assert!(
+        transfer(&session, 1, true, &path, remote)
+            .unwrap_err()
+            .contains("changed")
+    );
+    let remaining = list(&session, "/srv/app/backups");
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].starts_with(".hopterm-") && remaining[0].ends_with(".part"));
+    session.tx.send(Command::Close).unwrap();
+    until(&session, |e| matches!(e, Event::Closed));
+}
+
+#[test]
+#[ignore = "requires an isolated local Python environment with AsyncSSH"]
+fn download_rejects_a_changed_handle_even_if_the_path_still_matches() {
+    let server = Server::with_fault(false, "changed-handle").0;
+    let session = server.pinned(false);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("server.log");
+    let remote = "/srv/app/server.log";
+    assert!(
+        transfer(&session, 1, false, &path, remote)
+            .unwrap_err()
+            .contains("changed")
+    );
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    transfer(&session, 2, false, &path, remote).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"ready\n");
+    session.tx.send(Command::Close).unwrap();
+    until(&session, |e| matches!(e, Event::Closed));
 }
 
 #[test]

@@ -89,11 +89,10 @@ impl Setup {
         a.host = a.host.trim().to_owned();
         a.user = a.user.trim().to_owned();
         a.database = a.database.trim().to_owned();
-        if !self.separate {
+        if self.separate {
+            hopterm_backup::direct::validate_sync_password(&a.encryption)?;
+        } else {
             a.encryption.zeroize();
-        }
-        if self.separate && a.encryption.trim().is_empty() {
-            return Err("Enter the separate encryption password.");
         }
         let account = a.clone();
         self.worker = Some(Operation::Discover(worker(move || account.discover(true))?));
@@ -220,14 +219,20 @@ impl Setup {
             };
         }
         if ctrl.link.is_some() || ctrl.error.is_some() {
-            return self.dashboard(ui, ctrl);
+            return self.dashboard(ui, ctrl, w, store);
         }
         if self.checked {
             return self.preview(ui, w, v);
         }
         self.form(ui)
     }
-    fn dashboard(&mut self, ui: &mut Ui, ctrl: &mut Controller) -> View {
+    fn dashboard(
+        &mut self,
+        ui: &mut Ui,
+        ctrl: &mut Controller,
+        w: &mut Workspace,
+        store: &Store,
+    ) -> View {
         if let Some(link) = &ctrl.link {
             ui.add(egui::Label::new(RichText::new(&link.label).strong()).wrap());
             ui.label(format!(
@@ -253,7 +258,7 @@ impl Setup {
             return ui
                 .horizontal_wrapped(|ui| {
                     if danger(ui, "Disconnect").clicked() {
-                        if let Err(e) = ctrl.forget() {
+                        if let Err(e) = ctrl.forget(w, store) {
                             self.error = Some(e);
                         } else {
                             *self = Self::default();

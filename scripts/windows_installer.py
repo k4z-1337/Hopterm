@@ -9,9 +9,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import notices
+
 
 SCRIPT = Path(__file__).with_name("installer.nsi").resolve()
-FILES = ("hopterm.exe", "hopterm-mcp.exe", "README.md", "LICENSE-MIT", "LICENSE-APACHE")
+FILES = ("hopterm.exe", "hopterm-mcp.exe", "README.md", "LICENSE-MIT", "LICENSE-APACHE",
+         notices.FILENAME)
 
 
 def _compiler() -> Path:

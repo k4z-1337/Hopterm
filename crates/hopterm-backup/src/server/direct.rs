@@ -1,6 +1,7 @@
 //! Direct desktop sync. No service token or local storage fallback. A read or
 //! a compare-and-append opens one short-lived, authenticated database handle.
 use super::{Result, STORAGE_ERROR, Snapshot, Store, crypto, mongo, mysql, postgres, wire};
+pub use crate::crypto::validate_sync_password;
 use std::net::IpAddr;
 use zeroize::Zeroizing;
 
@@ -66,8 +67,7 @@ impl Login<'_> {
         }
         if self.user.trim().is_empty()
             || self.user.len() > 128
-            || self.password.trim().is_empty()
-            || self.password.len() > 1024
+            || validate_sync_password(self.password).is_err()
             || self
                 .user
                 .chars()
@@ -160,6 +160,7 @@ pub struct Record {
 impl Database {
     /// A missing row is only an empty history if the revision counter agrees.
     pub fn latest(&mut self, password: &str) -> Result<Option<Record>> {
+        validate_sync_password(password)?;
         let n = self.inner.head()?;
         if n == 0 {
             return Ok(None);

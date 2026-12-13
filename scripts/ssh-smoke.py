@@ -47,6 +47,7 @@ class LocalFiles(asyncssh.SFTPServer):
         self.active = active
         self.disconnected = False
         self.private_stages = set()
+        self.widened_stage = None
         active.add(self)
 
     def exit(self):
@@ -102,6 +103,10 @@ class LocalFiles(asyncssh.SFTPServer):
         return file_obj
 
     def stage_attrs(self, info):
+        if info.st_ino == self.widened_stage:
+            attrs = asyncssh.SFTPAttrs.from_local(info)
+            attrs.permissions = stat.S_IFREG | 0o644
+            return attrs
         if info.st_ino in self.private_stages and stat.S_ISREG(info.st_mode):
             attrs = asyncssh.SFTPAttrs.from_local(info)
             attrs.permissions = stat.S_IFREG | 0o600
@@ -109,9 +114,26 @@ class LocalFiles(asyncssh.SFTPServer):
         return info
 
     def fstat(self, file_obj):
-        return self.stage_attrs(super().fstat(file_obj))
+        info = super().fstat(file_obj)
+        if "changed-handle" in self.faults:
+            # Only the opened object changes. The path still looks correct.
+            self.faults.remove("changed-handle")
+            attrs = asyncssh.SFTPAttrs.from_local(info)
+            attrs.size += 1
+            return attrs
+        if info.st_size and file_obj.writable() and "widen-stage" in self.faults:
+            # Simulate chmod after staging starts. FSTAT and LSTAT agree.
+            self.faults.remove("widen-stage")
+            self.widened_stage = info.st_ino
+        return self.stage_attrs(info)
 
     def lstat(self, path):
+        if path.endswith(b".part") and "replaced-stage" in self.faults:
+            # Same-size regular file at the path, different from the handle.
+            info = super().lstat(path)
+            attrs = asyncssh.SFTPAttrs.from_local(info)
+            attrs.permissions ^= stat.S_IXUSR
+            return attrs
         if path.endswith(b".part") and "link-prefix" in self.faults:
             self.faults.remove("link-prefix")
             # Return symlink attributes without creating a real filesystem link.

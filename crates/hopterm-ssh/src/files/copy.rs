@@ -2,7 +2,7 @@
 //! or persist_noclobber. Keep original files and completed siblings intact.
 use super::{
     ApprovedUpload, EXISTS, INVALID, MAX_ITEMS, Outcome, Progress, Sftp, directory, safe_name,
-    sftp_error,
+    same_file, sftp_error, verify_parent,
 };
 use russh_sftp::{
     client::error::Error,
@@ -236,8 +236,8 @@ async fn upload_file(
     }
     if let Some(approved) = persistent {
         approved.check_handle(&before)?;
-        resume::check_source(local, &before).await?;
     }
+    resume::check_source(local, &before).await?;
     let parent = remote.rsplit_once('/').ok_or(INVALID)?.0;
     let token = persistent
         .map(|approved| approved.token)
@@ -322,34 +322,28 @@ async fn upload_file(
         Ok(())
     }
     .await;
-    // Tie publication and explicit cancellation to the file we actually
-    // opened. Never clean up an unverified or replaced path on a retry.
+    // Bind publication and cleanup to our open handle, including files
+    // inside a folder upload. A random staging name alone isn't proof.
     let handle_attrs =
-        if persistent.is_some() && owned && matches!(sent, Ok(()) | Err(super::CANCELLED)) {
-            Some(
-                sftp.fstat(h.clone())
-                    .await
-                    .map(|reply| reply.attrs)
-                    .map_err(sftp_error),
-            )
+        if owned && (persistent.is_none() || matches!(sent, Ok(()) | Err(super::CANCELLED))) {
+            sftp.fstat(h.clone())
+                .await
+                .map(|reply| reply.attrs)
+                .map_err(sftp_error)
         } else {
-            None
+            Err(CHANGED)
         };
     let closed = sftp.close(h).await.map(|_| ()).map_err(sftp_error);
     let publish = async {
         sent?;
         closed?;
-        if persistent.is_some() {
-            resume::check_source(local, &before).await?;
-            super::verify_parent(sftp, super::parent_for_change(remote)?).await?;
-        }
+        resume::check_source(local, &before).await?;
+        verify_parent(sftp, if parent.is_empty() { "/" } else { parent }).await?;
         let staged = sftp.lstat(&staging[..]).await.map_err(sftp_error)?.attrs;
-        if !staged.file_type().is_file() || staged.size != Some(before.len()) {
+        if staged.size != Some(before.len()) {
             return Err(CHANGED);
         }
-        if let Some(attrs) = &handle_attrs {
-            resume::check_closed(&staged, attrs.as_ref().map_err(|e| *e)?)?;
-        }
+        resume::check_closed(&staged, handle_attrs.as_ref().map_err(|e| *e)?)?;
         vacant(sftp, remote).await?;
         job.check()?;
         // Standard RENAME is no-replace. Never use the POSIX overwrite extension.
@@ -359,17 +353,19 @@ async fn upload_file(
         Ok(())
     }
     .await;
-    if persistent.is_none() && publish.is_err() {
-        let _ = sftp.remove(&staging[..]).await;
-    } else if publish == Err(super::CANCELLED)
+    if publish.is_err()
         && closed.is_ok()
-        && let Some(Ok(opened)) = handle_attrs
+        && (persistent.is_none() || publish == Err(super::CANCELLED))
+        && let Ok(opened) = handle_attrs
     {
         match resume::inspect(sftp, &staging, before.len()).await {
-            Ok(None) => return Err(crate::PARTIAL_REMOVED),
+            Ok(None) if persistent.is_some() => return Err(crate::PARTIAL_REMOVED),
             Ok(Some(current)) if resume::check_closed(&current, &opened).is_ok() => {
-                sftp.remove(&staging[..]).await.map_err(sftp_error)?;
-                return Err(crate::PARTIAL_REMOVED);
+                let removed = sftp.remove(&staging[..]).await;
+                if persistent.is_some() {
+                    removed.map_err(sftp_error)?;
+                    return Err(crate::PARTIAL_REMOVED);
+                }
             }
             _ => (),
         }
@@ -395,6 +391,12 @@ async fn download_file(
         .map_err(sftp_error)?
         .handle;
     let received = async {
+        // A path can be swapped while OPEN is in flight. Check the handle
+        // independently of the directory entry, including for empty files.
+        let opened = sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs;
+        if !same_file(&before, &opened) {
+            return Err(CHANGED);
+        }
         let mut offset = 0;
         while offset < size {
             job.check()?;
@@ -413,8 +415,8 @@ async fn download_file(
         }
         output.flush().await.map_err(local_error)?;
         output.sync_all().await.map_err(local_error)?;
-        let now = sftp.lstat(remote).await.map_err(sftp_error)?.attrs;
-        if now.size != Some(size) || now.mtime != before.mtime || !now.file_type().is_file() {
+        let after = sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs;
+        if !same_file(&before, &after) {
             return Err(CHANGED);
         }
         Ok(())
@@ -424,6 +426,13 @@ async fn download_file(
     drop(output);
     received?;
     closed?;
+    job.check()?;
+    let (parent, _) = remote.rsplit_once('/').ok_or(INVALID)?;
+    verify_parent(sftp, if parent.is_empty() { "/" } else { parent }).await?;
+    let now = sftp.lstat(remote).await.map_err(sftp_error)?.attrs;
+    if !same_file(&before, &now) {
+        return Err(CHANGED);
+    }
     job.check()?;
     stage
         .persist_noclobber(local)

@@ -2,19 +2,17 @@
 
 Our acceptance test follows one everyday task. Connect to two hosts, identify the busy one, fetch a log, send a replacement file and return to the same shell. A user should always know which machine will receive a command or file.
 
-## Release sequence
+## Desktop 1.0.0
 
-| Stage | Deliverable | Evidence required to move on |
-| --- | --- | --- |
-| Desktop alpha | [Native terminal](architecture.md), local shell, SSH tabs and split view, [live resources](resources.md), one remote [SFTP explorer](transfers.md), [optional password vault](../crates/hopterm-vault), [encrypted backups](backup.md) and [agent tools](mcp.md). | Test Linux, Windows and both Mac builds. Run the two-host exercise, check [directory following](architecture.md#follow-the-terminal-directory), compare file hashes and restore to a clean second machine. |
-| Beta | Test reconnects and transfer retries on unreliable networks. Improve keyboard navigation, accessibility and cross-platform lock handling. | Simulate dropped connections, lock during unlock, a missing keyring, interrupted restore and a failed disk write. Verify that no data is silently replaced or misdirected. Complete independent security review. |
-| Desktop 1.0 · candidate | [Installers and upgrades](compatibility.md), recovery of interrupted file uploads, keyboard navigation and documented platform limits. | Complete the [release checklist](releases.md). Publish checksums, compatibility results and known issues with each release. |
+[Installers and portable downloads](compatibility.md) cover Windows x64, Ubuntu 24.04 x64 and both Mac architectures. The [native terminal](architecture.md) supports local shells, SSH tabs, split panes, [live resources](resources.md), a [remote file explorer](transfers.md), resumable file uploads, [workspace recovery](workspace.md) and [SSH tunnels](tunnels.md). The [password vault](../crates/hopterm-vault), [database sync](backup.md) and [agent tools](mcp.md) are optional.
+
+The [release workflow](releases.md) requires successful automated builds and tests on the same commit for all four targets. Version 1.0.0 ships with checksums and without publisher signatures. The manual checks below remain open.
 
 The [interactive preview](../design/index.html) remains an independent design study. The [resource calculations](../crates/hopterm-resources) and [transfer planner](../crates/hopterm-transfers) have isolated tests. Native gesture acceptance still needs Explorer, Finder, GNOME Files and Dolphin on real desktops. Test Linux X11 and Wayland separately, and record which combinations require a file dialog.
 
-**Security gate.** Exercise [three password choices](architecture.md#local-secrets-and-recovery) with disposable accounts. A master password is optional and strongly recommended for saved credentials. Changing modes must never unlock a protected record. Exercise screen lock, suspend, idle expiry, changed SSH keys, failed writes and recovery after interruption.
+**Credential testing.** Exercise [three password choices](architecture.md#local-secrets-and-recovery) with disposable accounts. A master password is optional and strongly recommended for saved credentials. Changing modes must never unlock a protected record. Exercise screen lock, suspend, idle expiry, changed SSH keys, failed writes and recovery after interruption.
 
-## Candidate verification
+## Automated and manual verification
 
 The [desktop crash test](../crates/hopterm/src/recovery_tests.rs) exercises restart and consent across processes. [SSH tests](../crates/hopterm-ssh/tests/loopback.rs) cover network loss, cancelled copies, a stalled subsystem, a second active connection, partial corruption and occupied paths. The [workspace tests](../crates/hopterm/src/model.rs) exercise failed writes and keyring availability. Restore tests create an independent workspace with a new vault. This simulates a second device on one computer.
 
@@ -58,4 +56,4 @@ Use the [MobaXterm comparison](mobaxterm.md) to track coverage and remaining gap
 3. **Editing and automation.** Add a remote editor with conflict checks, file comparison, previewed macros, opt-in logging and clearly selected multi-session actions. Require review of the target tabs.
 4. **Additional sessions.** Test serial, Mosh, remote desktops, X11 and the other protocols in the comparison independently. Keep legacy protocols, graphical components, bundled services and managed deployment tools optional. Never enable a network service by default.
 
-These are project goals. The comparison lists what is available in the candidate. The local workflow requires no subscription or hosted account.
+These are project goals. The comparison lists what is available in Desktop 1.0.0. The local workflow requires no subscription or hosted account.

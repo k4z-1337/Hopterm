@@ -15,13 +15,22 @@ HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a loc
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-**Desktop 1.0 release candidate** · [Install or upgrade](docs/compatibility.md) · [Download a CI build](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml)
+## [Download HopTerm 1.0.0](https://github.com/mclol0/Hopterm/releases/tag/v1.0.0)
 
-Try the candidate with disposable accounts first. The packages lack publisher signatures, and the [security model](docs/security.md) still needs independent review.
+| System | Install | Portable |
+| --- | --- | --- |
+| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-apple-darwin.tar.gz) |
+
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+
+The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
 ## Run the desktop app
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/heads/main.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.0.0.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
@@ -61,7 +70,7 @@ You can also keep a separate [encrypted file](docs/backup.md#make-a-local-backup
 
 ## Connect an agent
 
-Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a CI archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool. An operator can opt in to restarts of specific per-user services. Each restart needs a separate confirmation on the operator’s desktop.
+Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a portable archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool. An operator can opt in to restarts of specific per-user services. Each restart needs a separate confirmation on the operator’s desktop.
 
 ## Explore the design study
 

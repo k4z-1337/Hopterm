@@ -34,6 +34,24 @@ const EXISTS: &str = "Destination already exists. Choose a different name.";
 const CANCELLED: &str = "Transfer cancelled";
 const INTERRUPTED: &str = "Transfer interrupted. Check the destination before retrying.";
 
+fn same_owner_and_mode(a: &FileAttributes, b: &FileAttributes) -> bool {
+    a.uid == b.uid && a.gid == b.gid && a.permissions == b.permissions
+}
+
+// Some SFTP servers commit mtime only at CLOSE. Compare that field between
+// stable observations, never across the close of our own writable handle.
+fn closed_file(a: &FileAttributes, b: &FileAttributes) -> bool {
+    a.file_type().is_file()
+        && b.file_type().is_file()
+        && a.size.is_some()
+        && a.size == b.size
+        && same_owner_and_mode(a, b)
+}
+
+fn same_file(a: &FileAttributes, b: &FileAttributes) -> bool {
+    closed_file(a, b) && a.mtime == b.mtime
+}
+
 enum Operation {
     Upload,
     Download,

@@ -137,11 +137,7 @@ pub(super) fn remember(account: &Account) -> Result<Uuid> {
     let id = Uuid::new_v4();
     let key = entry(id)?;
     let json = Secret::new(serde_json::to_string(account).map_err(|_| KEYCHAIN)?);
-    key.set_password(&json).map_err(|_| KEYCHAIN)?;
-    if !key.get_password().map(Secret::new).is_ok_and(|s| s == json) {
-        let _ = key.delete_credential();
-        return Err(KEYCHAIN);
-    }
+    write_new_entry(&key, &json, KEYCHAIN)?;
     Ok(id)
 }
 pub(super) fn recall(id: Uuid) -> Result<Account> {

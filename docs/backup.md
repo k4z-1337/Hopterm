@@ -2,14 +2,14 @@
 
 HopTerm runs offline until you set up a connection. **Database sync** connects directly to your remote database from the desktop. **Manual backup** saves an independent file or sends one snapshot at a time through an optional SSH service. You can use both. Neither feature backs up arbitrary database tables or server files.
 
-**Release candidate.** Try a restore with test accounts first. The vault and sync format still need independent review. Keep a separate encrypted file before reformatting.
+**Before using real credentials.** Try a restore with test accounts first. The vault and sync format still need independent review. Keep a separate encrypted file before reformatting.
 
 ## Database sync
 
 ### First computer
 
 1. Open **Tools → Sync & backups**. Choose **PostgreSQL**, **MySQL** or **MongoDB**. Enter your database hostname, port, username and password. The port follows the engine. Use a dedicated login and a host with a verified TLS certificate. HopTerm needs direct network access to that endpoint.
-2. Select **Connect**. HopTerm checks the default database `hopterm_sync` and creates it if missing and permitted. **Advanced** lets you change its name and set a separate encryption password. You do not need Docker, an SSH session, a pairing token or a companion service.
+2. Select **Connect**. HopTerm checks the default database `hopterm_sync` and creates it if missing and permitted. **Advanced** lets you change its name and set a separate encryption password. Passwords must contain a non-space character and fit within 1,024 UTF-8 bytes. You do not need Docker, an SSH session, a pairing token or a companion service.
 3. Review the destination. Choose **Include saved SSH passwords** to include all currently saved passwords and future changes. Leave it off for profiles and appearance only. **Remember database login** uses your system keychain. Clear it to connect only for this session.
 4. Choose **Start sync**. Look for **Synced** beside **Sync & backups**. Make a change to a saved host, then check that the revision number advances. Check **Sync now** before replacing the computer.
 

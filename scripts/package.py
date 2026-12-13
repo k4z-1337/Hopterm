@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import notices
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
     "x86_64-pc-windows-msvc": "zip",
@@ -56,18 +58,23 @@ def mac_bundle(stage, binary, version):
     subprocess.run(["codesign", "--verify", "--strict", app], check=True)
 
 
+NUMBER = r"(?:0|[1-9][0-9]*)"
+VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-(?:alpha|beta|rc)\.{NUMBER})?")
+
+
+def package_tag(version, requested, sha):
+    if requested:
+        if requested != version or not VERSION.fullmatch(requested):
+            raise ValueError("Expected the exact Cargo release version")
+        return f"v{version}"
+    if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Expected a commit SHA")
+    return f"snapshot-{sha[:12]}"
+
+
 def archive(target, version, release_dir, dist):
     kind = TARGETS[target]
-    requested = os.environ.get("VERSION")
-    if requested:
-        if requested != version or not re.fullmatch(r"\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+", requested):
-            raise ValueError("Expected the exact Cargo prerelease version")
-        tag = f"v{version}"
-    else:
-        sha = os.environ["GITHUB_SHA"]
-        if not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise ValueError("Expected a commit SHA")
-        tag = f"snapshot-{sha[:12]}"
+    tag = package_tag(version, os.environ.get("VERSION"), os.environ.get("GITHUB_SHA"))
     name = f"hopterm-{tag}-{target}"
     dist.mkdir(parents=True, exist_ok=True)
     ext = ".exe" if kind == "zip" else ""
@@ -90,6 +97,7 @@ def archive(target, version, release_dir, dist):
                      "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md",
                      "docs/mobaxterm.md"):
             shutil.copyfile(ROOT / file, stage / file)
+        (stage / notices.FILENAME).write_bytes(notices.generate(target))
         shutil.copy2(mcp, stage)
         if target.endswith("-apple-darwin"):
             mac_bundle(stage, desktop, version)

@@ -137,6 +137,16 @@ fn decrypt(
     Ok(data)
 }
 
+// Check this before provisioning a new database. Otherwise an empty history
+// skips key derivation and accepts a password the first write cannot use.
+#[cfg(feature = "direct")]
+pub fn validate_sync_password(secret: &str) -> Result<()> {
+    if secret.trim().is_empty() || secret.len() > 1024 {
+        return Err("Enter a nonblank sync password of up to 1,024 UTF-8 bytes.");
+    }
+    Ok(())
+}
+
 // A different envelope separates direct sync from bearer-token service history.
 // The random 192-bit nonce also provides a fresh salt on every write. Cost and
 // key size are fixed locally, regardless of data served by the database.
@@ -147,9 +157,7 @@ mod sync {
     const SYNC: &[u8; 8] = b"HOPSYNC1";
     const KDF: &str = "Cannot derive the database encryption key.";
     fn key(secret: &str, nonce: &[u8; 24]) -> Result<XChaCha20Poly1305> {
-        if secret.trim().is_empty() || secret.len() > 1024 {
-            return Err("Check your sync password.");
-        }
+        validate_sync_password(secret)?;
         let p = Params::new(65_536, 3, 4, Some(32)).map_err(|_| KDF)?;
         let mut mem = Zeroizing::new(Vec::new());
         mem.try_reserve_exact(p.block_count()).map_err(|_| KDF)?;

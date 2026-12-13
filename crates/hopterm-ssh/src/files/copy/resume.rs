@@ -92,10 +92,7 @@ pub(super) async fn settled(
         }
         job.check()?;
         let now = inspect(sftp, path, limit).await?.ok_or(CHANGED)?;
-        if now.uid != previous.uid
-            || now.permissions != previous.permissions
-            || now.size < previous.size
-        {
+        if !super::super::same_owner_and_mode(&now, &previous) || now.size < previous.size {
             return Err(CHANGED);
         }
         if now.size == previous.size && now.mtime == previous.mtime {
@@ -108,12 +105,7 @@ pub(super) async fn settled(
 
 // Some servers commit a write timestamp only on CLOSE.
 pub(super) fn check_closed(current: &FileAttributes, expected: &FileAttributes) -> Outcome<()> {
-    if !current.file_type().is_file()
-        || !expected.file_type().is_file()
-        || current.size != expected.size
-        || current.uid != expected.uid
-        || current.permissions != expected.permissions
-    {
+    if !super::super::closed_file(current, expected) {
         return Err(CHANGED);
     }
     Ok(())

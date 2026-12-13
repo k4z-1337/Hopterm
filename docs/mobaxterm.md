@@ -1,10 +1,10 @@
-# HopTerm 1.0 RC6 and MobaXterm
+# HopTerm 1.0.0 and MobaXterm
 
-**12 December 2026** · Compared the RC6 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [release checks](releases.md) for outstanding desktop tests.
+**12 December 2026** · Compared the 1.0.0 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [release checks](releases.md) for outstanding desktop tests.
 
 **If you mainly use SSH, SFTP and live server graphs**, you can do that work in one HopTerm tab. If you depend on a jump host, interactive MFA, remote desktop, X11 or a remote editor, check the gaps below before switching.
 
-## Available in RC6
+## Available in 1.0.0
 
 | Task | How it works in HopTerm |
 | --- | --- |
@@ -31,7 +31,7 @@
 
 **[SSH tunnels](tunnels.md).** A verified SSH tab supports local and reverse TCP forwarding, automatic local port selection, service presets, a copyable listener address and individual stop controls. HopTerm binds locally to loopback and requests a loopback bind on the SSH server. Reverse tunnels can reach only this computer’s loopback services. MobaXterm also supports [dynamic SOCKS forwarding and jump hosts](https://blog.mobatek.net/post/ssh-tunnels-and-port-forwarding/).
 
-## Missing from RC6
+## Missing from 1.0.0
 
 | MobaXterm feature family | What you would need another tool for |
 | --- | --- |

@@ -22,6 +22,27 @@ const WORKSPACE_LIMIT: u64 = 128 * 1024 * 1024;
 const SAVE_FAILED: &str = "Could not save workspace.json. Your saved profiles have not changed.";
 pub const CLEANUP_FAILED: &str = "Could not roll back a keychain write. Remove the new HopTerm entry from your system keychain manually.";
 
+// Call only with a freshly allocated entry. A provider can lose the reply
+// after accepting a write, or silently truncate the secret.
+pub(super) fn write_new_entry(
+    entry: &keyring::Entry,
+    value: &str,
+    failure: &'static str,
+) -> Result<()> {
+    if entry.set_password(value).is_ok()
+        && entry
+            .get_password()
+            .map(Secret::new)
+            .is_ok_and(|s| s.as_str() == value)
+    {
+        return Ok(());
+    }
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Err(failure),
+        Err(_) => Err(CLEANUP_FAILED),
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
     #[default]
@@ -230,16 +251,11 @@ impl Credential {
                     .map_err(|_| "Vault locked or could not store password")?,
             );
         } else {
-            let entry = c.entry(a)?;
-            entry
-                .set_password(secret)
-                .map_err(|_| "Unable to save to the system keychain")?;
-            // Some system providers can silently truncate or lose a write.
-            let saved = entry.get_password().map(Secret::new);
-            if !saved.is_ok_and(|s| s.as_str() == secret) {
-                c.delete(a).map_err(|_| CLEANUP_FAILED)?;
-                return Err("The system keychain could not verify the saved password.");
-            }
+            write_new_entry(
+                &c.entry(a)?,
+                secret,
+                "The system keychain could not save and verify the password.",
+            )?;
         }
         Ok(c)
     }
@@ -501,6 +517,25 @@ mod tests {
         assert!(Credential::store(&a, "invalid".into(), "fake", None).is_err());
         assert!(Credential::store(&a, hash, "", None).is_err());
         assert_eq!(test_keychain::count(), 0);
+    }
+
+    #[test]
+    fn failed_write_acknowledgement_rolls_back_only_the_new_password() {
+        test_keychain::reset();
+        let mut p = login();
+        save_password(&mut p, "original");
+        test_keychain::lose_acknowledgement();
+        let original = p.credential.as_ref().unwrap();
+        let replace = || Credential::store(&p.address, original.fingerprint.clone(), "new", None);
+        assert!(replace().is_err());
+        assert_eq!(test_keychain::count(), 1);
+        assert_eq!(
+            original.read(&p.address, &mut None).unwrap().as_str(),
+            "original"
+        );
+        test_keychain::refuse_delete();
+        assert_eq!(replace().err(), Some(CLEANUP_FAILED));
+        test_keychain::reset();
     }
 
     #[test]
