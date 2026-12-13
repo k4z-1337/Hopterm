@@ -74,6 +74,14 @@ pub fn install_fonts(ctx: &Context) {
 }
 pub fn style(ctx: &Context, theme: Theme) {
     let dark = theme != Theme::Paper;
+    // egui keeps separate dark and light styles and follows the system theme
+    // by default. Pin it to the chosen theme, or a light Windows desktop would
+    // replace these visuals with egui's stock light style.
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     let mut v = if dark {
         Visuals::dark()
     } else {
@@ -324,4 +332,28 @@ pub fn row(ui: &mut Ui, kind: &str, name: &str, right: &str, selected: bool) -> 
         ui.visuals().text_color(),
     );
     response.on_hover_text(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chosen_theme_survives_the_opposite_system_theme() {
+        for (theme, system, dark, panel) in [
+            (Theme::Midnight, egui::Theme::Light, true, 0x191f29),
+            (Theme::Paper, egui::Theme::Dark, false, 0xebeff4),
+        ] {
+            let ctx = Context::default();
+            style(&ctx, theme);
+            let input = RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                assert_eq!(ctx.style().visuals.dark_mode, dark);
+                assert_eq!(ctx.style().visuals.panel_fill, color(panel));
+            });
+        }
+    }
 }
