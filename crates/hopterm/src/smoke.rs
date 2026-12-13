@@ -157,8 +157,13 @@ impl Smoke {
         match self.step {
             Step::LocalPrompt if prompt(first) && prompt(second) => {
                 for (tab, n) in [(first, 7), (second, 13)] {
+                    // Reset to the terminal's default colors and clear first. A
+                    // console host can apply its own registry colors to cells,
+                    // which would hide HopTerm's background from the color check.
                     #[cfg(windows)]
-                    let command = format!("Write-Output ('HOPTERM_' + (37 * {n}))\r");
+                    let command = format!(
+                        "Write-Host -NoNewline ([char]27 + '[0m' + [char]27 + '[2J' + [char]27 + '[3J' + [char]27 + '[H'); Write-Output ('HOPTERM_' + (37 * {n}))\r"
+                    );
                     #[cfg(unix)]
                     let command = format!("printf 'HOPTERM_%d\\n' \"$((37 * {n}))\"\r");
                     input(tab, &command);
@@ -513,10 +518,31 @@ fn check_desktop_colors(image: &egui::ColorImage) {
             .count()
             == 1024
     };
-    assert!(
-        found([12, 17, 26]),
-        "Missing terminal background 12, 17, 26"
-    );
+    if !found([12, 17, 26]) {
+        // CI reports only the panic location. Name the color that most often
+        // replaced the terminal background by the line that panics.
+        let mut counts = std::collections::HashMap::new();
+        for c in &image.pixels {
+            *counts.entry([c.r(), c.g(), c.b()]).or_insert(0usize) += 1;
+        }
+        let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 2);
+        let top = counts
+            .into_iter()
+            .filter(|(c, _)| !near(*c, [25, 31, 41]) && !near(*c, [16, 21, 29]))
+            .max_by_key(|(_, n)| *n)
+            .map(|(c, _)| c)
+            .unwrap_or_default();
+        if near(top, [1, 36, 86]) {
+            panic!("Terminal shows the Windows PowerShell console blue");
+        } else if near(top, [32, 38, 50]) {
+            panic!("Terminal shows palette color 0");
+        } else if near(top, [0, 0, 0]) || near(top, [12, 12, 12]) {
+            panic!("Terminal shows black");
+        } else if top.iter().all(|&v| v > 200) {
+            panic!("Terminal shows a light background");
+        }
+        panic!("Missing terminal background 12, 17, 26; most common {top:?}");
+    }
     assert!(found([25, 31, 41]), "Missing panel fill 25, 31, 41");
     assert!(found([16, 21, 29]), "Missing window background 16, 21, 29");
 }
