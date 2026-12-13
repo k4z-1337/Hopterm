@@ -1,22 +1,34 @@
 # HopTerm roadmap
 
-Our acceptance test follows one everyday task. Connect to two hosts, identify the busy one, fetch a log, send a replacement file and return to the same shell. A user should always know which machine will receive a command or file.
+[Desktop 1.1.0](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-110) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
 
-## Desktop 1.1.0
+## Planned improvements
 
-[Installers and portable downloads](compatibility.md) cover Windows x64, Ubuntu 24.04 x64 and both Mac architectures. The [native terminal](architecture.md) supports local shells, SSH tabs, split panes, [live resources](resources.md), a [remote file explorer](transfers.md), resumable file uploads, [workspace recovery](workspace.md) and [SSH tunnels](tunnels.md). The [password vault](../crates/hopterm-vault), [database sync](backup.md) and [agent tools](mcp.md) are optional.
+These goals have no assigned release dates.
 
-The [release workflow](releases.md) requires successful automated builds and tests on the same commit for all four targets. Version 1.1.0 ships with checksums and without publisher signatures. The manual checks below remain open.
+- [ ] **Remote editor** — Support additional text encodings. Preserve the original encoding and line endings when saving, and report characters that cannot be represented before writing to the server.
+- [ ] **Folder comparison** — Keep large listings responsive while filtering and reviewing differences. Preserve selections when it is safe to do so and make changes to the source or destination visible before copying.
+- [ ] **Live resources** — Reduce monitoring traffic from hidden sessions. Check how quickly graphs resume when switching tabs and keep the manual pause control independent of visibility.
 
-The [interactive preview](../design/index.html) remains an independent design study. The [resource calculations](../crates/hopterm-resources) and [transfer planner](../crates/hopterm-transfers) have isolated tests. Native gesture acceptance still needs Explorer, Finder, GNOME Files and Dolphin on real desktops. Test Linux X11 and Wayland separately, and record which combinations require a file dialog.
+## Compatibility and release checks
 
-**Credential testing.** Exercise [three password choices](architecture.md#local-secrets-and-recovery) with disposable accounts. A master password is optional and strongly recommended for saved credentials. Changing modes must never unlock a protected record. Exercise screen lock, suspend, idle expiry, changed SSH keys, failed writes and recovery after interruption.
+- [ ] **SSH** — Exercise jump chains, keyboard-interactive login and saved local forwards with interrupted connections and server-side limits. Verify each hop independently.
+- [ ] **Recovery** — Test laptop sleep, VPN changes and expired SSH agent keys. Confirm [workspace recovery](workspace.md) distinguishes a fresh login from a tmux reattachment and never replays command history.
+- [ ] **File transfers** — Verify drag, drop and paste with Explorer, Finder, GNOME Files and Dolphin. Test Wayland and X11 separately. Document where users need the file dialog.
+- [ ] **Terminal tools** — Check [reviewed broadcasts](terminal.md#send-a-command-to-several-tabs) in mixed local and SSH layouts, including tabs that reconnect during review.
+- [ ] **Installed clients** — Test serial, Mosh, RDP, VNC and X11 with the [supported external programs](compatibility.md#shells-and-installed-clients) on each applicable OS.
+- [ ] **Credentials and restore** — Test all [three password choices](security.md#choose-how-to-sign-in) through screen lock, suspend, idle expiry, changed host keys and failed writes. Verify encrypted recovery on a clean computer and obtain an independent security review.
+- [ ] **Distribution** — Check installation and upgrades on clean machines. Arrange publisher signing and macOS notarization. The [1.1.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
+
+## Unscheduled features
+
+The [MobaXterm comparison](mobaxterm.md#coverage-limits) tracks the remaining gaps. Examples include resuming downloads and folder transfers, dynamic SOCKS forwarding, S3 browsing, an embedded X server and built-in RDP/VNC viewers. These are candidates for future work. No version has been assigned to them.
 
 ## Automated and manual verification
 
 The [desktop crash test](../crates/hopterm/src/recovery_tests.rs) exercises restart and consent across processes. [SSH tests](../crates/hopterm-ssh/tests/loopback.rs) cover network loss, cancelled copies, a stalled subsystem, a second active connection, partial corruption and occupied paths. The [workspace tests](../crates/hopterm/src/model.rs) exercise failed writes and keyring availability. Restore tests create an independent workspace with a new vault. This simulates a second device on one computer.
 
-The remaining release checks include manual desktop gestures, screen lock and suspend on each platform, an independent security review, clean-machine installation and recovery, publisher signatures and notarization. Keep those results separate from the [automated build status](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml).
+The [1.1.0 build](https://github.com/mclol0/Hopterm/actions/runs/49051737027) passed all seven jobs. The [release workflow](releases.md#publish-a-desktop-release) checks that the packages came from the tested commit. The manual checks above remain open.
 
 ## Agent access
 
@@ -24,7 +36,7 @@ Agents see only the approved host aliases and operations in the [MCP policy](mcp
 
 ## Usability tests
 
-Give a new user the installed build and two disposable hosts. Observe the first attempt without showing shortcuts. Record task time, misdirected clicks and places where the user needs help.
+Give a new user the installed build and two disposable hosts. Ask them to identify the busy host, fetch a log, send a replacement and return to the same shell. Observe the first attempt without showing shortcuts. Record task time, misdirected clicks and places where the user needs help.
 
 1. Connect from a fresh installation, identify the host fingerprint, then reopen the saved session.
 2. Identify the host under load in a split. Collapse the graphs, switch hosts, then bring the graphs back.
@@ -33,7 +45,7 @@ Give a new user the installed build and two disposable hosts. Observe the first 
 5. Copy a folder in the OS file manager, focus the server file list and paste with Ctrl+V or Cmd+V. Check that plain text never starts an upload. Repeat a round trip using only the keyboard and native upload and download dialogs.
 6. Close the file view during a transfer, switch hosts and confirm where the job went. Cancel, inspect the destination and restart under an unused name.
 7. Switch between dark and light appearances. Pick another theme, reopen the app and check that it remembers the selection.
-8. Enable password backup for one profile only. Restore it from a new computer and explain why trust must be verified again.
+8. Make a [manual backup](backup.md#make-a-local-backup-first) with one selected password. Restore it on a new computer and verify that only the selected password returns. Repeat with [database sync](backup.md#database-sync), which includes either all saved SSH passwords or none. Verify host fingerprints again in both cases.
 9. Start without a master password, try the OS store, then enable the vault. Lock it and verify that switching modes never reveals a protected password. Recover separately backed-up records into a new store without modifying the locked vault.
 
 Any wrong-host action, unrequested replacement, lost terminal input or misleading success state blocks release. Test the largest supported font size, 125% and 200% scaling, reduced motion and screen reader names. Offer visible controls for every task.
@@ -43,17 +55,6 @@ Any wrong-host action, unrequested replacement, lost terminal input or misleadin
 These are engineering targets. Record OS, CPU, memory, display scale, renderer, build and fixture with every result.
 
 - **Typing.** Aim for p95 under 33 ms from key event to visible local echo on a 60 Hz GPU display. Repeat during a 1 GiB transfer and live collection. Measure software rendering separately.
-- **Idle.** Avoid continuous redraws. Measure CPU and resident memory after five minutes with one pane and eight panes. Charge scrollback to a bounded per-pane budget.
+- **Idle.** Avoid continuous redraws. Measure CPU and resident memory after five minutes with one tab and then eight tabs, keeping one pane visible in both runs. Charge scrollback to a bounded per-pane budget.
 - **Transfers.** Hold buffer limits constant as file size grows. Measure progress, throughput, peak memory and cancellation latency. Check file hashes independently.
-- **Monitoring.** Sample focused hosts every two seconds. Pause hidden panes. Measure overhead against the [monitoring budget](resources.md#release-checks).
-
-## Feature coverage beyond the first release
-
-Use the [MobaXterm comparison](mobaxterm.md) to track coverage and remaining gaps. Keep the basic SSH workflow visible. Expose additional protocols through the session picker, session tools through the Tools menu and every action through command search. Treat cross-platform testing, permission checks and clear disconnect behavior as part of each feature.
-
-1. **Connection reliability.** Expand compatibility testing for jump chains, keyboard-interactive MFA, and saved local forwards. Test interrupted connections and server-side limits at each hop.
-2. **Resume work.** The [workspace recovery](workspace.md) flow distinguishes a fresh shell from an existing tmux session. Expand compatibility tests to laptop sleep, VPN changes and expired SSH agents. Never replay command history.
-3. **Editing and automation.** Extend conflict-aware editing to more encodings, improve comparisons of large directories and test reviewed broadcasts in mixed local and SSH layouts.
-4. **Additional sessions.** Test serial, Mosh, remote desktops, X11 and the other protocols in the comparison independently. Keep legacy protocols, graphical components, bundled services and managed deployment tools optional. Never enable a network service by default.
-
-These are project goals. The comparison lists what is available in Desktop 1.1.0. The local workflow requires no subscription or hosted account.
+- **Monitoring.** Keep two-second sampling on the focused Linux SSH session. Aim for zero new requests on hidden tabs. Measure overhead against the [monitoring budget](resources.md#release-checks).

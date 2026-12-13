@@ -6,10 +6,10 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="docs/architecture.md">Rust architecture</a>
+  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.1.0">Download 1.1.0</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
-HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a local shell or connect over SSH. The remote file explorer follows your working directory, and the graphs show the load on the server you're using.
+HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
 
 ![HopTerm on Windows with an SSH terminal, the server’s current folder and live resource charts](design/desktop.png)
 
@@ -28,55 +28,71 @@ HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a loc
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
-## Run the desktop app
+## Planned work
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.1.0.zip). From the project root, run
+| Area | Available in 1.1.0 | Planned improvements |
+| --- | --- | --- |
+| Remote editing | Edit UTF-8 files up to 256 KiB and check for changes before saving. | Support more text encodings. |
+| Folder comparison | Compare names, types, sizes and timestamps one directory level at a time. | Make large directory comparisons faster and easier to review. |
+| Live resources | Pick filesystems and interfaces, inspect file handles and export recent samples. | Reduce background monitoring traffic from hidden tabs. |
+| Connections and recovery | Use jump hosts, interactive login, saved local tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
+| Desktop integration | Drop or paste files into the server browser. Drag files out on supported desktops. | Verify both directions in Explorer, Finder, GNOME Files and Dolphin. Test vault locking across suspend and screen lock. |
+
+**[Unscheduled features](docs/roadmap.md#unscheduled-features)** include resuming downloads and folder transfers, dynamic SOCKS forwarding, S3 browsing, an embedded X server and built-in RDP/VNC viewers.
+
+**Available through other apps.** Choose **Session → Shells & other clients** to launch [installed programs](docs/compatibility.md#shells-and-installed-clients) for RDP, VNC, X11 and serial connections.
+
+The [roadmap](docs/roadmap.md) also tracks signing, macOS notarization and independent security review. See the [feature comparison](docs/mobaxterm.md#coverage-limits) for other gaps.
+
+## Get started
+
+1. Choose **Session → New SSH connection**. Enter the host and username. Choose a password, key file, OpenSSH agent identity or keyboard-interactive login. For a jump host, select an open, verified SSH tab. Verify each server fingerprint independently.
+2. Double-click a saved host to connect, or select it and press **Enter**. Right-click to edit, duplicate, copy the address or **Open SFTP only**. [Import CSV or Windows PuTTY profiles](docs/compatibility.md#import-ssh-hosts) from **Session → Import SSH hosts**.
+3. Open a second tab and press **Ctrl+Shift+D** to split the view. Click a pane to switch the file list and graphs. Use **Ctrl+K** to search commands, hosts and tabs. Use **⌘** in place of Ctrl on macOS.
+
+**Upgrading from 1.0.0?** Version 1.1.0 fixes false “SSH channel request refused” errors. If you opt to save a password, HopTerm stores it after authentication even when the server denies a terminal. If the older client never stored your login, check **Save connection profile**, select **Password → Vault** and choose **Connect & save** once. [Troubleshoot saved logins](docs/security.md#saved-login-troubleshooting)
+
+### Work with files
+
+- **Follow the shell.** Try `cd /tmp`. [Follow terminal](docs/transfers.md#follow-terminal) is on by default. It needs Bash integration, compatible OSC 7 reports or a persistent tmux session. Browsing manually pins the folder. Recheck **Follow terminal** to catch up.
+- **Transfer files.** Drop files or folders into the remote list or focus it and press **Ctrl+V** to paste copied files. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
+- **Resume a file upload.** Leave recovery checked. Reopen HopTerm, reconnect to the same account and choose **Resume**. HopTerm verifies the partial file before appending. This works for [individual regular files](docs/transfers.md#resume-an-upload), including files selected together. Folders and downloads restart from the beginning.
+- **Edit and compare.** Press **F4** to edit, **Ctrl+S** to save or **Alt+Enter** for permissions. Some Windows OpenSSH files [open read-only](docs/transfers.md#edit-remote-text). Focus **Files** and press **Ctrl+Shift+M** to [compare two remote folders](docs/transfers.md#compare-two-remote-folders). Right-click selected files and choose [Copy to server…](docs/transfers.md#copy-directly-to-another-ssh-tab) to send them to another tab.
+
+### Session tools
+
+| Task | Where to find it |
+| --- | --- |
+| Open a local folder | **Session → Open local folder**. The Windows installer adds [Open in HopTerm](docs/compatibility.md#open-in-hopterm) to Explorer. Portable users can enable it in Settings. |
+| Arrange and reopen tabs | **View** offers stacked, side-by-side, four-pane and detached terminals. [Saved workspaces](docs/workspace.md#named-workspaces) open fresh sessions. To reattach a running shell, enable [Keep shell running on server](docs/workspace.md#keep-a-remote-job-running) when connecting and choose **Resume workspace** on startup. |
+| Monitor Linux over SSH | **View → Resource details** lets you pick a filesystem and network interface, check file handles and export [recent samples](docs/resources.md) to CSV. |
+| Forward a port | **Tools → SSH tunnels** supports [local and reverse tunnels](docs/tunnels.md). Save a local preset to reopen manually. [Screenshot](design/tunnels.png) |
+| Work across terminals | **Tools → Macros & broadcast** lets you review commands and target tabs before sending. [Terminal tools](docs/terminal.md) also cover highlighting, linked scrolling, transcripts and clipboard requests. |
+| Navigate by keyboard | **Ctrl+Shift+F** searches terminal history. **F6** switches between the shell and Files. In Files, **Ctrl+L** edits the path, **Ctrl+F** filters and **F5** refreshes. |
+
+## Save and restore
+
+The [master passphrase](docs/security.md#choose-how-to-sign-in) is optional and recommended for saved SSH passwords. It requires at least eight characters. You can also use the system keychain or enter passwords each time.
+
+**[Encrypted database sync](docs/backup.md#database-sync).** In **Tools → Sync & backups**, connect to PostgreSQL, MySQL or a MongoDB replica set. HopTerm finds `hopterm_sync` or creates it if the login has permission. Choose whether to include **all saved SSH passwords** with your profiles and appearance settings. Select **Start sync** and wait for **Synced** before wiping a device.
+
+Edit synced profiles on one computer at a time. HopTerm uploads changes while it runs and pauses if another computer has written a newer revision. [After reinstalling](docs/backup.md#recover-after-a-reinstall), reconnect to the same database, review the profiles and choose **Restore & sync**. Recheck server fingerprints and reselect local private keys.
+
+**Manual backup.** To select passwords individually, save a separate [encrypted file](docs/backup.md#make-a-local-backup-first) or use the [optional SSH backup service](docs/backup.md#set-up-a-private-backup-server).
+
+## Connect an agent
+
+The separate [MCP server](docs/mcp.md) starts with an empty host list. You can allow Linux health checks for named hosts and restarts of specific per-user systemd services. Each restart needs confirmation on your desktop. Agents have no vault access or general-purpose shell tool. Use `hopterm-mcp` from a portable archive or build it with `cargo build --release --locked -p hopterm-mcp`.
+
+## Build from source
+
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.1.0 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.1.0.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
 ```
 
-Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a commit you trust and download the `native-…` artifact matching your system. Extract the archive inside it. [Builds and releases](docs/releases.md) covers Windows x64, Linux x64, Apple Silicon and Intel Mac builds.
-
-## Try it
-
-**Open a folder.** Right-click the desktop, a folder, empty space inside a folder or a drive in Windows and choose **Open in HopTerm**. Setup adds the shortcut automatically. Portable users can enable it in **Settings → File Explorer**. On any platform, **Session → Open local folder…** opens a local shell in a new tab. [Shortcuts and setup](docs/compatibility.md#open-in-hopterm)
-
-**Connect.** Choose **Session → New SSH connection**. Use a password, a key file, an identity from your OpenSSH agent or interactive SSH prompts. Select an open, verified session as a jump host when needed. Verify the fingerprint with a trusted source before accepting it. Press **Ctrl+K** to search commands, saved hosts and open tabs. On macOS, use ⌘ in place of Ctrl for these shortcuts.
-
-**Reconnect.** Double-click a saved host or select it and press Enter. Right-click for editing, duplication, address copying and **Open SFTP only**. If you used 1.0.0 and saw “SSH channel request refused”, try the updated build. If the login was never saved, choose **Password → Vault → Connect & save** once. After that, unlock with your [master passphrase](docs/security.md) when prompted.
-
-**Arrange terminals.** Open **View** for side-by-side, stacked and four-pane views or detach a terminal to a second display. **Session → Saved workspaces** saves a set of folders, tabs and panes. For highlighting, transcripts and reviewed input across tabs, see [terminal tools](docs/terminal.md).
-
-**Use a service over SSH.** Open **Tools → SSH tunnels**, choose a session, set a destination and select **Start tunnel**. Leave the local port blank to pick a free port. **Copy address** gives you the address for your application. [Local and reverse tunnels](docs/tunnels.md) · [Screenshot](design/tunnels.png)
-
-**Bring existing hosts.** Choose **Session → Import SSH hosts…** to preview a [CSV file or Windows PuTTY sessions](docs/compatibility.md#import-ssh-hosts). HopTerm skips duplicate names and endpoints. Keep passwords and keys out of the file.
-
-**Compare two servers.** Open another tab and press **Ctrl+Shift+D** to split the view. Click either pane to switch the [live resources](docs/resources.md) and file list. On Linux hosts you can see CPU, memory, root filesystem usage and network rates. To find a line in terminal history, press **Ctrl+Shift+F**. Enter moves to an older match, Shift+Enter to a newer one.
-
-**Fetch or upload a file.** With Bash integration enabled, try `cd` in the shell. The [remote explorer](docs/transfers.md) follows that tab. Browse manually to pin a folder and recheck **Follow terminal** to catch up. Drag in local files or folders, or click the list and paste copied files with Ctrl+V. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
-
-**Edit on the server.** Select a small UTF-8 file and press F4, then Ctrl+S to save. Use Alt+Enter for permissions. Choose **Compare** to review folder differences between SSH sessions. [File operations and safety limits](docs/transfers.md)
-
-**Copy between SSH tabs.** Select files in the server explorer and right-click **Copy to server…**. Check the other tab and destination folder, then copy. HopTerm streams the files through memory and refreshes the destination. [See the confirmation](design/copy-to-server.png)
-
-**Keep remote work alive.** If a server has tmux, select **Keep shell running on server** when connecting. Quit with the tab open. On your next launch, choose **Resume workspace** to reattach that shell and restore your panes. [Requirements and recovery](docs/workspace.md)
-
-**Pick up an interrupted upload.** Leave recovery checked when you approve an upload. Reopen HopTerm, reconnect to the same server and choose **Resume**. HopTerm compares the partial file against the local source before sending the remaining bytes. **Later** keeps the item in **Tools → Transfers**. [See recovery limits](docs/transfers.md#resume-an-upload).
-
-**Stay on the keyboard.** F6 switches between Files and the SSH shell. Use the arrows to select an item, Enter to open it, Ctrl+L to edit the path, Ctrl+F to filter and F5 to refresh. Ctrl+Shift+Tab selects the previous tab.
-
-## Save and restore
-
-Passwords are optional. We recommend the [master-password vault](crates/hopterm-vault) if you save them. You can also explicitly choose the OS keychain or enter a password each time.
-
-**Sync and recover.** In **Tools → Sync & backups**, choose PostgreSQL, MySQL or MongoDB. Enter a database server, username and password. HopTerm finds or creates `hopterm_sync`. Choose whether to include saved SSH passwords, then select **Start sync**. Changes to appearance and saved hosts sync automatically. After reinstalling, enter the same login, review the profiles and choose **Restore & sync**. [Setup, permissions and recovery](docs/backup.md#database-sync) · [Desktop screenshot](design/sync.png)
-
-You can also keep a separate [encrypted file](docs/backup.md#make-a-local-backup-first) or use the optional SSH backup service through **Manual backup…**.
-
-## Connect an agent
-
-Build `cargo build --release --locked -p hopterm-mcp` or use the separate binary in a portable archive. The [MCP setup guide](docs/mcp.md) explains how to approve host aliases, Linux health checks and individual systemd services. The default list is empty. The agent has no vault access or general-purpose shell tool. An operator can opt in to restarts of specific per-user services. Each restart needs a separate confirmation on the operator’s desktop.
+For a newer development build, see [how to download CI artifacts](docs/releases.md#try-a-ci-build).
 
 ## Explore the design study
 
@@ -84,7 +100,7 @@ The separate [browser prototype](design/index.html) runs offline from an extract
 
 ## Contributing
 
-Start with the [build and test guide](docs/releases.md). The [architecture](docs/architecture.md) maps the native app to its Rust crates. The [feature inventory](docs/mobaxterm.md) compares 57 MobaXterm workflows and the [roadmap](docs/roadmap.md) lists the next release checks.
+Start with the [build and test guide](docs/releases.md). The [architecture](docs/architecture.md) maps the native app to its Rust crates. The [roadmap](docs/roadmap.md) lists planned improvements and manual checks you can help with.
 
 ```sh
 cargo test --locked --workspace

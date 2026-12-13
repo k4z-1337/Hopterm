@@ -1,6 +1,6 @@
 # HopTerm 1.1.0 and MobaXterm
 
-**12 December 2026** · Compared the 1.1.0 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [release checks](releases.md) for outstanding desktop tests.
+**12 December 2026** · Compared the 1.1.0 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [planned improvements](roadmap.md#planned-improvements) and [open compatibility checks](roadmap.md#compatibility-and-release-checks).
 
 HopTerm includes SSH, SFTP, local shells, an editor, pane layouts and live Linux graphs. Additional programs open through an installed client picker.
 
@@ -20,6 +20,8 @@ HopTerm includes SSH, SFTP, local shells, an editor, pane layouts and live Linux
 | Forward a service | Start and stop [local and reverse TCP tunnels](tunnels.md) with loopback listener addresses. Save local forwards for manual reuse. |
 
 ## Coverage limits
+
+This table describes gaps in the released app. The [roadmap](roadmap.md) identifies which improvements are planned.
 
 | Workflow | Limit in HopTerm 1.1.0 |
 | --- | --- |
