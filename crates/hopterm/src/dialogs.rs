@@ -246,8 +246,13 @@ impl App {
         let popup = Frame::window(&ctx.style())
             .inner_margin(16)
             .corner_radius(6.);
-        let action = Modal::new(Id::new(("hopterm-modal", std::mem::discriminant(&dialog))))
-            .frame(popup)
+        let mut modal =
+            Modal::new(Id::new(("hopterm-modal", std::mem::discriminant(&dialog)))).frame(popup);
+        if crate::lean::active() {
+            // Skip the translucent full-window backdrop. Outside clicks stay blocked.
+            modal = modal.backdrop_color(Color32::TRANSPARENT);
+        }
+        let action = modal
             .show(ctx, |ui| {
                 ui.set_width(if let Dialog::FileTool(tool) = &dialog {
                     tool.width(ctx)

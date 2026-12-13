@@ -136,6 +136,7 @@ pub fn style(ctx: &Context, theme: Theme) {
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(13.));
     });
+    crate::lean::apply(ctx);
 }
 pub use hopterm_ui::{Button as ActionButton, Face, Icon, face};
 

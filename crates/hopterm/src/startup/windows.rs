@@ -71,8 +71,15 @@ pub fn run(options: NativeOptions, smoke: Option<Smoke>, startup: Startup) -> ef
                 // Both renderers create their device before invoking this closure.
                 let (smoke, startup) = pending.take().ok_or("HopTerm already started")?;
                 crate::software::install(cc);
+                let cpu = cc
+                    .wgpu_render_state
+                    .as_ref()
+                    .is_some_and(|s| s.adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+                let choice = std::env::var_os("HOPTERM_LEAN_UI");
+                crate::lean::enable(crate::lean::decide(choice.as_deref(), &session, cpu));
                 if testing {
                     eprintln!("HopTerm renderer: {backend:?}");
+                    eprintln!("HopTerm lean UI: {}", crate::lean::active());
                 }
                 Ok(Box::new(App::new(&cc.egui_ctx, smoke, startup)))
             }),

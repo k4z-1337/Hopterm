@@ -10,6 +10,7 @@ mod files;
 mod host_menu;
 mod import;
 mod launch;
+mod lean;
 #[cfg(target_os = "linux")]
 mod linux_drag;
 mod metrics;
@@ -78,7 +79,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "HopTerm",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, smoke, startup)))),
+        Box::new(move |cc| {
+            let choice = std::env::var_os("HOPTERM_LEAN_UI");
+            lean::enable(lean::decide(choice.as_deref(), "", false));
+            Ok(Box::new(App::new(&cc.egui_ctx, smoke, startup)))
+        }),
     )
 }
 
@@ -796,11 +801,14 @@ impl App {
         {
             self.notice = None;
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.dialog.is_some() {
-            100
-        } else {
-            400
-        }));
+        // Remote sessions redraw only on input or real work while a dialog is idle.
+        ctx.request_repaint_after(Duration::from_millis(
+            if self.dialog.is_some() && !lean::active() {
+                100
+            } else {
+                400
+            },
+        ));
     }
 }
 impl eframe::App for App {
