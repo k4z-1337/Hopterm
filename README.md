@@ -43,6 +43,10 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 
 **Fetch or upload a file.** With Bash integration enabled, try `cd` in the shell. The [remote explorer](docs/transfers.md) follows that tab. Browse manually to pin a folder and recheck **Follow terminal** to catch up. Drag in local files or folders, or click the list and paste copied files with Ctrl+V. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
 
+**Copy between SSH tabs.** Select files in the server explorer and right-click **Copy to server…**. Check the other tab and destination folder, then copy. HopTerm streams the files through memory and refreshes the destination. [See the confirmation](design/copy-to-server.png)
+
+**Keep remote work alive.** If a server has tmux, select **Keep shell running on server** when connecting. Quit with the tab open. On your next launch, choose **Resume workspace** to reattach that shell and restore your panes. [Requirements and recovery](docs/workspace.md)
+
 **Pick up an interrupted upload.** Leave recovery checked when you approve an upload. Reopen HopTerm, reconnect to the same server and choose **Resume**. HopTerm compares the partial file against the local source before sending the remaining bytes. **Later** keeps the item in **Tools → Transfers**. [See recovery limits](docs/transfers.md#resume-an-upload).
 
 **Stay on the keyboard.** F6 switches between Files and the SSH shell. Use the arrows to select an item, Enter to open it, Ctrl+L to edit the path, Ctrl+F to filter and F5 to refresh. Ctrl+Shift+Tab selects the previous tab.

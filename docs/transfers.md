@@ -16,6 +16,18 @@ Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux fil
 
 Staging requires free disk space and writes a temporary plaintext copy on your computer. Keep the tab open until the file manager finishes copying. A completed staging operation confirms the download to temporary storage only. For changing files, use **Download** to obtain a fresh copy.
 
+## Copy directly to another SSH tab
+
+Open both SSH tabs and go to the destination folder in the receiving tab. A split view is convenient but optional. In the source tab select one or more regular files and right-click **Copy to server…**. You can also press **Ctrl+Shift+S** (⌘+Shift+S on macOS) with Files focused or use the Files options menu.
+
+![Copy to another SSH tab on Windows using two test sessions](../design/copy-to-server.png)
+
+The other pane is preselected when available. Otherwise HopTerm chooses another connected SSH tab with a verified listing. Check the destination tab, account and folder. You can change the absolute destination path and give a single file a new name. Confirm the copy. **Tools → Transfers** shows progress on the source tab and lets you cancel. Completed copies refresh the receiving tab.
+
+HopTerm uses both existing SSH logins. File bytes pass through bounded buffers on this computer without a temporary desktop copy. HopTerm checks the destination stage has owner-only permissions (0600), reads each block back and compares the bytes before publication. This extra read uses bandwidth. Servers that cannot report private file permissions may reject the transfer. No credentials are sent from one server to the other. The original stays in place. A server copy requires both tabs to stay open. Restart it manually if interrupted. Check the destination for an orphaned staging file after a network failure. Existing names are never overwritten.
+
+Select up to 64 regular files. Folders and links are excluded. Each file is a separate job. Completed files remain if a later one fails. A change to either tab, the selected directory or the source metadata can require a new review. File size and modification time cannot detect every in-place edit. Avoid copying files that are actively changing.
+
 ## Keyboard controls
 
 Press F6 in an SSH session to focus Files. F6 returns to the terminal. Use Tab to move between the path, filter and list. Arrow keys, Home, End and Page Up or Page Down move the selection. Hold Shift to select a range. Enter opens the selection. Backspace goes up one level. Use F2 for rename, F5 for refresh and Shift+F10 for options. Esc clears the filter or selection.

@@ -40,6 +40,12 @@ pub enum Direction {
     Upload,
     Download,
     Stage,
+    Relay,
+}
+pub struct ServerDestination {
+    pub tab: u64,
+    pub title: String,
+    pub path: String,
 }
 pub struct Job {
     pub id: u64,
@@ -49,6 +55,7 @@ pub struct Job {
     pub checking_partial: bool,
     pub recovery_warning: Option<&'static str>,
     pub direction: Direction,
+    pub destination: Option<ServerDestination>,
     pub remote: String,
     pub local: PathBuf,
     pub bytes: u64,
@@ -76,6 +83,7 @@ pub struct Files {
     seq: u64,
     pub error: Option<String>,
     pub jobs: Vec<Job>,
+    pub refresh_targets: Vec<u64>,
     next_job: u64,
     pub temp: Option<tempfile::TempDir>,
     pub dragging: Option<u64>,
@@ -131,6 +139,8 @@ pub struct Tab {
     pub seen: Option<Instant>,
     pub monitor: bool,
     pub start_folder: Option<PathBuf>,
+    pub shell_id: Option<Uuid>,
+    pub restore_folder: Option<String>,
     pub tunnels: crate::tunnels::Tunnels,
     local: Option<LocalShell>,
     local_input: VecDeque<Vec<u8>>,
@@ -164,6 +174,8 @@ impl Tab {
             seen: None,
             monitor: false,
             start_folder: None,
+            shell_id: None,
+            restore_folder: None,
             tunnels: Default::default(),
             local: None,
             local_input: VecDeque::new(),
@@ -203,11 +215,12 @@ impl Tab {
         key: Option<String>,
         auth: ssh::Auth,
         pending: Option<PendingPassword>,
+        shell: Option<ssh::PersistentShell>,
     ) -> Self {
         let a = &profile.address;
         let mut t = Self::empty(id, a.name.clone());
         t.monitor = a.monitor;
-        t.remote = Some(ssh::connect(ssh::Config {
+        let config = ssh::Config {
             host: a.host.clone(),
             port: a.port,
             user: a.user.clone(),
@@ -217,7 +230,16 @@ impl Tab {
             rows: 32,
             monitor: a.monitor,
             shell_integration: a.bash,
-        }));
+        };
+        t.remote = Some(match shell {
+            None => ssh::connect(config),
+            Some(mode) => {
+                let (ssh::PersistentShell::Create(token) | ssh::PersistentShell::Attach(token)) =
+                    mode;
+                t.shell_id = Some(token);
+                ssh::connect_persistent(config, mode)
+            }
+        });
         t.profile = Some(profile);
         t.pinned_at_connect = key.is_some();
         t.key = key;
@@ -249,6 +271,12 @@ impl Tab {
         }
         self.files.listing = Some(kind);
         self.send(Command::List(path));
+    }
+    pub fn pinned_folder(&self) -> Option<String> {
+        self.restore_folder.clone().or_else(|| {
+            (!self.files.following() && !self.files.path.is_empty())
+                .then(|| self.files.path.clone())
+        })
     }
     pub fn refresh(&mut self) {
         if self.files.path.is_empty() {
@@ -292,6 +320,7 @@ impl Tab {
             f.error = Some("Unsupported SFTP directory".into());
             return;
         };
+        self.restore_folder = None;
         let valid = match request {
             Listing::Follow => {
                 if !x.follows_terminal() {
@@ -329,12 +358,13 @@ impl Tab {
         self.state == State::Live && work.trust.get(&p.address.endpoint()) == Some(key)
     }
     pub fn retry(&mut self, id: u64) {
-        let Some(j) = self
-            .files
-            .jobs
-            .iter()
-            .find(|j| j.id == id && j.done && j.error.is_some() && j.token.is_none())
-        else {
+        let Some(j) = self.files.jobs.iter().find(|j| {
+            j.id == id
+                && j.done
+                && j.error.is_some()
+                && j.token.is_none()
+                && j.direction != Direction::Relay
+        }) else {
             return;
         };
         self.queue(
@@ -387,6 +417,7 @@ impl Tab {
             checking_partial,
             recovery_warning: None,
             direction,
+            destination: None,
             remote: remote.clone(),
             local: local.clone(),
             bytes: 0,
@@ -463,7 +494,7 @@ impl Tab {
                 }
                 if self.files.cwd.as_deref() != Some(&path) || self.files.error.is_some() {
                     self.files.cwd = Some(path.clone());
-                    if self.files.following() {
+                    if self.restore_folder.is_none() && self.files.following() {
                         self.list(Listing::Follow, path)
                     }
                 }
@@ -498,10 +529,19 @@ impl Tab {
             Event::Connected => {
                 self.state = State::Live;
                 self.connected_now = true;
-                self.refresh();
+                if let Some(folder) = self.restore_folder.clone() {
+                    self.list(Listing::Browse, folder);
+                } else {
+                    self.refresh();
+                }
             }
+            Event::PersistentDirectory(path) => self.handle(TerminalEvent::Cwd {
+                host: String::new(),
+                path,
+            }),
             Event::Directory { path, entries } => self.directory(path, entries),
             Event::ListFailed(reason) => {
+                self.restore_folder = None;
                 self.files.error = Some(reason);
                 self.files.listing = None;
             }
@@ -541,6 +581,12 @@ impl Tab {
                                 Err(reason) => j.recovery_warning = Some(reason),
                             }
                         }
+                    }
+                    if j.done
+                        && j.error.is_none()
+                        && let Some(to) = &j.destination
+                    {
+                        self.files.refresh_targets.push(to.tab);
                     }
                     if j.done && j.direction == Direction::Upload {
                         self.refresh()
@@ -621,5 +667,78 @@ impl Tab {
         for e in self.terminal.drain_events() {
             self.handle(e)
         }
+    }
+}
+
+impl crate::App {
+    pub fn queue_relay(
+        &mut self,
+        source_id: u64,
+        destination_id: u64,
+        paths: Vec<(String, String, u64, Option<u64>)>,
+    ) -> crate::model::Result<()> {
+        let index = |id| {
+            self.tabs
+                .iter()
+                .position(|t| t.id == id)
+                .ok_or("Session closed. Reopen Copy to server.")
+        };
+        let indexes = [index(source_id)?, index(destination_id)?];
+        let [from, to] = self
+            .tabs
+            .get_disjoint_mut(indexes)
+            .map_err(|_| "Choose a different SSH tab.")?;
+        if !from.trusted(&self.work) || !to.trusted(&self.work) {
+            return Err("Reconnect and verify both servers first.");
+        }
+        let (Some(source), Some(target)) = (&from.remote, &to.remote) else {
+            return Err("A server disconnected. Reconnect before copying.");
+        };
+        if paths.is_empty() || from.files.count() + paths.len() > 64 {
+            return Err("Queue up to 64 files at once.");
+        }
+        let mut started = 0;
+        for (path, dest, size, modified) in paths {
+            from.files.next_job += 1;
+            let id = from.files.next_job;
+            let result = ssh::copy_between(
+                source,
+                target,
+                id,
+                path.clone(),
+                dest.clone(),
+                size,
+                modified,
+            );
+            if result.is_ok() {
+                started += 1;
+            }
+            from.files.jobs.push(Job {
+                id,
+                token: None,
+                recovery_requested: false,
+                cancelling: false,
+                checking_partial: false,
+                recovery_warning: None,
+                direction: Direction::Relay,
+                destination: Some(ServerDestination {
+                    tab: to.id,
+                    title: to.title(),
+                    path: dest,
+                }),
+                remote: path,
+                local: PathBuf::new(),
+                bytes: 0,
+                done: result.is_err(),
+                error: result.err().map(str::to_owned),
+            });
+        }
+        let message = if started == 0 {
+            "Could not start copy. Check Transfers.".to_owned()
+        } else {
+            format!("Copying to {} · See Transfers for progress.", to.name)
+        };
+        self.tell(message);
+        Ok(())
     }
 }

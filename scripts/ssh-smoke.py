@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import stat
 import sys
 import tempfile
@@ -45,6 +46,7 @@ class LocalFiles(asyncssh.SFTPServer):
         self.stopping = stopping
         self.active = active
         self.disconnected = False
+        self.private_stages = set()
         active.add(self)
 
     def exit(self):
@@ -89,12 +91,32 @@ class LocalFiles(asyncssh.SFTPServer):
             return data[:-1] + bytes([data[-1] ^ 1])
         return data
 
+    def open(self, path, pflags, attrs):
+        file_obj = super().open(path, pflags, attrs)
+        # NTFS doesn't expose POSIX group/other bits. Emulate the requested
+        # mode only for an exclusively created, private test stage. Keep
+        # sizes, timestamps and file types from the actual filesystem.
+        if (os.name == "nt" and "relay" in self.faults and path.endswith(b".part")
+                and pflags & asyncssh.FXF_EXCL and attrs.permissions == 0o600):
+            self.private_stages.add(os.fstat(file_obj.fileno()).st_ino)
+        return file_obj
+
+    def stage_attrs(self, info):
+        if info.st_ino in self.private_stages and stat.S_ISREG(info.st_mode):
+            attrs = asyncssh.SFTPAttrs.from_local(info)
+            attrs.permissions = stat.S_IFREG | 0o600
+            return attrs
+        return info
+
+    def fstat(self, file_obj):
+        return self.stage_attrs(super().fstat(file_obj))
+
     def lstat(self, path):
         if path.endswith(b".part") and "link-prefix" in self.faults:
             self.faults.remove("link-prefix")
             # Return symlink attributes without creating a real filesystem link.
             return asyncssh.SFTPAttrs(size=1, permissions=stat.S_IFLNK | 0o600)
-        return super().lstat(path)
+        return self.stage_attrs(super().lstat(path))
 
     def rename(self, oldpath, newpath):
         if oldpath.endswith(b".part") and "deny-publish" in self.faults:
@@ -112,7 +134,9 @@ class LocalFiles(asyncssh.SFTPServer):
         # Enough latency to exercise cancellation after acknowledged writes.
         await asyncio.sleep(0.002)
         await self.interrupt("write", offset)
-        if (os.environ.get("HOPTERM_TEST_APPEND_ONLY") == "1"
+        # Concurrent relay requests can legitimately fill holes out of order.
+        # Resumable uploads must still respect the verified prefix.
+        if ("relay" not in self.faults and os.environ.get("HOPTERM_TEST_APPEND_ONLY") == "1"
                 and offset < file_obj.seek(0, os.SEEK_END)):
             raise asyncssh.SFTPFailure("Partial data cannot be overwritten")
         return super().write(file_obj, offset, data)
@@ -227,6 +251,186 @@ async def terminal(process, root):
             prompt()
 
 
+class Workspace:
+    """Accept only the exact protocol for one test-generated workspace ID."""
+
+    def __init__(self, root, mode):
+        ident = os.environ.pop("HOPTERM_TEST_WORKSPACE", "")
+        if mode not in ("mock", "missing", "replaced", "live") or not re.fullmatch("[0-9a-f]{32}", ident):
+            raise ValueError("Invalid workspace fixture")
+        if mode == "live" and (sys.platform != "linux" or not Path("/usr/bin/tmux").is_file()):
+            raise RuntimeError("The live workspace test requires Linux and /usr/bin/tmux")
+        self.root = root
+        self.name = name = "hopterm-" + ident
+        self.session_target = "=" + name
+        # Commands taking a target-pane need the colon to disambiguate
+        # a session from a window or pane in the current session.
+        self.pane_target = self.session_target + ":"
+        self.mode = mode
+        self.pid = None
+        self.pane = None
+        self.count = 0
+        self.exists = mode == "replaced"
+        tmux = f"tmux -L {name}"
+        prefix = "exec sh -c 'command -v tmux >/dev/null 2>&1 || exit 127; "
+        attach_only = (
+            f"{tmux} has-session -t ={name} >/dev/null 2>&1 || exit 44; "
+            f'clients=$({tmux} list-clients -t ={name} -F "#{{client_pid}}" 2>/dev/null) || exit 44; '
+            '[ -z "$clients" ] || exit 45; '
+        )
+        ready = 'printf "HOPTERM-TMUX %s\\n" "$$"; exec ' + tmux + " -f /dev/null "
+        self.create = prefix + ready + f"new-session -s {name}'"
+        self.attach = prefix + attach_only + ready + f"attach-session -t ={name}'"
+        self.verify = tmux + " list-clients -F '#{client_pid} #{session_name}'"
+        self.cwd = tmux + " display-message -p -t '=" + name + ":' '#{pane_current_path}'"
+
+    async def spawn(self, *args):
+        # Linux only. A private socket, HOME and environment keep this server
+        # separate from real tmux sessions. No SSH text is passed to it.
+        env = {"HOME": str(self.root), "PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8"}
+        return await asyncio.create_subprocess_exec(
+            "/usr/bin/tmux", "-S", str(self.root / "test.sock"), "-f", "/dev/null", *args,
+            cwd=self.root, env=env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+
+    async def finish(self, child, data=None):
+        try:
+            out, _ = await asyncio.wait_for(child.communicate(data), 3)
+            return out.strip() if child.returncode == 0 else None
+        except BaseException:
+            if child.returncode is None:
+                try:
+                    child.kill()
+                except ProcessLookupError:
+                    pass
+                await child.wait()
+            raise
+
+    async def query(self, *args):
+        return await self.finish(await self.spawn(*args))
+
+    async def attach_status(self):
+        # A successful has-session prints nothing. Preserve the distinction
+        # between success with empty output and an unsuccessful exit.
+        if await self.query("has-session", "-t", self.session_target) is None:
+            return 44
+        pids = await self.query("list-clients", "-t", self.session_target, "-F", "#{client_pid}")
+        if pids is None:
+            return 44
+        return 45 if pids else 0
+
+    async def start_client(self, attach):
+        # Control mode performs a real attach without piping untrusted SSH
+        # input to tmux. The pane runs only cat, never an interactive shell.
+        args = (("attach-session", "-t", self.session_target) if attach else
+                ("new-session", "-s", self.name, "/bin/cat", "-u"))
+        child = await self.spawn("-C", *args)
+        try:
+            expected = f"{child.pid} {self.name}".encode()
+            for _ in range(80):
+                if child.returncode is not None:
+                    raise RuntimeError("tmux control client exited before attaching")
+                if await self.clients() == expected:
+                    break
+                await asyncio.sleep(0.025)
+            else:
+                raise RuntimeError("tmux client did not attach")
+            pane = await self.query("display-message", "-p", "-t", self.pane_target, "#{pane_pid}")
+            if not pane or not pane.isdigit() or (attach and pane != self.pane):
+                raise RuntimeError("Lost tmux pane")
+            self.pane = pane
+            return child
+        except BaseException:
+            await self.detach(child)
+            raise
+
+    async def clients(self):
+        return await self.query("list-clients", "-F", "#{client_pid} #{session_name}")
+
+    async def detach(self, child):
+        if child and child.returncode is None:
+            # In control mode an empty line detaches just this client. Drain
+            # notifications until it exits, without executing any SSH input.
+            await self.finish(child, b"\n")
+
+    async def handle(self, process):
+        command = process.command
+        live = self.mode == "live"
+        if command in (self.cwd, self.verify) and self.pid:
+            if command == self.cwd:
+                value = b"/srv/app"
+            elif live:
+                value = await self.clients()
+            else:
+                name = "replaced" if self.mode == "replaced" else self.name
+                value = f"{self.pid} {name}".encode()
+            if value:
+                process.stdout.write(value + b"\n")
+            process.exit(0 if value else 1)
+            return
+        if command not in (self.create, self.attach) or not process.term_type:
+            return process.exit(126)
+        if self.mode == "missing":
+            return process.exit(127)
+        attach = command == self.attach
+        if live and attach:
+            status = await self.attach_status()
+            if status:
+                return process.exit(status)
+        elif attach and not self.exists:
+            return process.exit(44)
+        if not attach and self.exists:
+            return process.exit(1)
+        if self.pid:
+            return process.exit(45)
+        child = await self.start_client(attach) if live else None
+        self.exists = True
+        self.pid = child.pid if child else 2345
+        try:
+            process.stdout.write(f"HOPTERM-TMUX {self.pid}\r\n".encode())
+            process.stdout.write(b"workspace attached\r\n" if attach else b"workspace created\r\n")
+            pending = b""
+            while data := await process.stdin.read(64):
+                pending += data
+                if len(pending) > 128:
+                    return process.exit(126)
+                while b"\r" in pending:
+                    action, pending = pending.split(b"\r", 1)
+                    if action == b"disconnect":
+                        await self.detach(child)
+                        child = None
+                        if live:
+                            # Allow the server to reap its old client. Never
+                            # report a disconnect as successful if the pane
+                            # died with it or the prior client stayed attached.
+                            for _ in range(40):
+                                if await self.attach_status() == 0:
+                                    break
+                                await asyncio.sleep(0.025)
+                            else:
+                                raise RuntimeError("tmux did not preserve a detached session")
+                        process.channel.get_connection().abort()
+                        return
+                    if action == b"record":
+                        self.count += 1
+                        if live:
+                            if await self.query("set-option", "-t", self.pane_target, "@test", str(self.count)) is None:
+                                raise RuntimeError("Failed to store the tmux test option")
+                        process.stdout.write(f"recorded {self.count}\r\n".encode())
+                    elif action == b"inspect":
+                        value = (await self.query("show-options", "-qv", "-t", self.pane_target, "@test")
+                                 if live else str(self.count).encode())
+                        if not value:
+                            raise RuntimeError("Missing tmux test option")
+                        process.stdout.write(b"inspected " + value + b"\r\n")
+                    else:
+                        return process.exit(126)
+        finally:
+            self.pid = None
+            await self.detach(child)
+
+
 async def main():
     # The client intentionally disconnects mid-handshake on rejected host keys.
     def expected_disconnect(loop, context):
@@ -240,6 +444,7 @@ async def main():
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     user = "mira"
     backup_enabled = os.environ.pop("HOPTERM_TEST_BACKUP", "") == "1"
+    tmux_mode = os.environ.pop("HOPTERM_TEST_TMUX", "")
     forward_port = int(os.environ.pop("HOPTERM_TEST_FORWARD_PORT", "0"))
     if forward_port and not 1024 <= forward_port <= 65535:
         raise SystemExit("The forwarding fixture requires an unprivileged test port")
@@ -308,8 +513,11 @@ async def main():
         def validate_password(self, username, password):
             return username == user and hmac.compare_digest(secret.encode(), password.encode())
 
-    with tempfile.TemporaryDirectory(prefix="hopterm-test-") as tmp:
-        root = Path(tmp).resolve()
+    # Keep the private Unix socket below the Linux path limit even in CI
+    # jobs with a long TMPDIR. The SFTP root never contains the socket.
+    with tempfile.TemporaryDirectory(prefix="hopterm-test-", dir="/tmp" if tmux_mode == "live" else None) as tmp:
+        workspace = Workspace(Path(tmp).resolve(), tmux_mode) if tmux_mode else None
+        root = Path(tmp).resolve() / "sftp"
         app = root / "srv/app"
         (app / "logs").mkdir(parents=True)
         (app / "public").mkdir()
@@ -324,7 +532,9 @@ async def main():
 
         async def respond(process):
             command = process.command
-            if command and "/proc/uptime" in command and "echo HT1" in command:
+            if workspace:
+                await workspace.handle(process)
+            elif command and "/proc/uptime" in command and "echo HT1" in command:
                 await monitor(process)
             elif not command or "HOPTERM_RC" in command:
                 await terminal(process, root)
@@ -348,7 +558,11 @@ async def main():
                 check = hashlib.sha256(b"hts1_" + backup_key).digest()[:4]
                 details["token"] = "hts1_" + base64.urlsafe_b64encode(backup_key + check).decode()
             print(json.dumps(details), flush=True)
-            await asyncio.to_thread(sys.stdin.buffer.read, 1)
+            try:
+                await asyncio.to_thread(sys.stdin.buffer.read, 1)
+            finally:
+                if tmux_mode == "live":
+                    await workspace.query("kill-server")
             # Release any delayed response and let AsyncSSH close handles
             # before TemporaryDirectory removes the fixture on Windows.
             stopping.set()

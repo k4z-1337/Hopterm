@@ -289,6 +289,13 @@ impl App {
                     files::Request::Upload(review) => {
                         self.dialog = Some(Dialog::Upload(review, t.recover_uploads))
                     }
+                    files::Request::Relay(names) => {
+                        let source = t.id;
+                        match crate::relay::Review::new(self, source, names) {
+                            Ok(review) => self.dialog = Some(Dialog::Relay(Box::new(review))),
+                            Err(message) => self.tell(message),
+                        }
+                    }
                     files::Request::Manage(original) => {
                         self.dialog = Some(Dialog::Manage {
                             value: original.clone().unwrap_or_default(),
@@ -853,6 +860,7 @@ impl App {
             }
         }
         let shell = match &t.profile {
+            Some(_) if t.shell_id.is_some() => "tmux",
             Some(p) if p.address.bash => "bash",
             Some(_) => "ssh",
             None if cfg!(windows) => "PowerShell",
@@ -886,6 +894,7 @@ impl App {
         }
         let mut changed = None;
         let mut retry = None;
+        let mut fresh_shell = None;
         let order = match self.split {
             Some(other) if self.other_first => [Some(other), Some(self.active)],
             _ => [Some(self.active), self.split],
@@ -951,10 +960,15 @@ impl App {
                         State::Connecting => "Opening session…",
                         _ => "",
                     }));
-                    if t.state == State::Closed
-                        && action_button(ui, "Reconnect", Icon::Refresh).clicked()
-                    {
-                        retry = Some(i);
+                    if t.state == State::Closed {
+                        let persistent = t.shell_id.is_some();
+                        let label = if persistent { "Reattach" } else { "Reconnect" };
+                        if action_button(ui, label, Icon::Refresh).clicked() {
+                            retry = Some(i);
+                        }
+                        if persistent && action_button(ui, "Fresh SSH tab", Icon::Plus).clicked() {
+                            fresh_shell = Some(i);
+                        }
                     }
                 });
             }
@@ -973,6 +987,9 @@ impl App {
                 self.select(i)
             }
             self.files_focus = false;
+        }
+        if let Some(i) = fresh_shell {
+            self.duplicate(i, ui.ctx());
         }
         if let Some(i) = retry {
             self.reconnect(i, ui.ctx());

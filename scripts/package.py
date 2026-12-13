@@ -84,7 +84,8 @@ def archive(target, version, release_dir, dist):
         for file in ("LICENSE-MIT", "LICENSE-APACHE", "README.md", "design/hopterm.png",
                      "design/sync.png", "design/sync-restore.png", "design/explorer-settings.png",
                      "design/desktop.png", "design/light.png", "design/split.png", "design/editor.png",
-                     "design/tunnels.png", "docs/tunnels.md", "docs/mcp.md", "docs/backup.md", "docs/security.md",
+                     "design/tunnels.png", "design/resume.png", "design/copy-to-server.png",
+                     "docs/workspace.md", "docs/tunnels.md", "docs/mcp.md", "docs/backup.md", "docs/security.md",
                      "docs/transfers.md", "docs/resources.md", "docs/releases.md",
                      "docs/compatibility.md", "docs/architecture.md", "docs/roadmap.md",
                      "docs/mobaxterm.md"):

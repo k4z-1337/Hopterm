@@ -21,7 +21,10 @@ async def wait(process, seconds):
 
 
 async def run(binary, output):
-    env = dict(os.environ, HOPTERM_TEST_PASSWORD=secrets.token_urlsafe(32))
+    # Windows stat() cannot describe POSIX owner-only creation. Have the
+    # SSH test server model those bits for an exclusive mode-0600 request.
+    env = dict(os.environ, HOPTERM_TEST_PASSWORD=secrets.token_urlsafe(32),
+               HOPTERM_TEST_SFTP_FAULT="relay")
     server = await asyncio.create_subprocess_exec(
         sys.executable, "-u", Path(__file__).with_name("ssh-smoke.py"),
         env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

@@ -30,6 +30,8 @@ enum Step {
     Capture,
     Readback,
     Listening,
+    ReadyCopy,
+    Copying,
     Disconnect,
     Reconnecting,
     Done,
@@ -256,6 +258,32 @@ impl Smoke {
                 assert!(matches!(app.dialog,Some(crate::Dialog::Tunnels(id)) if id==first.id));
                 self.step = Step::Capture;
             }
+            Step::ReadyCopy if folder(first, "/srv/app") && folder(second, "/srv/app/public") => {
+                let source = first.id;
+                let name = "compose.yaml".to_owned();
+                first.files.selected = Some(name.clone());
+                first.files.selection.clear();
+                first.files.selection.insert(name.clone());
+                let review = crate::relay::Review::new(app, source, vec![name])
+                    .expect("Review between two pinned tabs");
+                app.dialog = Some(crate::Dialog::Relay(Box::new(review)));
+                self.step = Step::Capture;
+            }
+            Step::Copying if first.files.jobs.last().is_some_and(|job| job.done) => {
+                let job = first.files.jobs.last().unwrap();
+                assert!(job.error.is_none());
+                assert!(job.direction == crate::session::Direction::Relay);
+                assert_eq!(job.destination.as_ref().unwrap().tab, second.id);
+                if second
+                    .files
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "compose.yaml" && e.size == 13)
+                {
+                    input(second, "exit\r");
+                    self.step = Step::Disconnect;
+                }
+            }
             Step::Capture if self.frames < 12 => {
                 // A desktop shell may apply its own window placement after the first frame.
                 if self.page == 0 && self.frames == 3 {
@@ -295,13 +323,15 @@ impl Smoke {
                         "backup.png",
                         "commands.png",
                         "tunnels.png",
+                        "resume.png",
+                        "copy-to-server.png",
                     ][self.page];
                     screenshot(&self.dir, name, &image);
                     self.frames = 0;
                     self.page += 1;
                     self.step = Step::Capture;
                     if first.profile.is_none() {
-                        self.page = 8;
+                        self.page = 10;
                     }
                     match self.page {
                         1 => {
@@ -332,14 +362,23 @@ impl Smoke {
                             self.step = Step::Listening;
                             app.run(crate::actions::CommandId::Tunnels, ctx);
                         }
-                        _ if first.profile.is_some() => {
+                        8 => app.preview_layout(),
+                        9 => {
+                            app.work.hosts.clear();
+                            app.recovery = Default::default();
                             app.dialog = None;
                             let addr = &second.profile.as_ref().unwrap().address;
                             app.work
                                 .trust
                                 .insert(addr.endpoint(), second.key.clone().unwrap());
-                            input(second, "exit\r");
-                            self.step = Step::Disconnect;
+                            self.step = Step::ReadyCopy;
+                        }
+                        _ if first.profile.is_some() => {
+                            let Some(crate::Dialog::Relay(review)) = app.dialog.take() else {
+                                panic!("Expected server copy review")
+                            };
+                            review.submit(app).expect("Copy approval");
+                            self.step = Step::Copying;
                         }
                         _ => {
                             self.step = Step::Done;
@@ -413,6 +452,7 @@ pub(super) fn fixture(id: u64) -> Tab {
         profile,
         Some(fingerprint),
         Auth::Password(password),
+        None,
         None,
     )
 }

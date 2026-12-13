@@ -1,10 +1,10 @@
-# HopTerm 1.0 RC5 and MobaXterm
+# HopTerm 1.0 RC6 and MobaXterm
 
-**12 December 2026** · Compared the RC5 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [release checks](releases.md) for outstanding desktop tests.
+**12 December 2026** · Compared the RC6 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [release checks](releases.md) for outstanding desktop tests.
 
 **If you mainly use SSH, SFTP and live server graphs**, you can do that work in one HopTerm tab. If you depend on a jump host, interactive MFA, remote desktop, X11 or a remote editor, check the gaps below before switching.
 
-## Available in RC5
+## Available in RC6
 
 | Task | How it works in HopTerm |
 | --- | --- |
@@ -12,6 +12,8 @@
 | Save passwords | Choose a [master password](security.md), use the OS credential store or enter the password each time. The master password is optional. |
 | Import SSH hosts | Preview a [CSV file](compatibility.md#import-ssh-hosts) and skip duplicate names and endpoints. Import SSH metadata only. |
 | Work across sessions | Open, duplicate, switch and reconnect tabs. Search tabs and hosts in the command palette. The file browser and graphs follow the focused SSH tab. |
+| Resume work | [Workspace recovery](workspace.md) can reopen saved sessions and split panes. Opt-in tmux tabs can reattach an existing server process. |
+| Copy between servers | [Copy to server](transfers.md#copy-directly-to-another-ssh-tab) streams regular files across two authenticated SSH tabs, without a local staging file. |
 | Work in a terminal | Use UTF-8, ANSI colors, mouse input, selection, copy and scrollback search. Review multiline pastes. Switch between Dark, Light and Classic blue and adjust the font size. |
 | Open a local folder | Use **Session → Open local folder…** or `hopterm --working-directory`. On Windows, [Open in HopTerm](compatibility.md#open-in-hopterm) works from the desktop, drives, folders and folder backgrounds. An existing workspace receives a new tab. |
 | Install or run from an archive | Choose Windows setup, a macOS disk image, an Ubuntu package or a [portable archive](compatibility.md). Portable builds still store settings in the user’s configuration directory. |
@@ -29,7 +31,7 @@
 
 **[SSH tunnels](tunnels.md).** A verified SSH tab supports local and reverse TCP forwarding, automatic local port selection, service presets, a copyable listener address and individual stop controls. HopTerm binds locally to loopback and requests a loopback bind on the SSH server. Reverse tunnels can reach only this computer’s loopback services. MobaXterm also supports [dynamic SOCKS forwarding and jump hosts](https://blog.mobatek.net/post/ssh-tunnels-and-port-forwarding/).
 
-## Missing from RC5
+## Missing from RC6
 
 | MobaXterm feature family | What you would need another tool for |
 | --- | --- |
@@ -37,7 +39,7 @@
 | Graphical applications | X11 forwarding, embedded X.Org and XDMCP, RDP and VNC, including desktop and device redirection. |
 | Other sessions and storage | Serial and named pipes, Mosh, Telnet, Rlogin, Rsh, FTP/FTPS, S3 browsing and ZMODEM. |
 | Remote editing | Open a remote file in an editor and save it back, compare or merge directories, or search inside files. |
-| Session management | PuTTY imports, [shared session catalogs](https://blog.mobatek.net/post/configure-shared-sessions/), bulk edits, group launch, startup commands and restoring tab layouts. |
+| Session management | PuTTY imports, [shared session catalogs](https://blog.mobatek.net/post/configure-shared-sessions/), bulk edits, group launch, startup commands and named workspace collections. |
 | Automation and output | Broadcast typing, synchronized scrolling, macros, keyword or regex highlighting, transcript logging and printing. [Version 26.7](https://mobaxterm.mobatek.net/download-home-edition.html) also offers optional OSC 52 clipboard access and Sixel images. |
 | Bundled tools | Cygwin Unix tools, MobApt, [plugins](https://mobaxterm.mobatek.net/plugins.html), network utilities, embedded SSH, FTP, TFTP, HTTP, Telnet, NFS and VNC servers, and cron. |
 | Managed deployments | [Professional Customizer](https://blog.mobatek.net/post/customize-mobaxterm-for-professional-use/), branded builds and centrally enforced settings. |

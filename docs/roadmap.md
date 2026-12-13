@@ -54,7 +54,7 @@ These are engineering targets. Record OS, CPU, memory, display scale, renderer, 
 Use the [MobaXterm comparison](mobaxterm.md) to track coverage and remaining gaps. Keep the basic SSH workflow visible. Expose additional protocols through the session picker, session tools through the Tools menu and every action through command search. Treat cross-platform testing, permission checks and clear disconnect behavior as part of each feature.
 
 1. **Connection reliability.** Add jump hosts and keyboard-interactive MFA. Keep verification and login prompts specific to each hop. Extend forwarding with saved configurations and explicit reconnect choices.
-2. **Resume work.** Offer an opt-in workspace restore. Distinguish reattaching a still-running remote shell through a server session manager from starting a new shell. Never replay command history. Restore tab layout and directory context separately from the existing upload review.
+2. **Resume work.** The [workspace recovery](workspace.md) flow distinguishes a fresh shell from an existing tmux session. Expand compatibility tests to laptop sleep, VPN changes and expired SSH agents. Never replay command history.
 3. **Editing and automation.** Add a remote editor with conflict checks, file comparison, previewed macros, opt-in logging and clearly selected multi-session actions. Require review of the target tabs.
 4. **Additional sessions.** Test serial, Mosh, remote desktops, X11 and the other protocols in the comparison independently. Keep legacy protocols, graphical components, bundled services and managed deployment tools optional. Never enable a network service by default.
 

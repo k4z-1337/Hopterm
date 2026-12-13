@@ -15,6 +15,7 @@ struct Server {
     port: u16,
     fingerprint: String,
     secret: String,
+    workspace: Uuid,
 }
 
 impl Server {
@@ -31,7 +32,12 @@ impl Server {
     }
 
     fn configured(backup: bool, fault: &str, forward_port: u16) -> (Self, Option<String>) {
+        Self::setup(backup, fault, forward_port, "")
+    }
+
+    fn setup(backup: bool, fault: &str, forward_port: u16, tmux: &str) -> (Self, Option<String>) {
         let secret = Uuid::new_v4().to_string();
+        let workspace = Uuid::new_v4();
         let python = std::env::var_os("HOPTERM_TEST_PYTHON").unwrap_or_else(|| "python".into());
         let mut child = Process::new(python)
             .arg("-u")
@@ -39,6 +45,8 @@ impl Server {
             .env("HOPTERM_TEST_PASSWORD", &secret)
             .env("HOPTERM_TEST_BACKUP", if backup { "1" } else { "0" })
             .env("HOPTERM_TEST_FORWARD_PORT", forward_port.to_string())
+            .env("HOPTERM_TEST_TMUX", tmux)
+            .env("HOPTERM_TEST_WORKSPACE", workspace.simple().to_string())
             .env("HOPTERM_TEST_SFTP_FAULT", fault)
             .env("HOPTERM_TEST_APPEND_ONLY", "1")
             .stdin(Stdio::piped())
@@ -68,13 +76,18 @@ impl Server {
                 port,
                 fingerprint,
                 secret,
+                workspace,
             },
             token,
         )
     }
 
     fn open(&self, known: Option<String>, monitor: bool) -> Session {
-        connect(Config {
+        connect(self.config(known, monitor))
+    }
+
+    fn config(&self, known: Option<String>, monitor: bool) -> Config {
+        Config {
             host: "127.0.0.1".into(),
             port: self.port,
             user: "mira".into(),
@@ -84,7 +97,7 @@ impl Server {
             rows: 24,
             monitor,
             shell_integration: monitor,
-        })
+        }
     }
 
     fn pinned(&self, monitor: bool) -> Session {
@@ -138,6 +151,125 @@ fn change(session: &Session, cmd: Command) -> Result<(), String> {
         unreachable!()
     };
     result
+}
+
+mod workspace {
+    use super::*;
+    use hopterm_ssh::{PersistentShell, connect_persistent};
+
+    fn open(server: &Server, mode: PersistentShell) -> Session {
+        let config = server.config(Some(server.fingerprint.clone()), false);
+        connect_persistent(config, mode)
+    }
+
+    fn refused(session: Session, reason: &str) {
+        let result = next(&session);
+        assert!(
+            matches!(&result, Event::Error(s) if s.contains(reason)),
+            "{result:?}"
+        );
+        assert!(matches!(next(&session), Event::Closed));
+    }
+
+    fn ready(session: &Session, expected: &str) {
+        assert!(matches!(next(session), Event::Connected));
+        let mut directory = false;
+        let mut screen = vec![];
+        until(session, |event| {
+            match event {
+                Event::Data(bytes) => screen.extend_from_slice(bytes),
+                Event::PersistentDirectory(path) => {
+                    assert_eq!(path, "/srv/app");
+                    directory = true;
+                }
+                _ => {}
+            }
+            directory && String::from_utf8_lossy(&screen).contains(expected)
+        });
+        assert!(!String::from_utf8_lossy(&screen).contains("HOPTERM-TMUX"));
+    }
+
+    fn round_trip(mode: &str) {
+        let server = Server::setup(false, "", 0, mode).0;
+        let id = server.workspace;
+        let first = open(&server, PersistentShell::Create(id));
+        ready(&first, "workspace created");
+        first.tx.send(Command::Input(b"record\r".to_vec())).unwrap();
+        sees(&first, "recorded 1");
+        refused(
+            open(&server, PersistentShell::Attach(id)),
+            "already attached",
+        );
+        // Simulate loss of the SSH connection, leaving the remote pane alive.
+        first
+            .tx
+            .send(Command::Input(b"disconnect\r".to_vec()))
+            .unwrap();
+        until(&first, |e| matches!(e, Event::Closed | Event::Error(_)));
+        drop(first);
+
+        // Create must never silently attach to an existing session.
+        refused(
+            open(&server, PersistentShell::Create(id)),
+            "Could not create",
+        );
+        let resumed = open(&server, PersistentShell::Attach(id));
+        // Input queued during authentication must not replay into the pane.
+        resumed
+            .tx
+            .send(Command::Input(b"record\r".to_vec()))
+            .unwrap();
+        ready(&resumed, "workspace attached");
+        resumed
+            .tx
+            .send(Command::Input(b"inspect\r".to_vec()))
+            .unwrap();
+        sees(&resumed, "inspected 1\r\n");
+        resumed.tx.send(Command::Close).unwrap();
+        until(&resumed, |e| matches!(e, Event::Closed));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn create_then_reattach_preserves_one_pane_without_replaying_input() {
+        round_trip("mock");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires AsyncSSH and /usr/bin/tmux on Linux"]
+    fn real_tmux_reattaches_to_the_same_private_server_and_pane() {
+        round_trip("live");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn attach_fails_closed_before_connected_without_an_exact_verified_session() {
+        let server = Server::setup(false, "", 0, "mock").0;
+        let id = server.workspace;
+        refused(
+            connect_persistent(server.config(None, false), PersistentShell::Attach(id)),
+            "known host key",
+        );
+        refused(
+            open(&server, PersistentShell::Attach(id)),
+            "session is gone",
+        );
+        let other = Server::setup(false, "", 0, "replaced").0;
+        refused(
+            open(&other, PersistentShell::Attach(other.workspace)),
+            "verify the tmux client",
+        );
+        let absent = Server::setup(false, "", 0, "missing").0;
+        refused(
+            open(&absent, PersistentShell::Create(absent.workspace)),
+            "tmux is not installed",
+        );
+        refused(
+            open(&absent, PersistentShell::Attach(absent.workspace)),
+            "tmux is not installed",
+        );
+    }
 }
 
 mod forwarding {
@@ -479,9 +611,200 @@ fn first_bytes(session: &Session, id: u64) -> u64 {
         bytes, done: false, ..
     } = event
     else {
-        panic!("Expected upload progress, got {event:?}");
+        panic!("Expected transfer progress, got {event:?}");
     };
     bytes
+}
+
+mod between_servers {
+    use super::*;
+    use hopterm_ssh::copy_between;
+
+    const FROM: &str = "/srv/app/source β.bin";
+    const FOLDER: &str = "/srv/app/backups";
+    const TO: &str = "/srv/app/backups/report α.bin";
+
+    fn server(faults: &str) -> Server {
+        Server::with_fault(false, &format!("relay,{faults}")).0
+    }
+
+    fn relay(
+        source: &Session,
+        target: &Session,
+        id: u64,
+        to: &str,
+        size: u64,
+        stamp: u64,
+    ) -> Result<(), &'static str> {
+        copy_between(
+            source,
+            target,
+            id,
+            FROM.into(),
+            to.into(),
+            size,
+            Some(stamp),
+        )
+    }
+
+    fn seed(source: &Session, salt: u8) -> (Vec<u8>, u64) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("seed.bin");
+        // Vary every 32 KiB block so a repeated or swapped chunk is visible.
+        let payload: Vec<_> = (0..(768 * 1024 + 17 + usize::from(salt)))
+            .map(|i| (i ^ (i >> 15)) as u8 ^ salt)
+            .collect();
+        fs::write(&path, &payload).unwrap();
+        transfer(source, 1, true, &path, FROM).unwrap();
+        source.tx.send(Command::List("/srv/app".into())).unwrap();
+        let Event::Directory { entries, .. } =
+            until(source, |e| matches!(e, Event::Directory { .. }))
+        else {
+            unreachable!()
+        };
+        let entry = entries.iter().find(|e| e.name == "source β.bin").unwrap();
+        assert_eq!(entry.size, payload.len() as u64);
+        (payload, entry.modified.expect("fixture omitted file mtime"))
+    }
+
+    fn check_bytes(session: &Session, id: u64, path: &str, expected: &[u8]) {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("download.bin");
+        assert_eq!(
+            transfer(session, id, false, &local, path).unwrap(),
+            expected.len() as u64
+        );
+        assert!(
+            fs::read(local).unwrap() == expected,
+            "SFTP data differs for {path}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn copy_is_staged_cancellable_and_bound_to_the_reviewed_source() {
+        let left = server("");
+        let right = server("slow-write,deny-publish");
+        assert_ne!(left.fingerprint, right.fingerprint);
+        let source = left.pinned(false);
+        let target = right.pinned(false);
+        let (data, stamp) = seed(&source, 0);
+        let size = data.len() as u64;
+        assert!(relay(&source, &source, 2, TO, size, stamp).is_err());
+        let start =
+            |id, to: &str, len, modified| relay(&source, &target, id, to, len, modified).unwrap();
+
+        for (id, len, modified) in [(2, size - 1, stamp), (3, size, stamp ^ 1)] {
+            start(id, TO, len, modified);
+            assert!(completed(&source, id).is_err());
+            assert!(list(&target, FOLDER).is_empty());
+        }
+        // Existing content on the second host differs from the source.
+        start(4, "/srv/app/server.log", size, stamp);
+        assert!(completed(&source, 4).is_err());
+        check_bytes(&target, 1, "/srv/app/server.log", b"ready\n");
+
+        // Delay a destination write so cancellation races with a real stream,
+        // not a job which is still waiting for its first chunk.
+        start(5, TO, size, stamp);
+        assert!(first_bytes(&source, 5) < size);
+        source.tx.send(Command::Cancel(5)).unwrap();
+        assert!(completed(&source, 5).unwrap_err().contains("cancel"));
+        assert!(list(&target, FOLDER).is_empty());
+
+        // Refuse exactly one final rename after all data was acknowledged.
+        start(6, TO, size, stamp);
+        assert!(completed(&source, 6).is_err());
+        assert!(list(&target, FOLDER).is_empty());
+        start(7, TO, size, stamp);
+        assert_eq!(completed(&source, 7).unwrap(), size);
+        assert_eq!(list(&target, FOLDER), ["report α.bin"]);
+        assert!(list(&source, FOLDER).is_empty());
+        check_bytes(&target, 2, TO, &data);
+        check_bytes(&source, 8, FROM, &data);
+        for session in [source, target] {
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn loss_of_source_mid_copy_cleans_the_other_server_before_retry() {
+        let left = server("disconnect-read");
+        let right = server("");
+        let source = left.pinned(false);
+        let target = right.pinned(false);
+        let (data, stamp) = seed(&source, 0);
+        let size = data.len() as u64;
+        relay(&source, &target, 2, TO, size, stamp).unwrap();
+        interrupted(&source, 2, false);
+        assert!(
+            list(&target, FOLDER).is_empty(),
+            "partial destination leaked"
+        );
+
+        let retry = left.pinned(false);
+        relay(&retry, &target, 1, TO, size, stamp).unwrap();
+        assert_eq!(completed(&retry, 1).unwrap(), size);
+        assert_eq!(list(&target, FOLDER), ["report α.bin"]);
+        check_bytes(&target, 1, TO, &data);
+        for session in [retry, target] {
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn loss_of_destination_does_not_publish_a_truncated_file() {
+        let left = server("");
+        let right = server("disconnect-write");
+        let source = left.pinned(false);
+        let target = right.pinned(false);
+        let (data, stamp) = seed(&source, 0);
+        let size = data.len() as u64;
+        relay(&source, &target, 2, TO, size, stamp).unwrap();
+        assert!(completed(&source, 2).is_err());
+        until(&target, |e| matches!(e, Event::Closed | Event::Error(_)));
+        let inspected = right.pinned(false);
+        // Once the peer drops its transport, its private stage may remain.
+        // A user-visible destination must never appear until publication.
+        assert!(
+            list(&inspected, FOLDER)
+                .iter()
+                .all(|name| name.starts_with(".hopterm-") && name.ends_with(".part"))
+        );
+        check_bytes(&source, 3, FROM, &data);
+        for session in [source, inspected] {
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn opposite_directions_with_the_same_job_number_preserve_both_streams() {
+        let left = server("short-read");
+        let right = server("");
+        let a = left.pinned(false);
+        let b = right.pinned(false);
+        let (first, first_stamp) = seed(&a, 0);
+        let (second, second_stamp) = seed(&b, 53);
+        let first_size = first.len() as u64;
+        let second_size = second.len() as u64;
+        relay(&a, &b, 2, TO, first_size, first_stamp).unwrap();
+        relay(&b, &a, 2, TO, second_size, second_stamp).unwrap();
+        assert_eq!(completed(&a, 2).unwrap(), first_size);
+        assert_eq!(completed(&b, 2).unwrap(), second_size);
+        check_bytes(&a, 3, TO, &second);
+        check_bytes(&b, 3, TO, &first);
+        for session in [a, b] {
+            assert_eq!(list(&session, FOLDER), ["report α.bin"]);
+            session.tx.send(Command::Close).unwrap();
+            until(&session, |e| matches!(e, Event::Closed));
+        }
+    }
 }
 
 #[test]

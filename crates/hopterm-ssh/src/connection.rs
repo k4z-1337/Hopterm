@@ -1,4 +1,7 @@
-use crate::{Auth, Command, Config, Event, Events, Outcome, Session, files, monitor, tunnels};
+use crate::{
+    Auth, Command, Config, Event, Events, Outcome, PersistentShell, Session, files, monitor,
+    persistent, tunnels,
+};
 use russh::{
     Channel, ChannelMsg, Disconnect, client,
     keys::{
@@ -27,6 +30,16 @@ const SETUP: Duration = Duration::from_secs(20);
 /// One worker per tab. Drain events continuously to release terminal backpressure.
 /// The UI owns known hosts and persists an accepted fingerprint per host and port.
 pub fn connect(config: Config) -> Session {
+    start(config, None)
+}
+
+/// Open a named persistent shell or reattach to that exact shell. No command
+/// history is restored and a failed reattach never opens a replacement shell.
+pub fn connect_persistent(config: Config, mode: PersistentShell) -> Session {
+    start(config, Some(mode))
+}
+
+fn start(config: Config, mode: Option<PersistentShell>) -> Session {
     let (session, commands, events) = Session::channels();
     std::thread::spawn(move || {
         let result = match tokio::runtime::Builder::new_current_thread()
@@ -48,7 +61,7 @@ pub fn connect(config: Config) -> Session {
                         }
                     }
                 });
-                serve(config, &mut receive, events.clone()).await
+                serve(config, mode, &mut receive, events.clone()).await
             }),
             Err(_) => Err("Cannot initialize the SSH runtime"),
         };
@@ -203,7 +216,11 @@ pub(crate) async fn accepted(channel: &mut Stream) -> Outcome<()> {
     }
 }
 
-async fn open(config: Config, verifier: Verifier) -> Outcome<(Transport, Stream)> {
+async fn open(
+    config: Config,
+    verifier: Verifier,
+    mode: Option<PersistentShell>,
+) -> Outcome<(Transport, Stream, Vec<u8>)> {
     let setup = client::Config {
         nodelay: true,
         keepalive_interval: Some(Duration::from_secs(30)),
@@ -230,13 +247,19 @@ async fn open(config: Config, verifier: Verifier) -> Outcome<(Transport, Stream)
     )
     .await
     .map_err(|_| "SSH authentication timed out")??;
-    let shell = timeout(
+    let (shell, initial) = timeout(
         SETUP,
-        open_shell(&session, config.cols, config.rows, config.shell_integration),
+        open_shell(
+            &session,
+            config.cols,
+            config.rows,
+            config.shell_integration,
+            mode,
+        ),
     )
     .await
     .map_err(|_| "SSH shell setup timed out")??;
-    Ok((Arc::new(session), shell))
+    Ok((Arc::new(session), shell, initial))
 }
 
 async fn open_shell(
@@ -244,7 +267,8 @@ async fn open_shell(
     cols: u32,
     rows: u32,
     integration: bool,
-) -> Outcome<Stream> {
+    mode: Option<PersistentShell>,
+) -> Outcome<(Stream, Vec<u8>)> {
     let mut shell = session
         .channel_open_session()
         .await
@@ -254,6 +278,10 @@ async fn open_shell(
         .await
         .map_err(|_| "PTY request failed")?;
     accepted(&mut shell).await?;
+    if let Some(mode) = mode {
+        let initial = persistent::open(session, &mut shell, mode).await?;
+        return Ok((shell, initial));
+    }
     if integration {
         shell.exec(true, include_str!("bash.txt")).await
     } else {
@@ -261,14 +289,23 @@ async fn open_shell(
     }
     .map_err(|_| "Shell request failed")?;
     accepted(&mut shell).await?;
-    Ok(shell)
+    Ok((shell, Vec::new()))
 }
 
 async fn serve(
     config: Config,
+    mode: Option<PersistentShell>,
     commands: &mut queue::Receiver<Command>,
     events: Events,
 ) -> Outcome<()> {
+    if matches!(mode, Some(PersistentShell::Attach(_)))
+        && config
+            .known_fingerprint
+            .as_deref()
+            .is_none_or(str::is_empty)
+    {
+        return Err("Reattaching requires a known host key for this server.");
+    }
     let (trust, choice) = oneshot::channel();
     let mut trust = Some(trust);
     let prompted = Arc::new(AtomicBool::new(false));
@@ -283,9 +320,9 @@ async fn serve(
         events: events.clone(),
         forwards: forwards.clone(),
     };
-    let opening = open(config, verifier);
+    let opening = open(config, verifier, mode);
     tokio::pin!(opening);
-    let (transport, mut shell) = loop {
+    let (transport, mut shell, initial) = loop {
         tokio::select! {
             ready=&mut opening=>break ready?,
             next=commands.recv()=> match next {
@@ -300,6 +337,10 @@ async fn serve(
     events
         .send(Event::Connected)
         .map_err(|_| "Session closed")?;
+    if !initial.is_empty() {
+        events.send(Event::Data(initial))?;
+    }
+    let directory = mode.map(|mode| persistent::follow(transport.clone(), events.clone(), mode));
     let mut files = files::Manager::new(transport.clone(), events.clone(), pinned);
     let mut tunnels = tunnels::Manager::new(transport.clone(), events.clone(), forwards);
     // Separate lifetime from the transport used to drain outstanding file transfers.
@@ -337,6 +378,12 @@ async fn serve(
         }
     };
     drop(live);
+    if let Some(directory) = directory {
+        directory.abort();
+        // Close only this PTY. Never inject detach keystrokes or send a
+        // session-wide detach command that could affect another client.
+        let _ = timeout(Duration::from_secs(1), shell.close()).await;
+    }
     monitor.set_enabled(false);
     tokio::join!(tunnels.shutdown(), files.stop());
     let _ = timeout(

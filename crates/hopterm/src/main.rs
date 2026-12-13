@@ -12,6 +12,8 @@ mod launch;
 mod linux_drag;
 mod metrics;
 mod model;
+mod relay;
+mod resume;
 mod session;
 mod smoke;
 mod startup;
@@ -72,6 +74,7 @@ fn main() -> eframe::Result {
 struct App {
     store: Option<Store>,
     listener: Option<startup::Listener>,
+    recovery: resume::Recovery,
     #[cfg(windows)]
     explorer_status: Option<Result<bool>>,
     journal: Option<uploads::Journal>,
@@ -116,8 +119,7 @@ impl App {
                 app.smoke = Some(probe);
             } else {
                 app.listener = config.and_then(|d| startup::Listener::new(d, ctx.clone()));
-                app.local_at(ctx, cwd);
-                app.offer_recovery();
+                app.offer_layout(ctx, cwd);
             }
         }
         app
@@ -183,6 +185,7 @@ impl App {
             sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
             listener: None,
+            recovery: resume::Recovery::open(dir.as_deref().filter(|_| fatal.is_none())),
             #[cfg(windows)]
             explorer_status: None,
             journal,
@@ -321,7 +324,7 @@ impl App {
         }
     }
     fn request_close(&mut self, i: usize, ctx: &Context) {
-        if self.tabs[i].state == State::Closed {
+        if self.tabs[i].state == State::Closed && self.tabs[i].shell_id.is_none() {
             self.close_tab(i, ctx)
         } else {
             self.dialog = Some(Dialog::Close(i));
@@ -391,6 +394,40 @@ impl App {
         p.address.normalize()?;
         let a = &p.address;
         let key = self.work.trust.get(&a.endpoint()).cloned();
+        let prior = self
+            .tabs
+            .iter()
+            .find(|t| e.reconnect == Some(t.id) && t.state == State::Closed);
+        let folder = prior
+            .filter(|t| t.title() == a.target() && key.is_some() && t.key == key)
+            .and_then(Tab::pinned_folder);
+        let shell =
+            if let Some((tab, token)) = prior.and_then(|t| t.shell_id.map(|token| (t, token))) {
+                if !e.save
+                    || tab.title() != a.target()
+                    || key.is_none()
+                    || tab.key != key
+                    || !self
+                        .work
+                        .hosts
+                        .iter()
+                        .any(|saved| saved.id == p.id && saved.address.target() == a.target())
+                {
+                    return Err("Saved host or trusted key changed. Open a new session instead.");
+                }
+                Some(hopterm_ssh::PersistentShell::Attach(token))
+            } else if e.keep_shell {
+                if !e.save {
+                    return Err("Save the connection profile to keep a remote shell.");
+                }
+                if self.tabs.len() >= 32 {
+                    return Err("Close a tab before adding a persistent shell.");
+                }
+                self.recovery.can_start()?;
+                Some(hopterm_ssh::PersistentShell::Create(uuid::Uuid::new_v4()))
+            } else {
+                None
+            };
         let mut pending = None;
         let auth = match a.method {
             Method::Agent => Auth::Agent,
@@ -447,7 +484,13 @@ impl App {
             }
             self.save_profile(updated)?;
         }
-        let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending);
+        if let (Some(hopterm_ssh::PersistentShell::Create(token)), Some(fingerprint)) =
+            (shell, key.as_ref())
+        {
+            self.reserve_shell(&p, fingerprint, token)?;
+        }
+        let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending, shell);
+        fresh.restore_folder = folder;
         fresh.show_recovery = e.show_recovery;
         if let Some(i) = self.tabs.iter().position(|old| {
             e.reconnect == Some(old.id)
@@ -497,6 +540,13 @@ impl App {
             }
             if allowed {
                 self.tabs[i].key = Some(fingerprint);
+                if self.tabs[i].shell_id.is_some()
+                    && let Err(reason) = self.enable_layout()
+                {
+                    self.tabs[i].key = None;
+                    self.tell(reason);
+                    allowed = false;
+                }
             }
         } else if accept {
             self.tell("Server key differs from saved identity. Authentication refused.")
@@ -608,7 +658,17 @@ impl App {
             let t = &mut self.tabs[i];
             t.poll(ctx);
 
-            if t.connected_now {
+            let authenticated = t.connected_now;
+            for id in std::mem::take(&mut t.files.refresh_targets) {
+                if let Some(target) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id && t.state == State::Live)
+                {
+                    target.refresh();
+                }
+            }
+            if authenticated {
                 self.authenticated(i);
             }
         }
@@ -702,6 +762,10 @@ impl eframe::App for App {
         if !ctx.input(|i| i.viewport().close_requested()) {
             self.poll_launches(ctx);
         }
+        self.remember_layout(
+            ctx,
+            self.quit || ctx.input(|i| i.viewport().close_requested()),
+        );
         if let Some((message, _)) = &self.notice {
             egui::Area::new(egui::Id::new("notice"))
                 .order(egui::Order::Foreground)

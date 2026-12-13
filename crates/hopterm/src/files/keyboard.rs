@@ -25,6 +25,7 @@ pub(super) enum Action {
     Rename,
     Upload,
     Download,
+    Relay,
     Options,
 }
 
@@ -57,6 +58,7 @@ pub(super) fn read(ui: &Ui, editing: bool) -> Option<Action> {
                 Key::Period if m.command && m.shift => Action::Hidden,
                 Key::U if m.command && !m.shift => Action::Upload,
                 Key::D if m.command && !m.shift => Action::Download,
+                Key::S if m.command && m.shift => Action::Relay,
                 _ if m.command => return None,
                 Key::ArrowUp
                 | Key::ArrowDown

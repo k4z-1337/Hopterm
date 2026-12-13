@@ -363,10 +363,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlinks_are_ignored_and_native_bytes_round_trip() {
-        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        let target = dir.join(OsString::from_vec(vec![b'a', 0xff]));
+        // APFS requires a Unicode filename. Exercise non-UTF-8 paths on
+        // filesystems that accept them and retain link checks on macOS.
+        #[cfg(target_os = "linux")]
+        let target = {
+            use std::os::unix::ffi::OsStringExt;
+            dir.join(OsString::from_vec(vec![b'a', 0xff]))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let target = dir.join("本地 文件");
         fs::create_dir(&target).unwrap();
         let alias = dir.join("alias");
         symlink(&target, &alias).unwrap();

@@ -27,6 +27,8 @@ pub enum Dialog {
     Close(usize),
     Quit,
     Transfers,
+    Resume,
+    Relay(Box<crate::relay::Review>),
     Tunnels(u64),
     Import(Box<crate::import::Import>),
     Recover(Option<Uuid>),
@@ -49,6 +51,7 @@ pub struct Editor {
     first: bool,
     pub pass: Secret,
     pub save: bool,
+    pub keep_shell: bool,
     pub remember: Remember,
     pub message: String,
     original: Address,
@@ -64,6 +67,7 @@ impl Editor {
             original_login: profile.credential.as_ref().map(|c| c.id),
             reconnect: None,
             show_recovery: false,
+            keep_shell: false,
             first: true,
             path,
             profile,
@@ -197,6 +201,8 @@ impl App {
                         Dialog::Transfers
                             | Dialog::Recover(_)
                             | Dialog::Tunnels(_)
+                            | Dialog::Resume
+                            | Dialog::Relay(_)
                             | Dialog::Import(_)
                     ) {
                         595.
@@ -204,7 +210,11 @@ impl App {
                         454.
                     },
                 );
-                ui.spacing_mut().item_spacing.y = 8.;
+                ui.spacing_mut().item_spacing.y = if ctx.content_rect().height() < 650. {
+                    5.
+                } else {
+                    8.
+                };
                 // Recompute available height on every pass. A shorter previous dialog
                 // must not cap the viewport when options reveal additional fields.
                 let height = (ctx.content_rect().height() - 72.).max(200.);
@@ -400,6 +410,13 @@ impl App {
                 let t = &self.tabs[*i];
                 ui.heading("Close this tab?");
                 ui.label(t.title());
+                if let Some(id) = t.shell_id {
+                    warn(
+                        ui,
+                        "Removing this tab forgets its shortcut. To resume later, quit HopTerm with the tab open. Type exit in the shell to end it on the server.",
+                    );
+                    ui.monospace(format!("tmux -L hopterm-{} attach", id.simple()));
+                }
                 if t.tunnels.count() > 0 {
                     warn(
                         ui,
@@ -408,6 +425,17 @@ impl App {
                 }
                 if t.files.count() != 0 {
                     warn(ui, "Pending transfers in this tab will be interrupted.")
+                }
+                if self
+                    .tabs
+                    .iter()
+                    .flat_map(|source| &source.files.jobs)
+                    .any(|j| !j.done && j.destination.as_ref().is_some_and(|to| to.tab == t.id))
+                {
+                    warn(
+                        ui,
+                        "Another tab is copying files here. Closing this tab interrupts the copy.",
+                    );
                 }
                 if t.files.jobs.iter().any(|j| !j.done && j.token.is_some()) {
                     ui.label("Open Transfers to continue individual uploads after reconnecting.");
@@ -426,6 +454,15 @@ impl App {
             }
             Dialog::Quit => {
                 ui.heading("Disconnect and quit?");
+                if self.recovery.enabled() {
+                    self.remember_layout(ui.ctx(), true);
+                }
+                if let Some(reason) = self.recovery.issue() {
+                    warn(ui, reason);
+                    warn(ui, "The latest layout may be missing on restart.");
+                } else if self.tabs.iter().any(|t| t.shell_id.is_some()) {
+                    ui.label("Persistent shells can stay on their servers. Reattaching requires the original saved host and trusted key.");
+                }
                 if self.sync.pending() {
                     warn(
                         ui,
@@ -591,6 +628,20 @@ impl App {
                 .inner
             }
             Dialog::Transfers => self.transfers(ui),
+            Dialog::Relay(review) => {
+                if review.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Resume => {
+                if self.workspace_panel(ui) {
+                    self.dialog.take().map_or(Action::Close, Action::Show)
+                } else {
+                    Action::Stay
+                }
+            }
             Dialog::Import(import) => {
                 if import.show(ui, self) {
                     Action::Close
@@ -737,7 +788,25 @@ impl App {
             &mut a.monitor,
             "Monitor Linux CPU, memory, disk and network",
         );
-        check(ui, &mut e.save, "Save connection profile");
+        let attaching = self
+            .tabs
+            .iter()
+            .any(|t| e.reconnect == Some(t.id) && t.shell_id.is_some());
+        if attaching {
+            ui.strong("Reattach existing tmux shell");
+            ui.weak("A fresh login is available separately from the closed tab.");
+        } else {
+            check(ui, &mut e.save, "Save connection profile");
+            if e.save {
+                check(ui, &mut e.keep_shell, "Keep shell running on server (tmux)")
+                    .on_hover_text("For this connection only. The server needs tmux and must allow SSH command channels.");
+                if e.keep_shell {
+                    ui.weak("Enables local workspace recovery. Type exit to end the remote shell.");
+                }
+            } else {
+                e.keep_shell = false;
+            }
+        }
         if e.save {
             ui.horizontal(|ui| {
                 ui.add(
@@ -777,7 +846,11 @@ impl App {
                     Err(s) => e.message = s.into(),
                 }
             }
-            if e.save && action_button(ui, "Save only", Icon::Save).clicked() {
+            if e.save
+                && !attaching
+                && !e.keep_shell
+                && action_button(ui, "Save only", Icon::Save).clicked()
+            {
                 let mut p = e.profile.clone();
                 match e
                     .check_login(&self.work)
@@ -962,8 +1035,10 @@ impl App {
             ui.horizontal_wrapped(|ui| self.explorer_settings(ui));
             rule(ui);
         }
+        self.recovery_setting(ui);
+        rule(ui);
         ui.strong("Master key");
-        ui.weak("Optional and recommended for saving passwords. You can also use your system keychain or enter a password each time.");
+        ui.weak("Optional. You can also use the system keychain or enter a password each time.");
         ui.horizontal_wrapped(|ui| {
             if self.unlocked {
                 if action_button(ui, "Lock vault", Icon::Lock).clicked() {
@@ -1072,9 +1147,18 @@ impl App {
                         super::session::Direction::Upload => "Upload",
                         super::session::Direction::Download => "Download",
                         super::session::Direction::Stage => "Copy",
+                        super::session::Direction::Relay => "Server copy",
                     });
                     ui.add_sized([170., 20.], Label::new(j.name()).truncate())
-                        .on_hover_text(format!("{}\n{}", j.remote, j.local.display()));
+                        .on_hover_text(if let Some(to) = &j.destination {
+                            format!("{}\n→ {}  ·  {}", j.remote, to.title, to.path)
+                        } else {
+                            format!("{}\n{}", j.remote, j.local.display())
+                        });
+                    if let Some(to) = &j.destination {
+                        ui.add(Label::new(format!("→ #{}", to.tab)).truncate())
+                            .on_hover_text(&to.title);
+                    }
                     if !j.done && j.checking_partial {
                         ui.weak("Checking partial…");
                     } else {
@@ -1096,6 +1180,7 @@ impl App {
                                 next = Some(Dialog::Recover(None));
                             }
                         } else if j.token.is_none()
+                            && j.destination.is_none()
                             && t.state == State::Live
                             && action_button(ui, "Retry…", Icon::Refresh).clicked()
                         {
@@ -1109,7 +1194,10 @@ impl App {
                                 .truncate(),
                         )
                         .on_hover_text(reason);
-                    } else if j.direction != super::session::Direction::Upload {
+                    } else if matches!(
+                        j.direction,
+                        super::session::Direction::Download | super::session::Direction::Stage
+                    ) {
                         if action_button(ui, "Copy file", Icon::Copy).clicked()
                             && let Some(files::Request::Notice(n)) = files::copy_local(&j.local)
                         {

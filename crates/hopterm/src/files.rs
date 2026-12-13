@@ -52,6 +52,7 @@ pub enum Request {
     Notice(String),
     Transfers,
     Manage(Option<String>),
+    Relay(Vec<String>),
 }
 fn offer(
     t: &Tab,
@@ -656,6 +657,9 @@ pub fn panel(
                 request = Some(Request::Manage(f.selected.clone()))
             }
             Action::Download if ready => download = true,
+            Action::Relay if ready && !f.selection.is_empty() => {
+                request = Some(Request::Relay(f.selection.iter().cloned().collect()));
+            }
             Action::Enter | Action::Open if ready => {
                 if f.selection.len() == 1
                     && let Some(name) = &f.selected
@@ -932,6 +936,18 @@ pub fn panel(
             if option(ui, ready, "Paste files", "Ctrl+V") {
                 paste = true;
             }
+            if option(
+                ui,
+                can_download,
+                "Copy to server…",
+                if cfg!(target_os = "macos") {
+                    "Cmd+Shift+S"
+                } else {
+                    "Ctrl+Shift+S"
+                },
+            ) {
+                request = Some(Request::Relay(f.selection.iter().cloned().collect()));
+            }
             if option(ui, can_download, "Download…", "Ctrl+D") {
                 download = true;
             }
@@ -1149,6 +1165,23 @@ pub fn panel(
                                             Some(Selection::One(e.name.clone(), Modifiers::NONE));
                                     }
                                     download = true;
+                                    ui.close();
+                                }
+                                if menu_item(
+                                    ui,
+                                    !e.is_link && !e.is_dir,
+                                    "Copy to server…",
+                                    "",
+                                    "host",
+                                )
+                                .clicked()
+                                {
+                                    let names = if picked {
+                                        f.selection.iter().cloned().collect()
+                                    } else {
+                                        vec![e.name.clone()]
+                                    };
+                                    request = Some(Request::Relay(names));
                                     ui.close();
                                 }
                                 if menu_item(ui, true, "Copy file", "", "file").clicked() {

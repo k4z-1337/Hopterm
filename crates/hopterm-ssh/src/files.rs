@@ -23,6 +23,8 @@ use tokio::{
 };
 
 mod copy;
+mod relay;
+pub use relay::{Relay, copy_between};
 const MAX_ITEMS: usize = 50_000;
 const SFTP_UNAVAILABLE: &str = "SFTP is unavailable for this session";
 const SFTP_FAILED: &str = "SFTP communication failed";
@@ -56,6 +58,7 @@ pub(crate) struct Manager {
     shared: Arc<Shared>,
     tasks: JoinSet<()>,
     pending: HashMap<u64, Weak<Stop>>,
+    receiving: Vec<Weak<Stop>>,
 }
 struct Shared {
     transport: Transport,
@@ -90,7 +93,10 @@ impl Shared {
 
     // Serialize channel setup only. Reopen a failed subsystem for the next
     // request on this same pinned SSH transport. Never replay an operation.
-    async fn with_sftp<T>(&self, operation: impl AsyncFnOnce(&Sftp) -> Outcome<T>) -> Outcome<T> {
+    async fn with_sftp<T>(
+        &self,
+        operation: impl AsyncFnOnce(&Arc<Sftp>) -> Outcome<T>,
+    ) -> Outcome<T> {
         let active = {
             let mut slot = self.channel.lock().await;
             if let Some(ready) = slot.as_ref() {
@@ -201,6 +207,7 @@ impl Manager {
             }),
             tasks: JoinSet::new(),
             pending: HashMap::new(),
+            receiving: Vec::new(),
         }
     }
 
@@ -209,6 +216,10 @@ impl Manager {
         self.pending.retain(|_, flag| flag.strong_count() > 0);
         let shared = self.shared.clone();
         let (id, operation, local, remote) = match command {
+            Command::Relay(relay) => {
+                self.relay(*relay);
+                return;
+            }
             Command::Cancel(id) => {
                 if let Some(flag) = self.pending.get(&id).and_then(Weak::upgrade) {
                     flag.cancelled.store(true, Ordering::Release);
@@ -260,34 +271,46 @@ impl Manager {
             ),
             _ => return,
         };
+        let Some(mut job) = self.begin(id, Arc::new(Stop::default())) else {
+            return;
+        };
+        self.tasks.spawn(async move {
+            let result = job.run(&shared, operation, local, remote).await;
+            job.finish(result);
+        });
+    }
+
+    fn begin(&mut self, id: u64, stop: Arc<Stop>) -> Option<Progress> {
         if self.pending.contains_key(&id) {
-            let _ = shared
+            let _ = self
+                .shared
                 .events
                 .send(Event::Error("Duplicate transfer ID".into()));
-            return;
+            return None;
         }
-        let stop = Arc::new(Stop::default());
         self.pending.insert(id, Arc::downgrade(&stop));
         // Own the completion guard before spawning, including for queued
         // transfers which may never get a first poll during shutdown.
-        let mut job = Progress {
+        let job = Progress {
             id,
             stop,
             bytes: 0,
-            events: shared.events.clone(),
+            events: self.shared.events.clone(),
             last: Instant::now(),
             finished: false,
         };
         job.report(false, None);
-        self.tasks.spawn(async move {
-            let result = job.run(&shared, operation, local, remote).await;
-            job.finished = true;
-            job.report(true, result.err());
-        });
+        Some(job)
     }
 
     pub(crate) async fn stop(&mut self) {
-        for flag in self.pending.values().filter_map(Weak::upgrade) {
+        self.shared.events.relays.close();
+        for flag in self
+            .pending
+            .values()
+            .chain(&self.receiving)
+            .filter_map(Weak::upgrade)
+        {
             flag.interrupted.store(true, Ordering::Release);
         }
         // Give healthy channels a chance to close handles and remove staging
@@ -323,6 +346,11 @@ impl Drop for Progress {
     }
 }
 impl Progress {
+    fn finish(mut self, result: Outcome<()>) {
+        self.finished = true;
+        self.report(true, result.err());
+    }
+
     fn report(&self, done: bool, reason: Option<&str>) {
         let _ = self.events.send(Event::Transfer {
             id: self.id,
@@ -331,14 +359,21 @@ impl Progress {
             error: reason.map(str::to_owned),
         });
     }
+}
+impl Stop {
     fn check(&self) -> Outcome<()> {
-        if self.stop.cancelled.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire) {
             Err(CANCELLED)
-        } else if self.stop.interrupted.load(Ordering::Acquire) {
+        } else if self.interrupted.load(Ordering::Acquire) {
             Err(INTERRUPTED)
         } else {
             Ok(())
         }
+    }
+}
+impl Progress {
+    fn check(&self) -> Outcome<()> {
+        self.stop.check()
     }
     fn count(&mut self, n: u64) {
         // Wake the UI on the first acknowledged chunk, even if a fast transfer

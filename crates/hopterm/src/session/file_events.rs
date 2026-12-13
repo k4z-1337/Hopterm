@@ -282,6 +282,11 @@ fn navigation_skips_links_and_extends_visible_ranges_without_typing_in_the_shell
         panic!("expected rename")
     };
     assert_eq!(name, "c.txt");
+    let Some(files::Request::Relay(names)) = ui.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT)
+    else {
+        panic!("expected server copy")
+    };
+    assert_eq!(names, ["c.txt"]);
     ui.key(Key::Home, Modifiers::NONE);
     assert_eq!(ui.tab.files.selected.as_deref(), Some("logs"));
     ui.key(Key::Escape, Modifiers::NONE);

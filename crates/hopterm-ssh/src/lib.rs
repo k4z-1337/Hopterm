@@ -7,9 +7,12 @@ mod backup;
 mod connection;
 mod files;
 mod monitor;
+mod persistent;
 mod tunnels;
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
-pub use connection::connect;
+pub use connection::{connect, connect_persistent};
+pub use files::copy_between;
+pub use persistent::PersistentShell;
 pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 
 /// Cancellation receipt for a resumable upload whose verified staging file
@@ -29,10 +32,16 @@ struct Waker {
 struct Events {
     tx: mpsc::SyncSender<Event>,
     waker: Arc<Mutex<Waker>>,
+    relays: Arc<tokio::sync::Semaphore>,
 }
 
 impl Events {
     fn send(&self, event: Event) -> Outcome<()> {
+        match &event {
+            Event::Connected => self.relays.add_permits(128),
+            Event::Closed => self.relays.close(),
+            _ => {}
+        }
         // A peer may trigger repeated per-connection warnings. These are
         // advisory, so they must never stall the SSH dispatch thread.
         if matches!(
@@ -90,6 +99,7 @@ pub struct Session {
     pub tx: mpsc::Sender<Command>,
     pub rx: mpsc::Receiver<Event>,
     waker: Arc<Mutex<Waker>>,
+    relays: Arc<tokio::sync::Semaphore>,
 }
 
 impl Session {
@@ -97,11 +107,22 @@ impl Session {
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::sync_channel(256);
         let waker = Arc::default();
+        let relays = Arc::new(tokio::sync::Semaphore::new(0));
         let sender = Events {
             tx: events,
             waker: Arc::clone(&waker),
+            relays: relays.clone(),
         };
-        (Self { tx, rx, waker }, commands, sender)
+        (
+            Self {
+                tx,
+                rx,
+                waker,
+                relays,
+            },
+            commands,
+            sender,
+        )
     }
 
     /// Install or replace the notification used to wake an event-driven UI.
@@ -135,6 +156,8 @@ pub enum Command {
         spec: TunnelSpec,
     },
     StopTunnel(u64),
+    #[doc(hidden)]
+    Relay(Box<files::Relay>),
     Backup(BackupRequest),
     List(String),
     /// Create a new remote directory. The parent must already exist.
@@ -178,6 +201,8 @@ pub enum Event {
         algorithm: String,
     },
     Connected,
+    /// Current pane's directory from the authenticated tmux session.
+    PersistentDirectory(String),
     Tunnel {
         id: u64,
         state: TunnelState,

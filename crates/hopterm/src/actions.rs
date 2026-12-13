@@ -8,6 +8,7 @@ pub enum CommandId {
     New,
     Local,
     LocalFolder,
+    Resume,
     Import,
     Duplicate,
     Reconnect,
@@ -37,6 +38,7 @@ const SESSION: &[(Cmd, &str, &str)] = &[
     (Cmd::New, "New SSH connection…", "Ctrl+Shift+N"),
     (Cmd::Local, "Local terminal", "Ctrl+Shift+T"),
     (Cmd::LocalFolder, "Open local folder…", "Ctrl+Shift+O"),
+    (Cmd::Resume, "Resume workspace…", ""),
     (Cmd::Import, "Import SSH hosts…", ""),
     (Cmd::Duplicate, "Duplicate session", ""),
     (Cmd::Reconnect, "Reconnect", ""),
@@ -83,7 +85,7 @@ impl CommandId {
             Cmd::Settings => "settings",
             Cmd::Split => "split",
             Cmd::Sidebar => "sidebar",
-            Cmd::Reconnect => "refresh",
+            Cmd::Reconnect | Cmd::Resume => "refresh",
             Cmd::Close => "close",
             Cmd::Theme => "sun",
             Cmd::Monitor => "signal",
@@ -226,6 +228,7 @@ impl App {
             Cmd::Duplicate => self.duplicate(self.active, ctx),
             Cmd::Reconnect => self.reconnect(self.active, ctx),
             Cmd::Local => self.local(ctx),
+            Cmd::Resume => self.dialog = Some(Dialog::Resume),
             Cmd::Import => self.dialog = Some(Dialog::Import(Box::default())),
             Cmd::LocalFolder => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -329,7 +332,7 @@ impl App {
             }
         }
     }
-    fn duplicate(&mut self, index: usize, ctx: &Context) {
+    pub(super) fn duplicate(&mut self, index: usize, ctx: &Context) {
         if let Some(p) = self.tabs[index].profile.clone() {
             self.reopen_session(p, None);
         } else {

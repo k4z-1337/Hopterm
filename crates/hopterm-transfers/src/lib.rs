@@ -190,6 +190,11 @@ pub struct PendingUpload {
 }
 
 impl PendingUpload {
+    /// A folder switch invalidates the original view, even after a return visit.
+    pub fn is_current(&self, active: &Explorer) -> bool {
+        Arc::ptr_eq(&self.view, &active.shown)
+    }
+
     pub fn destination(&self) -> &Destination {
         &self.target
     }
@@ -201,7 +206,7 @@ impl PendingUpload {
         focus: Focus,
         offer: Offer,
     ) -> Result<UploadPlan, Rejected> {
-        if !Arc::ptr_eq(&self.view, &active.shown) {
+        if !self.is_current(active) {
             return Err(Rejected::StaleDestination);
         }
         if self.paste && focus != Focus::Files {

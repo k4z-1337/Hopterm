@@ -459,3 +459,115 @@ fn tunnels_are_bound_to_the_selected_tab_at_minimum_size() {
     h.activate("Cancel");
     assert!(h.app.dialog.is_none());
 }
+
+fn arrange_resume(h: &mut Harness) {
+    h.app.tabs[0].shell_id = Some(uuid::Uuid::new_v4());
+    for (n, tab) in h.app.tabs.iter_mut().enumerate() {
+        let p = tab.profile.as_mut().unwrap();
+        p.address.method = Method::Password;
+        p.address.host = format!("sample-{n}.invalid");
+        let hash = format!("SHA256:{}", "A".repeat(43));
+        tab.key = Some(hash.clone());
+        h.app.work.trust.insert(p.address.endpoint(), hash);
+        h.app.work.hosts.push(p.clone());
+    }
+    h.app.files = true;
+    h.app.split = Some(1);
+    h.app.other_first = true;
+    h.app.tabs[0].restore_folder = Some("/home/test/logs".into());
+    h.app.persist().unwrap();
+    h.app.enable_layout().unwrap();
+}
+
+fn reopen_resume(h: &mut Harness) {
+    let old = std::mem::replace(&mut h.app, App::open(&h.ctx, None));
+    drop(old);
+    h.app = App::open(&h.ctx, Some(h.dir.path().to_owned()));
+    assert!(h.app.fatal.is_none());
+    h.app.offer_layout(&h.ctx, None);
+}
+
+#[test]
+fn reopening_preserves_split_and_requires_auth_without_replaying_or_starting_tunnels() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    arrange_resume(&mut h);
+    let token = h.app.tabs[0].shell_id;
+    let bytes = std::fs::read_to_string(h.dir.path().join("resume-v1.json")).unwrap();
+    assert!(!bytes.contains("credential") && !bytes.contains("password"));
+    reopen_resume(&mut h);
+    assert!(matches!(h.app.dialog, Some(Dialog::Resume)));
+    assert!(h.app.tabs.iter().all(|t| t.profile.is_none()));
+    h.button("Check & reattach");
+    h.button("Fresh SSH login");
+    h.activate("Resume workspace");
+    assert!(h.app.dialog.is_none());
+    assert_eq!(
+        (h.app.active, h.app.split, h.app.other_first),
+        (0, Some(1), true)
+    );
+    assert_eq!(h.app.tabs.len(), 2);
+    assert!(
+        h.app
+            .tabs
+            .iter()
+            .all(|t| t.state == State::Closed && t.tunnels.count() == 0)
+    );
+    assert!(
+        h.app
+            .tabs
+            .iter()
+            .all(|t| t.terminal.visible_text().trim().is_empty())
+    );
+    assert_eq!(h.app.tabs[0].shell_id, token);
+    assert_eq!(
+        h.app.tabs[0].pinned_folder().as_deref(),
+        Some("/home/test/logs")
+    );
+    h.app.request_close(0, &h.ctx);
+    assert!(matches!(h.app.dialog, Some(Dialog::Close(0))));
+    h.activate("Cancel");
+    h.app.reconnect(0, &h.ctx);
+    assert!(matches!(h.app.dialog, Some(Dialog::Editor(_))));
+}
+
+#[test]
+fn later_preserves_the_file_and_fresh_requires_confirmation_for_tmux() {
+    let mut h = Harness::new();
+    arrange_resume(&mut h);
+    let filename = h.dir.path().join("resume-v1.json");
+    let before = std::fs::read(&filename).unwrap();
+    reopen_resume(&mut h);
+    h.activate("Later");
+    assert!(h.app.dialog.is_none());
+    h.app.remember_layout(&h.ctx, true);
+    assert_eq!(std::fs::read(&filename).unwrap(), before);
+    h.app.run(actions::CommandId::Resume, &h.ctx);
+    h.activate("Start fresh");
+    assert_eq!(std::fs::read(&filename).unwrap(), before);
+    h.activate("Forget layout");
+    assert!(h.app.dialog.is_none());
+    assert_ne!(std::fs::read(&filename).unwrap(), before);
+    reopen_resume(&mut h);
+    assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn changed_key_skips_old_session_and_missing_password_leaves_recovery_off() {
+    let mut h = Harness::new();
+    let mut editor = Editor::new(h.app.tabs[0].profile.clone().unwrap());
+    editor.profile.address.method = Method::Password;
+    editor.keep_shell = true;
+    assert!(h.app.connect(&mut editor).is_err());
+    assert!(!h.app.recovery.enabled());
+    arrange_resume(&mut h);
+    h.app.work.trust.remove("[sample-0.invalid]:22");
+    h.app.persist().unwrap();
+    reopen_resume(&mut h);
+    h.button("Unavailable");
+    h.activate("Resume workspace");
+    assert_eq!(h.app.tabs.len(), 1);
+    assert_eq!(h.app.tabs[0].name, "test-2");
+    assert_eq!(h.app.tabs[0].shell_id, None);
+    assert!(h.app.split.is_none());
+}
