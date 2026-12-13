@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "arboard",
  "base64ct",

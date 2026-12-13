@@ -27,6 +27,9 @@ use std::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+// The gateway installer is compatible with this specific helper build.
+// Its package stays pinned across desktop releases.
+const GATEWAY_VERSION: &str = "1.6.2";
 const DAY: u64 = 24 * 3600;
 const SAVE_ERROR: &str =
     "Couldn’t save update preferences. Check the workspace folder permissions.";
@@ -443,6 +446,21 @@ impl Controller {
         })
         .inner
     }
+}
+
+/// The Linux gateway fetches the package itself. Verify only its signed
+/// manifest here, independently of the desktop OS and updater settings.
+pub(crate) fn gateway_package_hash() -> Result<String, &'static str> {
+    let agent = github::client();
+    let release = github::pinned_release(&agent, GATEWAY_VERSION)?;
+    github::signed_asset(
+        &agent,
+        &release,
+        GATEWAY_VERSION,
+        Target::LinuxDeb,
+        &AtomicBool::new(false),
+    )
+    .map(|(_, digest)| digest)
 }
 
 /// Fetch only this build's companion tools, even if a newer release exists.

@@ -1,9 +1,9 @@
 //! Linux, one paired peer. The nft transaction is the first mutation; only
 //! explicit disconnect removes it, even if setup or the key service failed.
-use crate::{Plan, Role};
+use crate::{Plan, Role, daemon::tool_command};
 use ipnet::Ipv4Net;
 use serde_json::Value;
-use std::{fs, net::Ipv4Addr, process::Command};
+use std::{fs, net::Ipv4Addr};
 
 const DEVICE: &str = "ht-vpn0";
 const TABLE: &str = "47214";
@@ -12,14 +12,10 @@ const TUNNEL: &str = "10842";
 const NFT: &str = "inet ht_vpn0";
 const CLIENT: &str = "10.203.74.2";
 const SUBNET: Ipv4Net = Ipv4Net::new_assert(Ipv4Addr::new(10, 203, 74, 0), 30);
-const TOOL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 pub(crate) const MARK: u32 = 0x4854;
 
 fn run(tool: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(tool)
-        .env_clear()
-        .env("PATH", TOOL_PATH)
-        .env("LC_ALL", "C")
+    let out = tool_command(tool)?
         .args(args)
         .output()
         .map_err(|e| format!("Could not run {tool}: {e}"))?;
@@ -359,9 +355,8 @@ mod tests {
     }
 
     fn check_ping(address: &str, expected: bool) {
-        let out = Command::new("ping")
-            .env_clear()
-            .env("PATH", TOOL_PATH)
+        let out = tool_command("ping")
+            .unwrap()
             .args(["-n", "-c", "1", "-W", "1", address])
             .output()
             .unwrap();

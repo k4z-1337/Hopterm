@@ -681,6 +681,11 @@ async def main():
                 args = args[4:]
             elif args[:2] == ["sudo", "-n"]:
                 args = args[2:]
+            elif args == ["/bin/sh", "-c", (gateway_scripts / "check.sh").read_text("utf8"), "hopterm-route"]:
+                if await process.stdin.read():
+                    return process.exit(126)
+                process.stdout.write(b"private\n" if gateway_mode is not None else b"legacy\n")
+                return process.exit(0)
             elif args == ["/bin/sh", "-c", (gateway_scripts / "check.sh").read_text("utf8"), "hopterm-check"]:
                 if await process.stdin.read() or "vpn-unexpected-input" in faults:
                     return process.exit(126)
@@ -692,17 +697,18 @@ async def main():
             else:
                 return process.exit(126)
             payload = await process.stdin.read()
-            if len(args) == 5 and args[-1] in ("keep", "forward"):
+            if len(args) == 6 and args[-2] in ("keep", "forward") and args[-1] == "a" * 64:
                 program = (gateway_scripts / "install.sh").read_text("utf8")
                 if args[:4] != ["/bin/bash", "-c", program, "hopterm-install"] or payload:
                     return process.exit(126)
                 if "vpn-install-refused" in faults:
                     process.stderr.write(b"fixture-diagnostic\x1b[2J")
                     return process.exit(126)
-                gateway_mode = args[-1]
+                gateway_mode = args[-2]
                 process.stdout.write(b"installed\n")
                 return process.exit(0)
-            if len(args) != 2 or args[0] != "/usr/bin/hopterm-vpn" or not args[1].startswith("gateway-"):
+            helper = "/usr/lib/hopterm/gateway/hopterm-vpn" if gateway_mode is not None else "/usr/bin/hopterm-vpn"
+            if len(args) != 2 or args[0] != helper or not args[1].startswith("gateway-"):
                 return process.exit(126)
             operation = args[1].removeprefix("gateway-")
             if operation not in ("identity", "start", "stop", "status"):
@@ -733,7 +739,8 @@ async def main():
             if workspace:
                 await workspace.handle(process)
             elif command and (command.startswith(("sudo -n /usr/bin/hopterm-vpn gateway-", "/usr/bin/sudo -k "))
-                              or command.endswith(" hopterm-check")):
+                              or command.startswith("sudo -n /usr/lib/hopterm/gateway/hopterm-vpn gateway-")
+                              or command.endswith((" hopterm-check", " hopterm-route"))):
                 await gateway(process)
             elif command and "/proc/uptime" in command and "echo HT1" in command:
                 await monitor(process)

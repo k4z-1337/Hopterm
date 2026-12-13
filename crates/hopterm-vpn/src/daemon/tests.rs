@@ -96,17 +96,59 @@ fn do_not_start_over_or_stop_an_unrelated_unit() {
 #[test]
 fn guard_is_a_fixed_command_scoped_to_one_validated_session() {
     let mut r = client(None);
+    let manual = Installation::select(Path::new(MANUAL_HELPER), |_| true).unwrap();
     assert_eq!(
-        r.guard_property().unwrap(),
+        r.guard_property(&manual).unwrap(),
         "--property=ExecStopPost=/usr/bin/hopterm-vpn internal-guard-pair-Abcdefghij1234567890"
     );
     assert_eq!(r.guarded_plan(&r.marker), Ok(&r.plan));
     assert!(r.guarded_plan("pair-Abcdefghij1234567891").is_err());
     for c in [" ", "%", "$", "/", "\n", ";"] {
         r.marker = format!("pair-Abcdefghij123456789{c}");
-        assert!(r.guard_property().is_err());
+        assert!(r.guard_property(&manual).is_err());
         assert!(r.guarded_plan(&r.marker).is_err());
     }
+}
+
+#[test]
+fn isolated_gateway_uses_its_own_guard_and_rosenpass_only() {
+    let layout =
+        Installation::select(Path::new(GATEWAY_HELPER), |p| !p.starts_with("/usr/local")).unwrap();
+    assert_eq!(layout.path, "/usr/lib/hopterm/gateway:/usr/sbin:/usr/bin");
+    for tool in ["wg", "systemctl", "systemd-run", "ip", "nft"] {
+        assert_eq!(layout.search_path(tool), layout.path);
+    }
+    assert_eq!(layout.search_path("rosenpass"), "/usr/lib/hopterm/gateway");
+    let mut gateway = client(None);
+    gateway.plan = gateway.plan.gateway();
+    assert_eq!(
+        gateway.guard_property(&layout).unwrap(),
+        "--property=ExecStopPost=/usr/lib/hopterm/gateway/hopterm-vpn internal-guard-pair-Abcdefghij1234567890"
+    );
+    for denied in env::split_paths(GATEWAY_PATH) {
+        assert!(Installation::select(Path::new(GATEWAY_HELPER), |p| p != denied).is_err());
+    }
+}
+
+#[test]
+fn manual_installation_omits_untrusted_local_directories() {
+    let manual = Installation::select(Path::new(MANUAL_HELPER), |p| {
+        matches!(p.to_str(), Some("/usr/bin" | "/usr/sbin"))
+    })
+    .unwrap();
+    assert_eq!(manual.path, "/usr/sbin:/usr/bin");
+    assert_eq!(manual.search_path("rosenpass"), manual.path);
+    let local = Installation::select(Path::new(MANUAL_HELPER), |_| true).unwrap();
+    assert!(local.search_path("rosenpass").contains("/usr/local/bin"));
+    assert!(Installation::select(Path::new(MANUAL_HELPER), |_| false).is_err());
+}
+
+#[test]
+fn tool_chain_rejects_relative_and_world_writable_ancestors() {
+    assert!(!trusted_directory(Path::new("usr/bin")));
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    assert!(!trusted_directory(dir.path()));
+    assert!(!trusted_executable(&dir.path().join("wg")));
 }
 
 #[test]

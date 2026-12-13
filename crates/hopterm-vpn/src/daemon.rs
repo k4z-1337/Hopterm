@@ -16,8 +16,9 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Write},
     os::unix::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,26 +28,141 @@ const STATE: &str = "/run/hopterm-vpn/session/record.json";
 const PEER_KEY: &str = "/run/hopterm-vpn/session/peer.pub";
 const UNIT: &str = "hopterm-vpn-rosenpass.service";
 const DEVICE: &str = "ht-vpn0";
-const HELPER: &str = "/usr/bin/hopterm-vpn";
+const MANUAL_HELPER: &str = "/usr/bin/hopterm-vpn";
+const GATEWAY_HELPER: &str = "/usr/lib/hopterm/gateway/hopterm-vpn";
+const GATEWAY_DIR: &str = "/usr/lib/hopterm/gateway";
+const GATEWAY_PATH: &str = "/usr/lib/hopterm/gateway:/usr/sbin:/usr/bin";
+
+struct Installation {
+    helper: &'static str,
+    path: String,
+}
+
+impl Installation {
+    fn select(executable: &Path, trusted: impl Fn(&Path) -> bool) -> Result<Self, String> {
+        if executable == Path::new(GATEWAY_HELPER) {
+            if !env::split_paths(GATEWAY_PATH).all(|dir| trusted(&dir)) {
+                return Err("Unsafe gateway installation directory".into());
+            }
+            return Ok(Self {
+                helper: GATEWAY_HELPER,
+                path: GATEWAY_PATH.into(),
+            });
+        }
+        // Older installations can keep administrator-installed tools. Never
+        // put an unsafe or missing directory in the transient service's PATH.
+        let dirs = [
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ];
+        let path = dirs
+            .into_iter()
+            .filter(|d| trusted(Path::new(d)))
+            .collect::<Vec<_>>();
+        if path.is_empty() {
+            return Err("No trusted system tool directories".into());
+        }
+        Ok(Self {
+            helper: MANUAL_HELPER,
+            path: path.join(":"),
+        })
+    }
+
+    fn search_path(&self, name: &str) -> &str {
+        if self.helper == GATEWAY_HELPER && name == "rosenpass" {
+            GATEWAY_DIR
+        } else {
+            &self.path
+        }
+    }
+}
+
+fn trusted_directory(dir: &Path) -> bool {
+    let mut prefix = PathBuf::new();
+    dir.is_absolute()
+        && dir.components().all(|part| {
+            prefix.push(part);
+            fs::symlink_metadata(&prefix)
+                .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+        })
+}
+
+fn trusted_executable(path: &Path) -> bool {
+    path.parent().is_some_and(trusted_directory)
+        && fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_file() && m.uid() == 0 && m.mode() & 0o6022 == 0 && m.mode() & 0o100 != 0
+        })
+}
+
+fn installation() -> Result<&'static Installation, String> {
+    static LAYOUT: OnceLock<Result<Installation, String>> = OnceLock::new();
+    LAYOUT
+        .get_or_init(|| {
+            let exe = env::current_exe()
+                .and_then(fs::canonicalize)
+                .map_err(|_| "Cannot identify the running VPN helper")?;
+            let layout = Installation::select(&exe, trusted_directory)?;
+            if exe == Path::new(layout.helper) && !trusted_executable(&exe) {
+                return Err("Unsafe VPN helper executable".into());
+            }
+            Ok(layout)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(crate) fn tool_path() -> Result<&'static str, String> {
+    Ok(&installation()?.path)
+}
 
 fn tool(name: &str) -> Result<PathBuf, String> {
-    let path = env::var_os("PATH").ok_or("Missing administrator PATH")?;
-    env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        // Never skip an untrusted first match. Rosenpass resolves wg by
-        // name inside its systemd service and must use the same executable.
-        .find(|path| path.exists())
-        .filter(|path| {
-            path.is_absolute()
-                && path.metadata().is_ok_and(|m| {
-                    m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.mode() & 0o111 != 0
-                })
-        })
-        .ok_or_else(|| format!("Install a root-owned copy of {name} in the administrator PATH"))
+    let layout = installation()?;
+    for directory in env::split_paths(layout.search_path(name)) {
+        let candidate = directory.join(name);
+        let meta = match fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(format!("Cannot inspect {name}")),
+            Ok(meta) => meta,
+        };
+        // Permit one root-owned system alias (e.g. /usr/sbin/ip -> ../bin/ip).
+        // Check the entire target path *before* resolving it. A writable
+        // intermediary could otherwise redirect a later lookup by Rosenpass.
+        let mut path = candidate;
+        if meta.is_symlink() && meta.uid() == 0 && directory != Path::new(GATEWAY_DIR) {
+            path = directory.join(fs::read_link(&path).map_err(|_| format!("Cannot read {name}"))?);
+        }
+        if !trusted_executable(&path) {
+            return Err(format!("Untrusted administrator tool: {name}"));
+        }
+        let resolved = fs::canonicalize(path).map_err(|_| format!("Cannot resolve {name}"))?;
+        if layout.helper == GATEWAY_HELPER
+            && !env::split_paths(layout.search_path(name)).any(|d| resolved.parent() == Some(&d))
+        {
+            return Err(format!("Unexpected gateway tool location: {name}"));
+        }
+        return Ok(resolved);
+    }
+    Err(format!(
+        "Install a root-owned copy of {name} in the administrator PATH"
+    ))
+}
+
+pub(crate) fn tool_command(name: &str) -> Result<Command, String> {
+    let mut cmd = Command::new(tool(name)?);
+    cmd.env_clear()
+        .env("PATH", tool_path()?)
+        .env("HOME", "/root")
+        .env("LANG", "C")
+        .env("LC_ALL", "C");
+    Ok(cmd)
 }
 
 fn command(name: &str) -> Result<Command, String> {
-    let mut cmd = Command::new(tool(name)?);
+    let mut cmd = tool_command(name)?;
     // Tool diagnostics, including any echoed key input, must not reach SSH,
     // the desktop, or the system journal.
     cmd.stdin(Stdio::null())
@@ -147,13 +263,13 @@ impl Record {
         format!("HopTerm-Rosenpass-{}", self.marker)
     }
 
-    fn guard_property(&self) -> Result<String, String> {
+    fn guard_property(&self, layout: &Installation) -> Result<String, String> {
         // systemd parses this as a command line. The fixed executable and
         // single restricted alphanumeric token never require shell quoting.
         self.check(self.plan.role)?;
         Ok(format!(
-            "--property=ExecStopPost={HELPER} internal-guard-{}",
-            self.marker
+            "--property=ExecStopPost={} internal-guard-{}",
+            layout.helper, self.marker
         ))
     }
 
@@ -250,7 +366,7 @@ impl Record {
     }
 
     fn exchange(&self) -> Result<(), String> {
-        let path = env::var("PATH").map_err(|_| "Missing administrator PATH")?;
+        let layout = installation()?;
         let result = command("systemd-run")?
             .args([
                 "--quiet",
@@ -265,8 +381,8 @@ impl Record {
                 "--property=StandardOutput=null",
                 "--property=StandardError=null",
             ])
-            .arg(self.guard_property()?)
-            .arg(format!("--setenv=PATH={path}"))
+            .arg(self.guard_property(layout)?)
+            .arg(format!("--setenv=PATH={}", layout.path))
             .arg(format!("--unit={UNIT}"))
             .arg(format!("--description={}", self.description()))
             .arg("--")
@@ -335,11 +451,10 @@ pub(crate) fn start(setup: Setup) -> Result<(), String> {
     if setup.plan.dns.is_some() {
         tool("resolvectl")?;
     }
-    if !fs::symlink_metadata(HELPER).is_ok_and(|m| {
-        m.is_file() && m.uid() == 0 && m.mode() & 0o6022 == 0 && m.mode() & 0o100 != 0
-    }) {
+    let helper = installation()?.helper;
+    if !trusted_executable(Path::new(helper)) {
         return Err(format!(
-            "Install a root-owned executable at {HELPER} for the VPN shutdown guard"
+            "Install a root-owned executable at {helper} for the VPN shutdown guard"
         ));
     }
     inspect(None)?;

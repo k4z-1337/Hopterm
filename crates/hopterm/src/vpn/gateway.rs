@@ -32,8 +32,55 @@ pub(super) fn failure(bytes: &[u8]) -> &'static str {
         b"error BUSY\n" => {
             "Another gateway operation is in progress. Check the gateway again when it finishes."
         }
-        b"error CONFLICT\n" => {
-            "An existing tool or system path failed verification. Setup will not replace it. See Setup & recovery."
+        b"error USR\n" => {
+            "Unsafe /usr. Setup requires a root-owned directory without links or group or public writes."
+        }
+        b"error BIN\n" => {
+            "Unsafe /usr/bin. Have the server administrator check its owner, permissions and links."
+        }
+        b"error SBIN\n" => {
+            "Unsafe /usr/sbin. Have the server administrator check its owner, permissions and links."
+        }
+        b"error LIB\n" => {
+            "Unsafe /usr/lib. Have the server administrator check its owner, permissions and links."
+        }
+        b"error HOPDIR\n" => {
+            "Setup cannot use /usr/lib/hopterm. Check its owner, permissions and links."
+        }
+        b"error GATEDIR\n" => {
+            "Setup cannot use /usr/lib/hopterm/gateway. Check its owner, permissions and links."
+        }
+        b"error HELPER_TYPE\n" => {
+            "Expected a regular executable at /usr/lib/hopterm/gateway/hopterm-vpn. Setup refused a link or unsafe file type."
+        }
+        b"error HELPER_PERMS\n" => {
+            "The private hopterm-vpn executable must be owned by root with mode 0755. Check /usr/lib/hopterm/gateway."
+        }
+        b"error HELPER_HASH\n" => {
+            "Could not verify /usr/lib/hopterm/gateway/hopterm-vpn against its recorded checksum. Inspect the private installation before retrying."
+        }
+        b"error STAMP_TYPE\n" | b"error STAMP_PERMS\n" | b"error STAMP_HASH\n" => {
+            "Invalid /usr/lib/hopterm/gateway/helper.sha256. Check its contents, root ownership and mode 0644."
+        }
+        b"error ROSE_TYPE\n" => {
+            "Unsafe file type or link at /usr/lib/hopterm/gateway/rosenpass. Setup left it untouched."
+        }
+        b"error ROSE_PERMS\n" => {
+            "The private Rosenpass executable must be owned by root with mode 0755. Check /usr/lib/hopterm/gateway."
+        }
+        b"error ROSE_HASH\n" => {
+            "Checksum mismatch for /usr/lib/hopterm/gateway/rosenpass. Inspect the private installation before retrying."
+        }
+        b"error TOOL_WG\n" => {
+            "The system WireGuard tool (wg) failed the ownership or permissions check."
+        }
+        b"error TOOL_IP\n" => "The system ip tool failed the ownership or permissions check.",
+        b"error TOOL_NFT\n" => "The system nft tool failed the ownership or permissions check.",
+        b"error TOOL_SYSTEMCTL\n" => {
+            "The systemctl executable failed the ownership or permissions check."
+        }
+        b"error TOOL_SYSTEMD-RUN\n" => {
+            "The systemd-run executable failed the ownership or permissions check."
         }
         b"error PACKAGES\n" => {
             "APT could not prepare the network tools. Check the Linux package sources, locks and available space."
@@ -106,7 +153,12 @@ impl Check {
             enable: false,
         })
     }
-    pub fn show(&mut self, ui: &mut Ui, admin: &mut Option<(Gateway, Secret)>) -> bool {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        admin: &mut Option<(Gateway, Secret)>,
+        consent: &mut bool,
+    ) -> bool {
         ui.strong(format!(
             "Set up {}   ·   {} x64",
             self.server.account, self.os
@@ -121,12 +173,17 @@ impl Check {
                 self.missing.join(", ")
             ));
         }
-        ui.label("Setup uses sudo, APT and checksum-verified downloads from GitHub. It may also install curl and CA certificates. Existing tools with different hashes are left untouched.");
+        ui.label("HopTerm installs its helper and Rosenpass in /usr/lib/hopterm/gateway. It leaves /usr/local and existing global tools alone. Setup uses sudo, signed package checksums, and APT for missing dependencies.");
         if !self.forwarding {
-            ui.checkbox(
-                &mut self.enable,
-                "Enable server-wide IPv4 forwarding until reboot",
-            );
+            if ui
+                .checkbox(
+                    &mut self.enable,
+                    "Enable server-wide IPv4 forwarding until reboot",
+                )
+                .changed()
+            {
+                *consent = false;
+            }
             ui.weak("Required to route traffic. This affects all interfaces and stays on after disconnect. Only enable it on a server with appropriate firewall rules.");
         }
         ui.weak("Firewall rules are unchanged. Allow inbound UDP 51820 and 51821 from your PC and forwarding for the VPN subnet.");
@@ -236,10 +293,32 @@ impl Panel {
     }
 
     pub(super) fn install(&mut self, app: &App, check: Check) -> Result<(), String> {
+        check.server.current(app)?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = if cfg!(test) {
+                Err("Gateway downloads are disabled in UI tests.")
+            } else {
+                crate::updates::gateway_package_hash()
+            };
+            let _=tx.send(result.map(String::into_bytes).map_err(|_| "Could not verify the signed Linux package on GitHub. No setup command was sent. Check your connection and try again.".to_owned()));
+        });
+        self.begin(Waiting::VerifyGateway(check), rx);
+        Ok(())
+    }
+
+    pub(super) fn send_install(
+        &mut self,
+        app: &App,
+        check: Check,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let package_sha256 = String::from_utf8(bytes).map_err(|_| UNEXPECTED)?;
         let rx = self.remote(
             app,
             &check.server,
             VpnAction::InstallGateway {
+                package_sha256,
                 forward: check.enable,
             },
         )?;
@@ -332,7 +411,26 @@ mod tests {
             "PLATFORM",
             "ACTIVE",
             "BUSY",
-            "CONFLICT",
+            "USR",
+            "LIB",
+            "BIN",
+            "SBIN",
+            "HOPDIR",
+            "GATEDIR",
+            "HELPER_TYPE",
+            "HELPER_PERMS",
+            "HELPER_HASH",
+            "STAMP_TYPE",
+            "STAMP_PERMS",
+            "STAMP_HASH",
+            "ROSE_TYPE",
+            "ROSE_PERMS",
+            "ROSE_HASH",
+            "TOOL_WG",
+            "TOOL_IP",
+            "TOOL_NFT",
+            "TOOL_SYSTEMCTL",
+            "TOOL_SYSTEMD-RUN",
             "PACKAGES",
             "VERIFY",
             "DOWNLOAD",

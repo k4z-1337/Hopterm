@@ -237,6 +237,32 @@ impl Package {
     }
 }
 
+/// Verify both GitHub digests, the signed manifest and its exact package
+/// entry before trusting a hash locally or handing it to a Linux gateway.
+pub(super) fn signed_asset(
+    agent: &ureq::Agent,
+    release: &Release,
+    version: &str,
+    target: Target,
+    stop: &AtomicBool,
+) -> Result<(u64, String)> {
+    let asset = release.asset(&target.filename(version), MAX_PACKAGE)?;
+    let manifest = release.asset("SHA256SUMS", 4096)?;
+    let sig = bytes(agent, &format!("{SIGNATURES}/v{version}.sig"), 256)
+        .map_err(|_| "Signed update metadata isn’t available yet. Try again later.")?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("Update canceled.");
+    }
+    let sums = bytes(agent, &url(version, "SHA256SUMS"), manifest.size)?;
+    if sums.len() as u64 != manifest.size
+        || manifest.digest != Some(format!("sha256:{}", hex::encode(Sha256::digest(&sums))))
+    {
+        return Err(UNVERIFIED);
+    }
+    verify(PUBLIC_KEY, version, &sums, &sig)?;
+    Ok((asset.size, checksum(&sums, asset)?.to_owned()))
+}
+
 pub(super) fn download(
     agent: &ureq::Agent,
     release: Release,
@@ -245,25 +271,11 @@ pub(super) fn download(
     root: &Path,
     stop: &AtomicBool,
 ) -> Result<Package> {
+    let (size, digest) = signed_asset(agent, &release, &version, target, stop)?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("Update canceled.");
+    }
     let name = target.filename(&version);
-    let asset = release.asset(&name, MAX_PACKAGE)?;
-    let manifest = release.asset("SHA256SUMS", 4096)?;
-    let sig = bytes(agent, &format!("{SIGNATURES}/v{version}.sig"), 256)
-        .map_err(|_| "Signed update metadata isn’t available yet. Try again later.")?;
-    if stop.load(Ordering::Relaxed) {
-        return Err("Update canceled.");
-    }
-    let sums = bytes(agent, &url(&version, "SHA256SUMS"), manifest.size)?;
-    if sums.len() as u64 != manifest.size
-        || manifest.digest != Some(format!("sha256:{}", hex::encode(Sha256::digest(&sums))))
-    {
-        return Err(UNVERIFIED);
-    }
-    verify(PUBLIC_KEY, &version, &sums, &sig)?;
-    let digest = checksum(&sums, asset)?.to_owned();
-    if stop.load(Ordering::Relaxed) {
-        return Err("Update canceled.");
-    }
     let body = get(agent, &url(&version, &name))?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -276,22 +288,24 @@ pub(super) fn download(
         .tempdir_in(root)
         .map_err(|_| WRITE)?;
     let f = std::fs::File::create_new(dir.path().join(name)).map_err(|_| WRITE)?;
-    copy_checked(body.into_reader(), &f, asset.size, &digest, stop)?;
+    copy_checked(body.into_reader(), &f, size, &digest, stop)?;
     f.sync_all().map_err(|_| WRITE)?;
     Ok(Package {
         dir,
-        size: asset.size,
+        size,
         digest,
         target,
         version,
     })
 }
 
-#[cfg(windows)]
 pub(super) fn pinned_release(agent: &ureq::Agent, version: &str) -> Result<Release> {
     let url = format!("https://api.github.com/repos/mclol0/Hopterm/releases/tags/v{version}");
-    let release: Release =
-        serde_json::from_slice(&bytes(agent, &url, 1024 * 1024)?).map_err(|_| INVALID)?;
+    parse_pinned(&bytes(agent, &url, 1024 * 1024)?, version)
+}
+
+fn parse_pinned(data: &[u8], version: &str) -> Result<Release> {
+    let release: Release = serde_json::from_slice(data).map_err(|_| INVALID)?;
     if release.tag_name != format!("v{version}") || release.draft || release.prerelease {
         return Err(INVALID);
     }
@@ -308,6 +322,51 @@ mod tests {
             r#"{"tag_name":"v1.10.0","prerelease":false,"draft":false,"assets":[]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn gateway_requires_the_pinned_stable_debian_asset_and_matching_digest() {
+        let version = super::super::GATEWAY_VERSION;
+        let name = Target::LinuxDeb.filename(version);
+        assert_eq!(name, "hopterm-v1.6.2-x86_64-unknown-linux-gnu.deb");
+        let sha = "c".repeat(64);
+        let mut data = serde_json::json!({
+            "tag_name": "v1.6.2", "prerelease": false, "draft": false,
+            "assets": [{"name": name, "state": "uploaded", "size": 50,
+                        "digest": format!("sha256:{sha}")}]
+        });
+        let parse = |value: &serde_json::Value| parse_pinned(value.to_string().as_bytes(), version);
+        let valid = parse(&data).unwrap();
+        let deb = valid.asset(&name, MAX_PACKAGE).unwrap();
+        let sums = format!("{sha}  {name}\n");
+        assert_eq!(checksum(sums.as_bytes(), deb), Ok(sha.as_str()));
+        for (key, value) in [
+            ("tag_name", "v1.6.3".into()),
+            ("draft", true.into()),
+            ("prerelease", true.into()),
+        ] {
+            let mut other = data.clone();
+            other[key] = value;
+            assert!(parse(&other).is_err());
+        }
+        for digest in [
+            serde_json::Value::Null,
+            format!("sha256:{}", "d".repeat(64)).into(),
+        ] {
+            data["assets"][0]["digest"] = digest;
+            let release = parse(&data).unwrap();
+            assert!(checksum(sums.as_bytes(), release.asset(&name, MAX_PACKAGE).unwrap()).is_err());
+        }
+        data["assets"][0]["name"] = Target::LinuxTar.filename(version).into();
+        assert!(parse(&data).unwrap().asset(&name, MAX_PACKAGE).is_err());
+    }
+
+    #[test]
+    #[ignore = "contacts the pinned gateway release on GitHub"]
+    fn live_gateway_package_hash() {
+        let digest = super::super::gateway_package_hash().unwrap();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(hex::decode(digest).unwrap().len(), 32);
     }
 
     #[test]

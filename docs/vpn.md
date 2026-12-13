@@ -63,7 +63,13 @@ Use this from Windows, macOS or Linux. Automatic setup supports x86-64 Ubuntu 24
 5. Check **I reviewed and approve this change**, then **Install on gateway**. Keep the SSH tab open. The server installs missing packages and verifies both binaries. A repeated install keeps matching binaries and existing keys. After an interruption, run **Set up gateway** again to check the result.
 6. Allow UDP 51820 and 51821 from the client and forwarding for the VPN subnet as described below. Choose **Prepare keys** if you started setup separately. Review both fingerprints and choose **Start VPN**. Installing tools never starts a tunnel.
 
-Setup uses APT for missing WireGuard tools, nftables, iproute2, curl and CA certificates. The [installer](https://github.com/mclol0/Hopterm/blob/v1.6.1/crates/hopterm-ssh/src/gateway/install.sh) extracts only the matching gateway helper from the pinned 1.6.0 Linux package and installs Rosenpass 0.2.3. The 1.6.1 desktop uses the same gateway protocol. Both downloads and the extracted executables must match the expected hashes. If an existing tool differs or a privileged directory is writable by other users, setup stops. Have the server administrator review those files. Do not bypass the check.
+### If file verification stopped setup in 1.6.1
+
+Update the **desktop**, quit and reopen it, reconnect over SSH, then choose **Set up gateway**. You can keep your existing Windows VPN tools. Version 1.6.1 refused to install when `/usr/local/bin` had an unknown owner. Leave that directory and its permissions alone.
+
+The [1.6.2 installer](https://github.com/mclol0/Hopterm/blob/v1.6.2/crates/hopterm-ssh/src/gateway/install.sh) puts the gateway helper and Rosenpass in `/usr/lib/hopterm/gateway`. Existing global tools stay in place. The desktop checks the signed 1.6.2 Debian package checksum and sends it with the install request. The server checks the downloaded package before extracting the helper and verifies the Rosenpass 0.2.3 download and executable. APT supplies missing WireGuard tools, nftables, iproute2, curl and CA certificates.
+
+A failed check now identifies the affected tool or directory. Ask the server administrator to inspect a conflicting private installation. Avoid deleting keys or changing shared directory ownership. If the connection drops during installation, reconnect, check **Gateway status** and run setup again when idle.
 
 ## Set up a Linux gateway or Linux client
 
@@ -76,7 +82,7 @@ sudo install -o root -g root -m 0755 target/release/hopterm-vpn /usr/bin/hopterm
 ```
 
 - On the gateway, check that IPv4 forwarding is already enabled and that the firewall permits forwarding from the VPN to the intended destinations. Allow incoming UDP **51820** for WireGuard and **51821** for Rosenpass from your client. HopTerm does not open inbound ports or turn off existing firewall rules. Automatic setup can enable global forwarding only with separate approval. It adds forwarding restrictions and source NAT for this peer. Read the [Ubuntu gateway guide](https://documentation.ubuntu.com/server/how-to/wireguard-vpn/vpn-as-the-default-gateway/) before configuring a router.
-- Use an SSH account authorized to administer this gateway. The four fixed commands use `sudo -n /usr/bin/hopterm-vpn` followed by exactly one of `gateway-identity`, `gateway-start`, `gateway-status` or `gateway-stop`. For a manually provisioned gateway, restrict noninteractive sudo access to those exact commands and a trusted administrator. The optional password mode requires an administrator who can use Bash through sudo. A user who can start a gateway can route traffic to networks reachable by it. Do not grant blanket sudo access.
+- Use an SSH account authorized to administer this gateway. For manual installations the four fixed commands use `sudo -n /usr/bin/hopterm-vpn` followed by exactly one of `gateway-identity`, `gateway-start`, `gateway-status` or `gateway-stop`. For a manually provisioned gateway, restrict noninteractive sudo access to those exact commands and a trusted administrator. The optional password mode requires an administrator who can use Bash through sudo. A user who can start a gateway can route traffic to networks reachable by it. Do not grant blanket sudo access.
 - Reserve `10.203.74.0/30`, the interface `ht-vpn0`, nftables table `inet ht_vpn0`, route table 47214 and policy priorities 10841 and 10842. Avoid overlapping VPNs and firewall managers that flush tables.
 
 ## Connect this computer
@@ -99,10 +105,12 @@ Closing HopTerm leaves the VPN and protection running. A failed start can also l
 
 If the GUI is unavailable, use the appropriate command directly on that machine.
 
-| Action | Linux client | Linux gateway |
+The gateway commands below use the managed helper. For older or manual installations, use `/usr/bin/hopterm-vpn` on the gateway instead.
+
+| Action | Linux client | Managed Linux gateway |
 | --- | --- | --- |
-| Check | `sudo /usr/bin/hopterm-vpn client-status` | `sudo /usr/bin/hopterm-vpn gateway-status` |
-| Stop | `sudo /usr/bin/hopterm-vpn client-stop` | `sudo /usr/bin/hopterm-vpn gateway-stop` |
+| Check | `sudo /usr/bin/hopterm-vpn client-status` | `sudo /usr/lib/hopterm/gateway/hopterm-vpn gateway-status` |
+| Stop | `sudo /usr/bin/hopterm-vpn client-stop` | `sudo /usr/lib/hopterm/gateway/hopterm-vpn gateway-stop` |
 
 On a Mac, check the local status with the first command. The second command **disconnects** and removes protection. If cleanup reports that a route, DNS entry or PF anchor has changed, inspect it before retrying. Keep the helper and its private recovery record in place.
 

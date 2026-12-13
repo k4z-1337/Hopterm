@@ -98,6 +98,7 @@ impl Pair {
 
 enum Waiting {
     Check(Gateway, Option<Plan>),
+    VerifyGateway(gateway::Check),
     Provision(gateway::Check),
     #[cfg(windows)]
     Install,
@@ -117,6 +118,7 @@ impl Waiting {
                 "Verifying the signed release and WireGuard driver. Approve the Windows prompt to install."
             }
             Self::Check(..) => "Checking the Linux gateway over SSH…",
+            Self::VerifyGateway(_) => "Checking the signed Linux package checksum on GitHub…",
             Self::Provision(_) => {
                 "Installing and verifying tools on the Linux gateway. Keep this SSH tab connected. This may take several minutes."
             }
@@ -213,6 +215,7 @@ impl Panel {
         };
         match step {
             Waiting::Check(g, plan) => self.checked(app, g, plan, bytes)?,
+            Waiting::VerifyGateway(check) => self.send_install(app, check, bytes)?,
             Waiting::Provision(check) => self.installed(app, check, &bytes)?,
             #[cfg(windows)]
             Waiting::Install => {
@@ -434,7 +437,7 @@ impl Panel {
         let mut can_accept = true;
         let label = match &mut review {
             Review::Gateway(check) => {
-                can_accept = check.show(ui, &mut self.admin);
+                can_accept = check.show(ui, &mut self.admin, &mut self.consent);
                 "Install on gateway"
             }
             #[cfg(windows)]

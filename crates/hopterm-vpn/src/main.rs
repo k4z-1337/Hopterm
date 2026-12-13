@@ -27,7 +27,6 @@ fn run() -> Result<(), String> {
         io::{self, Read},
         os::unix::{fs::OpenOptionsExt, process::CommandExt},
     };
-    const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     let usage = "Expected client- or gateway- followed by identity, start, stop or status.";
     let mut args = env::args_os().skip(1);
     let action = args.next().ok_or(usage)?;
@@ -37,17 +36,20 @@ fn run() -> Result<(), String> {
     if rustix::process::getuid().as_raw() != 0 || rustix::process::geteuid().as_raw() != 0 {
         return Err("Administrator approval is required".into());
     }
+    // Both this process and its /proc/self/exe replacement derive the layout
+    // from the executable itself, never argv[0], the role or the inherited PATH.
+    let path = daemon::tool_path()?;
     // Build a minimal environment for every subprocess without changing the
     // environment of a running Rust program or accepting caller-supplied tools.
     if env::vars_os().count() != 3
-        || env::var("PATH").as_deref() != Ok(PATH)
+        || env::var("PATH").as_deref() != Ok(path)
         || env::var("HOME").as_deref() != Ok("/root")
         || env::var("LANG").as_deref() != Ok("C")
     {
         let err = std::process::Command::new("/proc/self/exe")
             .arg(&action)
             .env_clear()
-            .env("PATH", PATH)
+            .env("PATH", path)
             .env("HOME", "/root")
             .env("LANG", "C")
             .current_dir("/")

@@ -31,6 +31,7 @@ pub enum VpnAction {
     CheckGateway,
     InstallGateway {
         forward: bool,
+        package_sha256: String,
     },
     Identity,
     /// Serialized public keys and network settings only, supplied on stdin.
@@ -40,7 +41,12 @@ pub enum VpnAction {
 }
 
 impl VpnAction {
-    fn invocation(self, password: bool) -> Outcome<(String, Vec<u8>)> {
+    fn invocation(self, password: bool, managed: bool) -> Outcome<(String, Vec<u8>)> {
+        let helper = if managed {
+            "/usr/lib/hopterm/gateway/hopterm-vpn"
+        } else {
+            "/usr/bin/hopterm-vpn"
+        };
         let (command, payload) = match self {
             Self::CheckGateway => {
                 if password {
@@ -51,23 +57,34 @@ impl VpnAction {
                     vec![],
                 ));
             }
-            Self::InstallGateway { forward } => (
-                format!(
-                    "/bin/bash -c {} hopterm-install {}",
-                    literal(INSTALL),
-                    if forward { "forward" } else { "keep" }
-                ),
-                vec![],
-            ),
-            Self::Identity => ("/usr/bin/hopterm-vpn gateway-identity".into(), vec![]),
+            Self::InstallGateway {
+                forward,
+                package_sha256,
+            } => {
+                if package_sha256.len() != 64
+                    || !package_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err("Invalid signed gateway checksum");
+                }
+                let mode = if forward { "forward" } else { "keep" };
+                let digest = package_sha256.to_ascii_lowercase();
+                (
+                    format!(
+                        "/bin/bash -c {} hopterm-install {mode} {digest}",
+                        literal(INSTALL)
+                    ),
+                    vec![],
+                )
+            }
+            Self::Identity => (format!("{helper} gateway-identity"), vec![]),
             Self::Start(input) => {
                 if input.is_empty() || input.len() > MAX_INPUT {
                     return Err("Invalid VPN gateway request size");
                 }
-                ("/usr/bin/hopterm-vpn gateway-start".into(), input)
+                (format!("{helper} gateway-start"), input)
             }
-            Self::Stop => ("/usr/bin/hopterm-vpn gateway-stop".into(), vec![]),
-            Self::Status => ("/usr/bin/hopterm-vpn gateway-status".into(), vec![]),
+            Self::Stop => (format!("{helper} gateway-stop"), vec![]),
+            Self::Status => (format!("{helper} gateway-status"), vec![]),
         };
         // Only compiled-in programs and enum values go into the command. In
         // password mode explicitly separate the sudo prompt from the payload.
@@ -180,7 +197,41 @@ async fn invoke(
         return Err(AUTH);
     }
     let install = matches!(action, VpnAction::InstallGateway { .. });
-    let (command, input) = action.invocation(sudo.is_some())?;
+    // Recheck each operation on the same pinned session. A failed lookup must
+    // never silently replay a privileged command against a different helper.
+    let managed = if install || matches!(action, VpnAction::CheckGateway) {
+        false
+    } else {
+        let cmd = format!("/bin/sh -c {} hopterm-route", literal(CHECK));
+        match exchange(transport, cmd, Vec::new(), None, false)
+            .await?
+            .as_slice()
+        {
+            b"private\n" => true,
+            b"legacy\n" => false,
+            b"missing\n" => {
+                return Err(
+                    "No usable gateway helper. Choose Set up gateway to install the isolated tools.",
+                );
+            }
+            _ => {
+                return Err(
+                    "Unable to verify the gateway helper. Choose Set up gateway to check its installation.",
+                );
+            }
+        }
+    };
+    let (command, input) = action.invocation(sudo.is_some(), managed)?;
+    exchange(transport, command, input, sudo, install).await
+}
+
+async fn exchange(
+    transport: &Transport,
+    command: String,
+    input: Vec<u8>,
+    sudo: Option<Zeroizing<String>>,
+    install: bool,
+) -> Outcome<Vec<u8>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut channel = timeout_at(deadline, transport.channel_open_session())
         .await
@@ -270,16 +321,43 @@ mod tests {
 
     #[test]
     fn start_only_accepts_bounded_stdin_and_never_expands_the_command() {
-        assert!(VpnAction::Start(vec![]).invocation(false).is_err());
+        assert!(VpnAction::Start(vec![]).invocation(false, false).is_err());
         assert!(
             VpnAction::Start(vec![0; MAX_INPUT + 1])
-                .invocation(false)
+                .invocation(false, false)
                 .is_err()
         );
         let mut payload = b"public key\n;\x00$()".to_vec();
         payload.resize(MAX_INPUT, 7);
-        let (command, stdin) = VpnAction::Start(payload.clone()).invocation(false).unwrap();
+        let (command, stdin) = VpnAction::Start(payload.clone())
+            .invocation(false, false)
+            .unwrap();
         assert_eq!(command, "sudo -n /usr/bin/hopterm-vpn gateway-start");
         assert_eq!(stdin, payload);
+    }
+
+    #[test]
+    fn only_fixed_helpers_and_a_hex_package_digest_can_reach_sudo() {
+        for bad in ["", "0", &"g".repeat(64), &format!("{};", "0".repeat(63))] {
+            let action = VpnAction::InstallGateway {
+                forward: false,
+                package_sha256: bad.into(),
+            };
+            assert!(action.invocation(false, false).is_err());
+        }
+        for (managed, path) in [
+            (true, "/usr/lib/hopterm/gateway/hopterm-vpn"),
+            (false, "/usr/bin/hopterm-vpn"),
+        ] {
+            for action in [
+                VpnAction::Start(vec![1]),
+                VpnAction::Status,
+                VpnAction::Stop,
+                VpnAction::Identity,
+            ] {
+                let (cmd, _) = action.invocation(false, managed).unwrap();
+                assert!(cmd.starts_with(&format!("sudo -n {path} gateway-")));
+            }
+        }
     }
 }

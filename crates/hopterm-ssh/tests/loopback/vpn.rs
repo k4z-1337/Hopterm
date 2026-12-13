@@ -54,7 +54,10 @@ fn only_the_direct_previously_pinned_shell_can_run_the_helper() {
         for action in [
             VpnAction::Identity,
             VpnAction::CheckGateway,
-            VpnAction::InstallGateway { forward: true },
+            VpnAction::InstallGateway {
+                forward: true,
+                package_sha256: "a".repeat(64),
+            },
         ] {
             assert!(
                 request(&session, action)
@@ -76,7 +79,14 @@ fn setup_preserves_the_reviewed_forwarding_choice_and_quotes_the_exact_scripts()
     assert_eq!(request(&session, VpnAction::CheckGateway).unwrap(), EMPTY);
     for forward in [false, true] {
         assert_eq!(
-            request(&session, VpnAction::InstallGateway { forward }).unwrap(),
+            request(
+                &session,
+                VpnAction::InstallGateway {
+                    forward,
+                    package_sha256: "a".repeat(64)
+                }
+            )
+            .unwrap(),
             b"installed\n"
         );
         let expected = if forward {
@@ -100,7 +110,10 @@ fn sudo_uses_only_the_prompt_and_waits_for_ready_before_the_payload() {
         let session = server.pinned(false);
         // Fresh, fictitious fixture marker unrelated to the SSH login.
         let password = format!("{}: $()'! ", server.workspace.simple());
-        let install = VpnAction::InstallGateway { forward: true };
+        let install = VpnAction::InstallGateway {
+            forward: true,
+            package_sha256: "a".repeat(64),
+        };
         let reply = admin(&session, install, &password);
         assert!(reply.is_ok_and(|bytes| bytes == b"installed\n"));
         let payload = b"public\n;\x00$()";
@@ -128,7 +141,10 @@ fn setup_rejects_invalid_credentials_repeated_prompts_and_private_diagnostics() 
     let password = format!("{}: $()'! ", server.workspace.simple());
     for action in [
         VpnAction::CheckGateway,
-        VpnAction::InstallGateway { forward: false },
+        VpnAction::InstallGateway {
+            forward: false,
+            package_sha256: "a".repeat(64),
+        },
         VpnAction::Start(b"never sent".to_vec()),
     ] {
         let reply = admin(&session, action, &password);
@@ -141,7 +157,13 @@ fn setup_rejects_invalid_credentials_repeated_prompts_and_private_diagnostics() 
     for invalid in ["", "a\nb", "a\rb", "a\0b", &"x".repeat(1025)] {
         assert!(admin(&session, VpnAction::Stop, invalid).is_err());
     }
-    let reply = request(&session, VpnAction::InstallGateway { forward: true });
+    let reply = request(
+        &session,
+        VpnAction::InstallGateway {
+            forward: true,
+            package_sha256: "a".repeat(64),
+        },
+    );
     assert!(reply.is_err_and(|e| e.contains("Could not run setup")
         && !e.contains("fixture-diagnostic")
         && !e.contains('\x1b')));

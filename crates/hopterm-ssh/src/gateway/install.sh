@@ -1,9 +1,9 @@
 #!/bin/bash
-# Fixed SSH setup program. Only the reviewed forwarding choice is an argument.
+# Fixed SSH setup program. The desktop verifies the signed Debian digest before invoking sudo.
 # Never send package logs, repository URLs or command output back to the UI.
 exec 3>&1 </dev/null >/dev/null 2>&1
 set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root
+export PATH=/usr/sbin:/usr/bin LC_ALL=C HOME=/root
 unset CDPATH TAR_OPTIONS
 cd /
 umask 077
@@ -20,7 +20,9 @@ cleanup() {
 trap cleanup EXIT
 fail() { reply="error $1"; exit 0; }
 [[ $EUID == 0 ]] || fail ADMIN
-[[ $# == 1 && ($1 == keep || $1 == forward) ]] || fail INSTALL
+[[ $# == 2 && ($1 == keep || $1 == forward) ]] || fail INSTALL
+[[ $2 =~ ^[0-9a-f]{64}$ ]] || fail HASH
+deb_hash=$2
 
 [[ $(uname -m) == x86_64 && $(dpkg --print-architecture) == amd64 &&
    -d /run/systemd/system && -r /etc/os-release ]] || fail PLATFORM
@@ -40,11 +42,11 @@ for cmd in apt-get dpkg-deb systemctl systemd-run flock timeout sha256sum; do
     command -v "$cmd" || fail PLATFORM
 done
 
-helper=/usr/bin/hopterm-vpn
-rose=/usr/local/bin/rosenpass
-helper_hash=d8c7a33d95d0dc5e15ce541de6ef7885c2fb7ec1066f49684afb5eac6193b1b1
+root=/usr/lib/hopterm/gateway
+helper=$root/hopterm-vpn
+rose=$root/rosenpass
+stamp=$root/helper.sha256
 rose_hash=76eab37359084d11c4abd4f3ed9d0e1994db5b6b3bdf7b4744f082ec410a103b
-tool_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 trusted() {
     local info
     info=$(stat -Lc '%u:%a' -- "$1") &&
@@ -54,9 +56,29 @@ digest() {
     local hash
     hash=$(sha256sum -- "$1") && [[ ${hash%% *} == "$2" ]]
 }
+exists() { [[ -e $1 || -L $1 ]]; }
+directory() {
+    [[ -d $1 && ! -L $1 ]] && trusted "$1" || fail "$2"
+}
+validate() {
+    [[ -f $1 && ! -L $1 && ! -u $1 && ! -g $1 ]] || fail "${2}_TYPE"
+    trusted "$1" && [[ $(stat -c '%a' -- "$1") == "$3" ]] || fail "${2}_PERMS"
+}
 existing() {
-    [[ -f $1 && -x $1 && ! -L $1 && ! -u $1 && ! -g $1 ]] &&
-        trusted "$1" && digest "$1" "$2" || fail CONFLICT
+    if exists "$stamp"; then
+        validate "$stamp" STAMP 644
+        [[ $(stat -c '%s' "$stamp") == 65 ]] || fail STAMP_HASH
+        helper_hash=$(cat "$stamp")
+        [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || fail STAMP_HASH
+    fi
+    if exists "$helper"; then
+        validate "$helper" HELPER 755
+        exists "$stamp" && digest "$helper" "$helper_hash" || fail HELPER_HASH
+    fi
+    if exists "$rose"; then
+        validate "$rose" ROSE 755
+        digest "$rose" "$rose_hash" || fail ROSE_HASH
+    fi
 }
 inactive() {
     [[ ! -e /run/hopterm-vpn/session && ! -e /sys/class/net/ht-vpn0 ]] || fail ACTIVE
@@ -64,20 +86,15 @@ inactive() {
 exec 8>>/run/hopterm-gateway-install.lock
 flock -n 8 || fail BUSY
 inactive
-for dir in /usr /usr/bin /usr/sbin /usr/local /usr/local/bin /usr/local/sbin; do
-    if [[ -e $dir || -L $dir ]]; then
-        [[ -d $dir && ! -L $dir ]] && trusted "$dir" || fail CONFLICT
-    fi
-done
-if [[ -e $helper || -L $helper ]]; then existing "$helper" "$helper_hash"; fi
-# Match the helper's search order, including broken links and non-executable files.
-for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
-    if [[ -e $dir/rosenpass || -L $dir/rosenpass ]]; then
-        rose=$dir/rosenpass
-        existing "$rose" "$rose_hash"
-        break
-    fi
-done
+# Keep all automatic installation and resolution outside /usr/local. Never
+# change shared directory permissions or replace a user-managed binary.
+directory /usr USR
+directory /usr/lib LIB
+directory /usr/bin BIN
+directory /usr/sbin SBIN
+if exists /usr/lib/hopterm; then directory /usr/lib/hopterm HOPDIR; fi
+if exists "$root"; then directory "$root" GATEDIR; fi
+existing
 
 packages=()
 command -v wg || packages+=(wireguard-tools)
@@ -98,8 +115,8 @@ if (( ${#packages[@]} )); then
     umask 077
 fi
 for cmd in wg ip nft systemctl systemd-run; do
-    path=$(PATH=$tool_path type -P "$cmd") || fail PACKAGES
-    trusted "$path" || fail CONFLICT
+    path=$(type -P "$cmd") || fail PACKAGES
+    trusted "$path" || fail "TOOL_${cmd^^}"
 done
 
 download() {
@@ -110,11 +127,15 @@ download() {
 scratch=$(mktemp -d /var/tmp/hopterm-install.XXXXXXXXXX)
 if [[ ! -e $helper ]]; then
     download "$scratch/hopterm.deb" \
-        https://github.com/mclol0/Hopterm/releases/download/v1.6.0/hopterm-v1.6.0-x86_64-unknown-linux-gnu.deb \
-        25165824 2e77ab5074307ab01a50414bc3a247ce98e5792aa4c512f582c93c2c8d5bbf51
+        https://github.com/mclol0/Hopterm/releases/download/v1.6.2/hopterm-v1.6.2-x86_64-unknown-linux-gnu.deb \
+        33554432 "$deb_hash"
     dpkg-deb --fsys-tarfile "$scratch/hopterm.deb" |
         tar -xOf - ./usr/bin/hopterm-vpn > "$scratch/helper" || fail VERIFY
-    digest "$scratch/helper" "$helper_hash" || fail HASH
+    [[ -s $scratch/helper ]] || fail VERIFY
+    hash=$(sha256sum "$scratch/helper")
+    helper_hash=${hash%% *}
+    printf '%s\n' "$helper_hash" > "$scratch/hash"
+    if exists "$stamp"; then cmp -s "$stamp" "$scratch/hash" || fail STAMP_HASH; fi
 fi
 if [[ ! -e $rose ]]; then
     download "$scratch/rose.tar" \
@@ -127,23 +148,28 @@ fi
 # Serialize the commit with native VPN operations. Link each fully verified
 # executable in place without replacing any path that appeared during setup.
 publish() {
-    candidate=$(mktemp "${2%/*}/.hopterm.XXXXXXXXXX")
-    install -o root -g root -m 0755 -- "$1" "$candidate"
-    digest "$candidate" "$3" || fail HASH
-    ln -T -- "$candidate" "$2" || fail CONFLICT
+    candidate=$(mktemp "$root/.hopterm.XXXXXXXXXX")
+    install -o root -g root -m "$3" -- "$1" "$candidate"
+    cmp -s -- "$1" "$candidate" || fail VERIFY
+    ln -T -- "$candidate" "$2" || fail "${4}_TYPE"
     rm -- "$candidate"
     candidate=
 }
 exec 9>>/run/hopterm-vpn.lock
 flock -n 9 || fail BUSY
 inactive
-if [[ -e $scratch/rose ]]; then
-    if [[ ! -d /usr/local/bin ]]; then install -d -m 0755 /usr/local/bin; fi
-    publish "$scratch/rose" "$rose" "$rose_hash"
+if ! exists /usr/lib/hopterm; then mkdir -m 0755 /usr/lib/hopterm || fail HOPDIR; fi
+directory /usr/lib/hopterm HOPDIR
+if ! exists "$root"; then mkdir -m 0755 "$root" || fail GATEDIR; fi
+directory "$root" GATEDIR
+existing
+if [[ -e $scratch/rose ]]; then publish "$scratch/rose" "$rose" 0755 ROSE; fi
+if [[ -e $scratch/helper ]]; then
+    if ! exists "$stamp"; then publish "$scratch/hash" "$stamp" 0644 STAMP; fi
+    publish "$scratch/helper" "$helper" 0755 HELPER
 fi
-if [[ -e $scratch/helper ]]; then publish "$scratch/helper" "$helper" "$helper_hash"; fi
-existing "$helper" "$helper_hash"
-existing "$rose" "$rose_hash"
+existing
+[[ -f $helper && -f $rose ]] || fail VERIFY
 timeout 10 "$rose" --version || fail VERIFY
 flock -u 9
 status=$(timeout 10 "$helper" gateway-status) || fail VERIFY

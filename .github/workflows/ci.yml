@@ -68,16 +68,11 @@ jobs:
   vpn:
     name: Linux VPN and key rotation
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install and verify the gateway on the disposable Ubuntu runner
-        timeout-minutes: 10
-        env:
-          HOPTERM_TEST_GATEWAY_INSTALL: "1"
-        run: python3 scripts/check-gateway-install.py
       - name: Test routes and kill switch in disposable network namespaces
         run: |
           sudo apt-get update
@@ -240,6 +235,12 @@ jobs:
             sed -nE 's/^(ValueError|OSError|RuntimeError): (.*)/::error::Package check failed - \2/p' "$RUNNER_TEMP/verify.log"
             exit 1
           }
+      - name: Install and verify the packaged gateway on the disposable Ubuntu runner
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        env:
+          HOPTERM_TEST_GATEWAY_INSTALL: "1"
+        run: python3 scripts/check-gateway-install.py
       - name: Exercise the updater on the packaged native archive
         if: env.VERSION != ''
         run: cargo +stable test --locked -p hopterm native_update_payload -- --ignored
