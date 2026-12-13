@@ -26,7 +26,11 @@ Choose **Return to tab** in either window or close the detached window. The conn
 3. Check the destination tabs. Only the current tab starts selected when it is ready. Check **Press Enter after the last line** if you want to submit it. Each earlier line break sends Enter.
 4. Click **Review input**. Check the text and every tab number, hostname and account. Confirm the checkbox if shown, then choose **Send once**.
 
-The app sends one block to each chosen tab. Further keystrokes go only to the focused terminal. It rechecks every target before sending. A session that closed, reconnected or lost its trusted key requires another review. Delivery can fail partway through a group. Check the output in each terminal before retrying. The app cannot confirm a command succeeded.
+You can mix local shells and SSH sessions in the same broadcast. Choose commands that work in every selected shell. Check each destination by its tab number, especially if two tabs connect to the same host.
+
+If a selected session closes, reconnects or loses its trusted key during review, HopTerm crosses it out and disables **Send once** for the whole group. Choose **Back**. Unchanged tabs stay selected. Select the new connection explicitly if you want to include it, then review the input again.
+
+HopTerm rechecks every target before sending one block to each chosen tab. Further keystrokes go only to the focused terminal. Delivery can fail partway through a group. Check the output in each terminal before retrying. The app cannot confirm a command succeeded.
 
 **Save** stores the named text locally in plain text. It never saves targets or the final Enter choice. Choose **New text** before creating a separate macro. Select an existing macro to update it, or choose **Delete** and confirm. Keep credentials out of the editor. Each macro supports up to 256 lines and 16 KiB. Tabs, control characters and a final line break are refused.
 

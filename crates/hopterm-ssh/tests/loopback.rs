@@ -386,6 +386,91 @@ mod forwarding {
         }
     }
 
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn socks5_forwards_names_and_ips_then_stops_active_and_pending_clients() {
+        let reserved = TcpListener::bind((LOOPBACK, 0)).unwrap();
+        let server = Server::configured(false, "", reserved.local_addr().unwrap().port()).0;
+        let session = server.pinned(false);
+        let port = listen(&session, 1, TunnelSpec::socks5(0));
+        let connect = || {
+            let mut tcp = client(port);
+            tcp.write_all(&[5, 2, 2, 0]).unwrap();
+            received(&mut tcp, &[5, 0]);
+            tcp
+        };
+        let mut denied = connect();
+        denied
+            .write_all(&[5, 1, 0, 1, 127, 0, 0, 1, 0, 80])
+            .unwrap();
+        let mut failure = [0; 10];
+        denied.read_exact(&mut failure).unwrap();
+        assert_eq!(failure[0], 5);
+        assert_ne!(failure[1], 0);
+        closed(denied);
+        assert!(matches!(state(&session, 1), TunnelState::Warning(_)));
+
+        // The fixture handles echo.invalid itself. Local DNS cannot resolve it.
+        let mut named = connect();
+        named.write_all(b"\x05\x01\x00\x03\x0cecho.").unwrap();
+        named.write_all(b"invalid\x24\xddpipelined").unwrap();
+        let mut numeric = connect();
+        numeric
+            .write_all(&[5, 1, 0, 1, 127, 0, 0, 1, 0x24, 0xdd])
+            .unwrap();
+        for stream in [&mut named, &mut numeric] {
+            received(stream, &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+            received(stream, b"fixture ready\n");
+        }
+        received(&mut named, b"pipelined");
+        numeric.write_all(b"\0binary\xff").unwrap();
+        received(&mut numeric, b"\0binary\xff");
+        let pending = connect();
+        stop(&session, 1);
+        for stream in [named, numeric, pending] {
+            closed(stream);
+        }
+        released(port);
+        session
+            .tx
+            .send(Command::Input(b"cd logs\r".to_vec()))
+            .unwrap();
+        sees(&session, "\x1b]7;file:///srv/app/logs\x07");
+
+        let port = listen(&session, 2, TunnelSpec::socks5(0));
+        let mut started = client(port);
+        started.write_all(&[5, 1, 0]).unwrap();
+        received(&mut started, &[5, 0]);
+        session.tx.send(Command::Close).unwrap();
+        until(&session, |e| matches!(e, Event::Closed));
+        closed(started);
+        released(port);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated local Python environment with AsyncSSH"]
+    fn socks5_counts_unfinished_handshakes_against_the_connection_limit() {
+        let server = Server::start();
+        let session = server.pinned(false);
+        let port = listen(&session, 1, TunnelSpec::socks5(0));
+        let mut pending = Vec::new();
+        for _ in 0..16 {
+            let mut stream = client(port);
+            stream.write_all(&[5, 1, 0]).unwrap();
+            received(&mut stream, &[5, 0]);
+            pending.push(stream);
+        }
+        closed(client(port));
+        assert!(matches!(state(&session, 1), TunnelState::Warning(_)));
+        stop(&session, 1);
+        for stream in pending {
+            closed(stream);
+        }
+        released(port);
+        session.tx.send(Command::Close).unwrap();
+        until(&session, |e| matches!(e, Event::Closed));
+    }
+
     fn exercise(close_session: bool) {
         // Reserve the peer's ephemeral port until just before tcpip-forward.
         // The fixture refuses every other bind address and port.
@@ -621,6 +706,9 @@ fn first_bytes(session: &Session, id: u64) -> u64 {
 
 #[path = "loopback/editor.rs"]
 mod editor;
+
+#[path = "loopback/download.rs"]
+mod download;
 
 mod between_servers {
     use super::*;

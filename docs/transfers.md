@@ -65,17 +65,33 @@ Press F6 in an SSH session to focus Files. F6 returns to the terminal. Use Tab t
 
 Ctrl+L edits the path, Ctrl+F filters, Ctrl+N creates a folder, Ctrl+U opens Upload and Ctrl+D downloads. On macOS use ⌘. Toggle hidden files with Ctrl+H on Windows and Linux or ⌘+Shift+. on macOS.
 
-## Resume an upload
+## Pause and resume files
 
-Leave **Offer to resume interrupted file uploads** checked when approving an upload. Individual files get a recovery record, including each regular file in a multiple-file selection. If you uncheck it, subsequent uploads on this tab use ordinary temporary files until you turn it back on.
+Open **Tools → Transfers** and choose **Pause** on a tracked upload or download. You can close the app, change tabs or disconnect. HopTerm offers to resume when you reopen it. **Later** leaves the entry available under **Tools → Transfers → Resume transfers**. No transfer restarts automatically.
 
-1. If a transfer stops, reopen HopTerm. Choose **Later** to dismiss the prompt. The same list is available under **Tools → Transfers → Review interrupted uploads**.
-2. Review the local path, server account, port, fingerprint and destination. Connect to that account, or switch to its verified tab. No connection or transfer starts when the prompt appears.
-3. Choose **Resume** for the file. HopTerm checks the source size and modification time, waits for the partial to stop changing, then reads it back to verify the saved prefix byte for byte. It appends only missing data. If the partial disappeared it starts at byte zero. Changed data, links, changed host keys and occupied destinations stop the operation. Keep only one uploader active for that destination.
+1. Check the direction, both full paths, SSH account, port and fingerprint. An upload sends a local file. A download writes a file on this computer.
+2. Connect to the same account, or switch to its trusted tab. The key must already have been trusted when this session started. A changed or missing key blocks the transfer.
+3. Select **Resume on tab**. If the partial is missing, HopTerm starts again at byte zero. If the final name exists it refuses to replace it. Only one tab can resume a particular job at a time.
 
-The progress shown on restart is the last recorded estimate. The [local journal](../crates/hopterm/src/uploads.rs) stores paths, identity, size, modification time, progress and a random job identifier in `pending-uploads.json`. It contains no passwords or file contents and stays out of encrypted backups. A hidden `.hopterm-<identifier>.part` file holds plaintext on the server. **Forget entry** removes the local record only. Check the remote file before cleaning it up. **Cancel** attempts to remove an owned, verified partial while the server is still reachable.
+This works for individual regular files, including files selected together. Folder trees, temporary drag and clipboard copies and transfers between servers do not offer Pause. Keep the source stable and use trusted folders.
 
-An interruption during the final rename can leave a completed file and an old receipt. Inspect the destination before forgetting the entry. Resume assumes trusted, stable local and remote directories. It cannot protect against another process deliberately changing a file while it is being checked.
+### Resume a download
+
+**Offer to resume interrupted file downloads** is checked by default under **Tools → Transfers**. The choice affects new downloads on this device. A server that omits modification times can still provide ordinary downloads.
+
+HopTerm keeps a plaintext `.hopterm-<identifier>.part` file in your selected folder. When you resume, HopTerm hashes the saved portion locally and checks it against the last SHA-256 checkpoint. It compares any extra bytes written since that checkpoint with the server before appending. A damaged prefix, changed remote size or modification time, or unsafe partial stops the transfer.
+
+For a stable source, the default uses the local checkpoint and skips requesting those saved bytes again. **Recheck saved bytes on server** also reads the saved portion over SSH and verifies its hash. Choose it if the remote file could have been rewritten with the same size and timestamp. For published archives verify the final checksum independently. SFTP cannot guarantee that a file stays unchanged during a copy.
+
+### Resume an upload
+
+Leave **Offer to resume interrupted file uploads** checked when approving an upload. Clearing it affects subsequent uploads on that tab. HopTerm checks the local size and modification time, waits for the remote partial to stop changing and verifies the prefix byte for byte. It sends only the missing data. A plaintext `.hopterm-<identifier>.part` file holds the partial in the remote folder.
+
+### Cancel or forget a transfer
+
+**Cancel** attempts to remove the verified partial. **Forget entry** removes just the local recovery record. Review the partial path in the prompt before cleaning it up. A connection failure during the final rename can leave a completed file and a record. Check the destination first.
+
+The [local journal](../crates/hopterm/src/uploads.rs) keeps its original name, `pending-uploads.json`, for existing installations. It stores paths, SSH identity, size, modification time, progress, a random job ID and download checkpoint hashes. It contains no passwords or file contents and stays out of backups. If you need to downgrade, finish or forget any pending downloads first. Older versions cannot read the new download records.
 
 ## Recover other transfers
 

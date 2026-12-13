@@ -418,6 +418,38 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn command_prompt_accepts_input_after_launch() {
+        use std::time::{Duration, Instant};
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::open(&ctx, Some(dir.path().to_owned()));
+        let panel = Panel {
+            client: Cmd,
+            ..Default::default()
+        };
+        assert_eq!(panel.args().unwrap(), ["/D"]);
+        panel.launch(&ctx, &mut app, Cmd.path().unwrap()).unwrap();
+        let tab = &mut app.tabs[app.active];
+        let start = Instant::now();
+        let mut sent = false;
+        loop {
+            tab.poll(&ctx);
+            assert!(tab.state == crate::State::Live, "Command Prompt exited");
+            let text = tab.terminal.visible_text();
+            if sent && text.lines().any(|line| line.trim() == "HOPTERM-CMD-OK") {
+                break;
+            }
+            if !sent && !text.trim().is_empty() {
+                assert!(tab.enqueue_macro(b"echo HOPTERM-CMD-OK\r"));
+                sent = true;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     #[test]
     fn only_literal_destinations_no_passwords_or_flags() {
         let mut p = Panel {

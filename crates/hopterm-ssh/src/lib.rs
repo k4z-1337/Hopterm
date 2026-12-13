@@ -14,7 +14,10 @@ mod tunnels;
 pub use auth::{AuthQuestion, AuthRequest, Identity, Prompt};
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::{Gateway, connect, connect_files, connect_persistent, connect_via};
-pub use files::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, TextEncoding, copy_between};
+pub use files::{
+    FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, TextEncoding, copy_between,
+    valid_local_path,
+};
 pub use hopterm_resources::{FileHandles, Mount, Rates};
 pub use keygen::{GeneratedKey, generate_ed25519};
 pub use persistent::PersistentShell;
@@ -24,6 +27,11 @@ pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 /// Cancellation receipt for a resumable upload whose verified staging file
 /// was removed or confirmed absent. Other errors keep the recovery record.
 pub const PARTIAL_REMOVED: &str = "Upload cancelled. No partial file remains.";
+/// Cancellation of a tracked download confirmed that no local partial remains.
+pub const DOWNLOAD_REMOVED: &str = "Download cancelled. No partial file remains.";
+
+/// The worker has stopped, so another explicit review may safely resume this job.
+pub const TRANSFER_PAUSED: &str = "Paused";
 
 type Outcome<T> = Result<T, &'static str>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -237,6 +245,23 @@ pub enum Command {
         remote: String,
         local: PathBuf,
     },
+    /// Copy one regular file. A retry requires a pinned session, fresh consent
+    /// and the last durable SHA-256 checkpoint from the same approved job.
+    DownloadResumable {
+        id: u64,
+        local: PathBuf,
+        remote: String,
+        token: uuid::Uuid,
+        resume: bool,
+        expected_size: u64,
+        expected_modified: u64,
+        offset: u64,
+        digest: [u8; 32],
+        /// On resume, also read and hash the saved prefix on the server.
+        verify_remote: bool,
+    },
+    /// Stop an explicitly tracked transfer, retaining its verified partial.
+    Pause(u64),
     Cancel(u64),
     Close,
 }
@@ -264,6 +289,12 @@ pub enum Event {
     ListFailed(String),
     Changed(Result<(), String>),
     Metrics(Metrics),
+    /// The staged prefix is durable. Store the byte count and digest together.
+    DownloadCheckpoint {
+        id: u64,
+        bytes: u64,
+        digest: [u8; 32],
+    },
     Transfer {
         id: u64,
         bytes: u64,

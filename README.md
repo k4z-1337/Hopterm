@@ -6,7 +6,7 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.3.0">Download 1.3.0</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
+  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.4.0">Download 1.4.0</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
 HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
@@ -17,37 +17,36 @@ HopTerm is an open-source terminal built with Rust and egui. Run local shells an
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.3.0](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0)
+## [Download HopTerm 1.4.0](https://github.com/mclol0/Hopterm/releases/tag/v1.4.0)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/hopterm-v1.3.0-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/hopterm-v1.4.0-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
-## What’s new in 1.3.0
+## What’s new in 1.4.0
 
-- **Name your hosts.** Enter a name next to the address or right-click a saved host and choose **Rename host…**. Your SSH and SFTP tabs update immediately. Clear the name to show the address again.
-- **Unlock once per session.** Open **Settings → Master key** to choose when the vault locks. **No master password…** moves existing passwords to the OS keychain after verifying your current master password. See [login choices and risks](docs/security.md#choose-how-to-sign-in).
-- **Edit and compare files.** The remote editor now supports UTF-16 and ISO-8859-1 as well as UTF-8. Large comparisons run in batches and recheck selected files before opening the copy dialog.
-- **Keep background tabs quiet.** Resource polling pauses on hidden tabs. Returning to a tab requests fresh readings unless you paused it manually.
+- **Pause and resume files.** Choose **Tools → Transfers** to pause a regular upload or download. After a restart, confirm both paths and reconnect to the same account to [resume a transfer](docs/transfers.md#pause-and-resume-files).
+- **Use a SOCKS5 proxy.** Under **Tools → SSH tunnels**, choose a session and start a [local SOCKS5 listener](docs/tunnels.md#use-a-socks5-proxy). Configure just the application that needs it. Stop the tunnel when finished.
+- **Review broadcasts after reconnecting.** If a selected terminal is replaced, HopTerm discards its approval. Review the current [target tabs](docs/terminal.md#send-a-command-to-several-tabs) before sending.
 
-**Upgrading from 1.2.0?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.3.0 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/mclol0/Hopterm/releases)
+**Upgrading from 1.2 or 1.3?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.4.0 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/mclol0/Hopterm/releases)
 
 ## Planned work
 
-| Area | Available in 1.3.0 | Remaining work |
+| Area | Available in 1.4.0 | Remaining work |
 | --- | --- | --- |
 | Distribution | Automatic updates on supported installations, with signed checksums. | Publisher signing, Mac notarization and clean-machine validation. |
-| Connections and recovery | Use jump hosts, interactive login, saved local tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
+| Connections and recovery | Use jump hosts, interactive login, local, reverse or SOCKS5 tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
 | Desktop integration | Drop or paste files into the server browser. Drag files out on supported desktops. | Verify both directions in Explorer, Finder, GNOME Files and Dolphin. Test vault locking across suspend and screen lock. |
 
-**[Unscheduled features](docs/roadmap.md#unscheduled-features)** include resuming downloads and folder transfers, dynamic SOCKS forwarding, S3 browsing, an embedded X server and built-in RDP/VNC viewers.
+**[Unscheduled features](docs/roadmap.md#unscheduled-features)** include resuming folder transfers, S3 browsing, an embedded X server and built-in RDP/VNC viewers.
 
 **Available through other apps.** Choose **Session → Shells & other clients** to launch [installed programs](docs/compatibility.md#shells-and-installed-clients) for RDP, VNC, X11 and serial connections.
 
@@ -67,7 +66,7 @@ Right-click in a terminal for Copy, Paste, Select all, Copy line, Copy screen an
 
 - **Follow the shell.** Try `cd /tmp`. [Follow terminal](docs/transfers.md#follow-terminal) is on by default. It needs Bash integration, compatible OSC 7 reports or a persistent tmux session. Browsing manually pins the folder. Recheck **Follow terminal** to catch up.
 - **Transfer files.** Drop files or folders into the remote list or focus it and press **Ctrl+V** to paste copied files. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
-- **Resume a file upload.** Leave recovery checked. Reopen HopTerm, reconnect to the same account and choose **Resume**. HopTerm verifies the partial file before appending. This works for [individual regular files](docs/transfers.md#resume-an-upload), including files selected together. Folders and downloads restart from the beginning.
+- **Recover a transfer.** Leave recovery enabled to resume [individual uploads](docs/transfers.md#resume-an-upload) and [downloads](docs/transfers.md#resume-a-download), including regular files selected together. Folder transfers and temporary clipboard or drag copies start over.
 - **Edit and compare.** Press **F4** to edit, **Ctrl+S** to save or **Alt+Enter** for permissions. Some Windows OpenSSH files [open read-only](docs/transfers.md#edit-remote-text). Focus **Files** and press **Ctrl+Shift+M** to [compare two remote folders](docs/transfers.md#compare-two-remote-folders). Right-click selected files and choose [Copy to server…](docs/transfers.md#copy-directly-to-another-ssh-tab) to send them to another tab.
 
 ### Session tools
@@ -77,13 +76,13 @@ Right-click in a terminal for Copy, Paste, Select all, Copy line, Copy screen an
 | Open a local folder | **Session → Open local folder**. The Windows installer adds [Open in HopTerm](docs/compatibility.md#open-in-hopterm) to Explorer. Portable users can enable it in Settings. |
 | Arrange and reopen tabs | **View** offers stacked, side-by-side, four-pane and detached terminals. [Saved workspaces](docs/workspace.md#named-workspaces) open fresh sessions. To reattach a running shell, enable [Keep shell running on server](docs/workspace.md#keep-a-remote-job-running) when connecting and choose **Resume workspace** on startup. |
 | Monitor Linux over SSH | **View → Resource details** lets you pick a filesystem and network interface, check file handles and export [recent samples](docs/resources.md) to CSV. |
-| Forward a port | **Tools → SSH tunnels** supports [local and reverse tunnels](docs/tunnels.md). Save a local preset to reopen manually. [Screenshot](design/tunnels.png) |
+| Forward a port | **Tools → SSH tunnels** supports [local, reverse and SOCKS5 tunnels](docs/tunnels.md). Save a local preset to reopen manually. [Screenshot](design/tunnels.png) |
 | Work across terminals | **Tools → Macros & broadcast** lets you review commands and target tabs before sending. [Terminal tools](docs/terminal.md) also cover highlighting, linked scrolling, transcripts and clipboard requests. |
 | Navigate by keyboard | **Ctrl+Shift+F** searches terminal history. **F6** switches between the shell and Files. In Files, **Ctrl+L** edits the path, **Ctrl+F** filters and **F5** refreshes. |
 
 ## Save and restore
 
-The [master passphrase](docs/security.md#choose-how-to-sign-in) is optional and recommended for saved SSH passwords. It requires at least eight characters. You can also use the system keychain or enter passwords each time.
+The [master passphrase](docs/security.md#choose-how-to-sign-in) is optional and recommended for saved SSH passwords. It requires at least eight characters. In **Settings → Master key**, choose **Once per session** to unlock until you quit or lock manually. **No master password…** moves existing passwords to the system keychain after verifying your passphrase. You can also enter passwords each time.
 
 **[Encrypted database sync](docs/backup.md#database-sync).** In **Tools → Sync & backups**, connect to PostgreSQL, MySQL or a MongoDB replica set. HopTerm finds `hopterm_sync` or creates it if the login has permission. Choose whether to include **all saved SSH passwords** with your profiles and appearance settings. Select **Start sync** and wait for **Synced** before wiping a device.
 
@@ -97,7 +96,7 @@ The separate [MCP server](docs/mcp.md) starts with an empty host list. You can a
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.3.0 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.3.0.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.4.0 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.4.0.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm

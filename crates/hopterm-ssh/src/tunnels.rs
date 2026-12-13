@@ -1,5 +1,7 @@
 //! Per-session TCP forwarding. Only explicit listeners on the authenticated
 //! transport may deliver a channel to the user's loopback interface.
+mod socks;
+
 use crate::{
     Event, Events, Outcome,
     connection::{Stream, Transport},
@@ -33,6 +35,8 @@ const SERVER: &str = "SSH server refused remote forwarding. Check permissions an
 pub enum TunnelDirection {
     Local,
     Remote,
+    /// Local loopback only. Each client supplies its own TCP destination.
+    Socks5,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,7 +58,23 @@ pub enum TunnelState {
 }
 
 impl TunnelSpec {
+    pub fn socks5(listen_port: u16) -> Self {
+        Self {
+            direction: TunnelDirection::Socks5,
+            listen_port,
+            host: String::new(),
+            port: 0,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.direction == TunnelDirection::Socks5 {
+            return if self.host.is_empty() && self.port == 0 {
+                Ok(())
+            } else {
+                Err("A SOCKS5 tunnel cannot have a fixed destination.")
+            };
+        }
         if self.port == 0 {
             return Err("Enter a destination port from 1 to 65535.");
         }
@@ -72,9 +92,13 @@ impl TunnelSpec {
     }
 }
 
+fn unicast(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()
+}
+
 fn valid_target(host: &str) -> bool {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast();
+        return unicast(ip);
     }
     host.len() <= 253
         && host.bytes().any(|b| b.is_ascii_alphabetic())
@@ -370,18 +394,27 @@ impl Tunnel {
 
 async fn bridge(transport: Transport, spec: TunnelSpec, peer: Peer) -> Outcome<()> {
     let (mut tcp, channel) = match peer {
-        Peer::Local(tcp, peer) => {
+        Peer::Local(mut tcp, peer) => {
             if !peer.ip().is_loopback() {
                 return Err("Only local connections can use this tunnel.");
             }
+            let dynamic = spec.direction == TunnelDirection::Socks5;
+            let (host, port) = if dynamic {
+                socks::target(&mut tcp).await?
+            } else {
+                (spec.host, spec.port)
+            };
             let opening = transport.channel_open_direct_tcpip(
-                spec.host,
-                u32::from(spec.port),
+                host,
+                u32::from(port),
                 peer.ip().to_string(),
                 u32::from(peer.port()),
             );
-            let channel = timeout(CONNECT, opening)
-                .await
+            let result = timeout(CONNECT, opening).await;
+            if dynamic {
+                socks::acknowledge(&mut tcp, &result).await?;
+            }
+            let channel = result
                 .map_err(|_| "The destination timed out.")?
                 .map_err(|_| "SSH forwarding denied or destination unavailable.")?;
             (tcp, channel)

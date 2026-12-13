@@ -42,6 +42,7 @@ def access_log(color=False):
 class LocalFiles(asyncssh.SFTPServer):
     def __init__(self, channel, root, faults, stopping, active):
         super().__init__(channel, chroot=str(root))
+        self.root = root
         self.faults = faults
         self.stopping = stopping
         self.active = active
@@ -84,6 +85,11 @@ class LocalFiles(asyncssh.SFTPServer):
 
     async def read(self, file_obj, offset, size):
         await self.interrupt("read", offset)
+        if offset == 0 and "deny-first-read" in self.faults:
+            raise asyncssh.SFTPPermissionDenied("Saved prefix requested")
+        if offset >= 128 * 1024 and "slow-download" in self.faults:
+            self.faults.remove("slow-download")
+            await asyncio.sleep(0.6)
         if offset == 32768 and "short-read" in self.faults:
             self.faults.remove("short-read")
             size = min(73, size)
@@ -94,6 +100,19 @@ class LocalFiles(asyncssh.SFTPServer):
         return data
 
     def open(self, path, pflags, attrs):
+        if (path == b"/srv/app/sample.bin" and pflags & asyncssh.FXF_READ
+                and "rewrite-prefix" in self.faults):
+            # Only this disposable fixture's seeded file. Simulate a writer
+            # replacing content while preserving SFTP v3 size and timestamp.
+            self.faults.remove("rewrite-prefix")
+            source = self.root / "srv/app/sample.bin"
+            info = os.stat(source)
+            with open(source, "r+b") as edited:
+                edited.seek(270_000)
+                byte = edited.read(1)
+                edited.seek(270_000)
+                edited.write(bytes([byte[0] ^ 1]))
+            os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
         file_obj = super().open(path, pflags, attrs)
         # NTFS doesn't expose POSIX group/other bits. Emulate the requested
         # mode only for an exclusively created, private test stage. Keep

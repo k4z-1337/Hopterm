@@ -2,7 +2,7 @@
 
 ## Install the stable version
 
-Use the [1.3.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.3.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
+Use the [1.4.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.4.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.4.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
 
 ## Try a CI build
 
@@ -62,7 +62,7 @@ target/release/hopterm --smoke-test local-smoke
 python scripts/desktop-smoke.py target/release/hopterm ssh-smoke
 ```
 
-The crash test deliberately exits a child process after its first acknowledged upload data. A second process opens the workspace, checks for a recovery prompt, authorizes continuation and compares the final download. The loopback test server rejects attempts to overwrite previous bytes. A separate [Compose test](../crates/hopterm-backup/tests/deployment.rs) uses a disposable CI project to verify recovery after container replacement and token rotation.
+The crash test deliberately exits a child process after its first acknowledged upload data. A second process resumes the upload, pauses and resumes a download, then exits abruptly. A third process checks the saved download checkpoint, resumes after approval and compares all received bytes. The loopback test server rejects attempts to overwrite previous bytes. A separate [Compose test](../crates/hopterm-backup/tests/deployment.rs) uses a disposable CI project to verify recovery after container replacement and token rotation.
 
 Build the optimized app first and append `.exe` to each executable path on Windows. Choose **new** output directories with existing parents for both desktop commands. Each creates `desktop.png` in its output folder. The local shell image may contain your username or working directory. The [SSH wrapper](../scripts/desktop-smoke.py) uses two disposable sessions to check prompt following and a file round trip. It also captures the light theme, split panes, connection editor, settings, backups, the command palette, a listening local SSH tunnel, an example workspace recovery and a server copy. The test confirms the second tab refreshes after the copy. The scripted window ignores keyboard, pointer, clipboard and file input from other work on your desktop. Leave it visible while it captures frames. If the GUI exits with a panic, check the run folder for `panic-location.txt`. It records the Rust source filename and line number. Inspect screenshots for sensitive information before sharing.
 
@@ -87,7 +87,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 
 1. Update the desktop Cargo version and lockfile. Check download paths in the README, release notes, both licenses, dependency notices and compatibility notes. Push the reviewed commit to the default branch.
 2. Wait for every [CI job](../.github/workflows/ci.yml) to pass on that commit. Native jobs run the [packager](../scripts/package.py) followed by the [verifier](../scripts/verify_package.py). The verifier reopens the archives, compares their payloads to the build, checks native metadata and recalculates the hashes.
-3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.3.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
+3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.4.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
 4. The [release workflow](../.github/workflows/release.yml) checks the default branch tip and matches the exact commit against a successful push run of CI. It [downloads the tested artifacts](https://github.com/actions/download-artifact) from that run. Only the upload job can write to the repository. It checks all eight filenames and hashes against the native manifests, writes `SHA256SUMS` and uses [GitHub CLI](https://cli.github.com/manual/gh_release_create) to upload the files. An existing release blocks publication.
 5. Download all four installers, four portable archives and `SHA256SUMS` from GitHub. Compare the digests, test a fresh extraction and check the release flags. An upload failure can leave a partial draft. Inspect the draft before retrying and never move a published tag.
 

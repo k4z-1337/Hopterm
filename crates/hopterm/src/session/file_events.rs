@@ -372,3 +372,107 @@ fn end_key_reveals_the_last_virtualized_row_for_clicking() {
     ui.key(Key::PageDown, Modifiers::NONE);
     assert_eq!(ui.tab.files.selected.as_deref(), Some("row-99"));
 }
+
+#[test]
+fn only_checkpoint_events_change_a_saved_download_offset() {
+    use crate::uploads::Journal;
+    use std::fs;
+    let mut tab = Harness::new().tab;
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Journal::open(dir.path()).unwrap();
+    tab.journal = Some(journal.clone());
+    tab.recover_downloads = true;
+    let e = &mut tab.files.entries[1];
+    e.size = 100;
+    e.modified = Some(7);
+    let dst = dir.path().join("a.txt");
+    let name = "/srv/app/a.txt";
+    let id = tab.transfer(Direction::Download, dst.clone(), name.into());
+    let token = tab.files.jobs[0].token.unwrap();
+    let saved = || Journal::open(dir.path()).unwrap().all().pop().unwrap();
+    tab.event(Event::DownloadCheckpoint {
+        id,
+        bytes: 16,
+        digest: [1; 32],
+    });
+    tab.event(Event::Transfer {
+        id,
+        bytes: 48,
+        done: false,
+        error: None,
+    });
+    tab.checkpoint();
+    let receipt = saved();
+    assert_eq!(receipt.bytes, 16);
+    assert_eq!(receipt.download_sha256, Some([1; 32]));
+    assert_eq!(tab.files.jobs[0].bytes, 48);
+    assert!(journal.download_checkpoint(token, 101, [2; 32]).is_err());
+    assert_eq!(saved(), receipt);
+    // A failed write cannot mix a partial hash with a newer byte offset.
+    let path = dir.path().join("pending-uploads.json");
+    let backup = dir.path().join("prior");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    tab.event(Event::DownloadCheckpoint {
+        id,
+        bytes: 64,
+        digest: [2; 32],
+    });
+    assert!(tab.files.jobs[0].recovery_warning.is_some());
+    assert_eq!(journal.all(), vec![receipt.clone()]);
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    tab.event(Event::DownloadCheckpoint {
+        id,
+        bytes: 80,
+        digest: [3; 32],
+    });
+    assert!(tab.files.jobs[0].recovery_warning.is_none());
+    tab.event(Event::Transfer {
+        id,
+        bytes: 89,
+        done: true,
+        error: Some("Stopped".into()),
+    });
+    assert_eq!(saved().bytes, 80);
+    assert_eq!(saved().download_sha256, Some([3; 32]));
+    tab.transfer(Direction::Download, dst, name.into());
+    assert!(tab.files.jobs[1].done && tab.files.jobs[1].error.is_some());
+    tab.resume(saved(), false);
+    let id = tab.files.jobs[2].id;
+    tab.event(Event::Transfer {
+        id,
+        bytes: 81,
+        done: true,
+        error: Some(hopterm_ssh::DOWNLOAD_REMOVED.into()),
+    });
+    assert!(Journal::open(dir.path()).unwrap().all().is_empty());
+}
+
+#[test]
+fn untracked_downloads_do_not_create_receipts_for_temporary_or_unverifiable_files() {
+    use crate::uploads::Journal;
+    let mut tab = Harness::new().tab;
+    let dir = tempfile::tempdir().unwrap();
+    tab.journal = Some(Journal::open(dir.path()).unwrap());
+    tab.recover_downloads = true;
+    tab.files.entries[0].modified = Some(1); // Directory.
+    tab.files.entries[1].modified = Some(1);
+    tab.files.entries[2].modified = Some(1);
+    tab.files.entries[2].is_link = true;
+    for (name, direction) in [
+        ("logs", Direction::Download),
+        ("a.txt", Direction::Stage),
+        ("b.txt", Direction::Download),
+        ("c.txt", Direction::Download),
+    ] {
+        tab.transfer(direction, dir.path().join(name), tab.files.child(name));
+    }
+    assert!(
+        tab.files
+            .jobs
+            .iter()
+            .all(|job| !job.done && job.token.is_none())
+    );
+    assert!(!dir.path().join("pending-uploads.json").exists());
+}

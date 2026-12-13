@@ -523,7 +523,7 @@ impl App {
                     );
                 }
                 if t.files.jobs.iter().any(|j| !j.done && j.token.is_some()) {
-                    ui.label("Open Transfers to continue individual uploads after reconnecting.");
+                    ui.label("Open Transfers to resume tracked files after reconnecting.");
                 }
                 ui.horizontal_wrapped(|ui| {
                     if danger(ui, "Close session").clicked() {
@@ -560,7 +560,7 @@ impl App {
                     .iter()
                     .any(|t| t.files.jobs.iter().any(|j| !j.done && j.token.is_some()))
                 {
-                    ui.label("HopTerm will ask about unfinished file uploads on your next launch. Downloads and folder transfers must be restarted.");
+                    ui.label("HopTerm will offer to resume tracked files on your next launch. Folder transfers must be restarted.");
                 }
                 ui.horizontal_wrapped(|ui| {
                     if danger(ui, "Quit HopTerm").clicked() {
@@ -777,12 +777,14 @@ impl App {
             }
             Dialog::Tunnels(id) => {
                 if let Some(cmd) = self.tunnels(ui, id) {
+                    self.clear_tunnel_consent();
                     return Action::Run(cmd);
                 }
                 rule(ui);
                 if confirm(ui, "Done", Icon::Check).clicked()
                     || ui.input(|i| i.key_pressed(Key::Escape))
                 {
+                    self.clear_tunnel_consent();
                     Action::Close
                 } else {
                     Action::Stay
@@ -1390,13 +1392,28 @@ impl App {
     }
     fn transfers(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Transfers");
+        if self.journal.is_some() {
+            let mut recover = !self.work.disable_download_recovery;
+            if check(ui, &mut recover, "Offer to resume interrupted file downloads")
+                .on_hover_text("Applies to new file downloads with a server modification time. Saves both paths locally. Excludes folders and drag or clipboard staging.")
+                .changed()
+            {
+                self.work.disable_download_recovery = !recover;
+                if let Err(reason) = self.persist() {
+                    self.work.disable_download_recovery = recover;
+                    self.tell(reason);
+                } else {
+                    for tab in &mut self.tabs {
+                        tab.recover_downloads = recover;
+                    }
+                }
+            }
+        } else {
+            ui.weak("Transfer recovery is unavailable in this workspace.");
+        }
         let paused = self.interrupted();
         if !paused.is_empty()
-            && primary(
-                ui,
-                &format!("Review interrupted uploads ({})", paused.len()),
-            )
-            .clicked()
+            && primary(ui, &format!("Resume transfers ({})…", paused.len())).clicked()
         {
             return Action::Show(Dialog::Recover(None));
         }
@@ -1411,7 +1428,7 @@ impl App {
             }
             ui.strong(format!("{}   ·   #{}", t.title(), t.id));
             rule(ui);
-            let mut cancel_id = None;
+            let mut stop = None;
             for j in t.files.jobs.iter_mut().rev() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(match j.direction {
@@ -1436,17 +1453,38 @@ impl App {
                         ui.weak(size(j.bytes));
                     }
                     if !j.done {
+                        if j.token.is_some()
+                            && ui
+                                .add_enabled(!j.cancelling, ActionButton::new("Pause"))
+                                .on_hover_text("Keep the partial file and resume it after review.")
+                                .clicked()
+                        {
+                            j.cancelling = true;
+                            stop = Some(Command::Pause(j.id));
+                        }
                         if ui
                             .add_enabled(!j.cancelling, ActionButton::new("Cancel"))
                             .clicked()
                         {
                             j.cancelling = true;
-                            cancel_id = Some(j.id);
+                            stop = Some(Command::Cancel(j.id));
                         }
                     } else if let Some(reason) = &j.error {
-                        if j.token
-                            .is_some_and(|token| paused.iter().any(|p| p.token == token))
-                        {
+                        let pending = j
+                            .token
+                            .is_some_and(|token| paused.iter().any(|p| p.token == token));
+                        if reason == hopterm_ssh::TRANSFER_PAUSED {
+                            if pending {
+                                if action_button(ui, "Resume…", Icon::Play).clicked() {
+                                    next = Some(Dialog::Recover(None));
+                                }
+                                ui.weak("Paused");
+                            } else {
+                                ui.weak("Stopped");
+                            }
+                            return;
+                        }
+                        if pending {
                             if ui.add(ActionButton::new("Review…")).clicked() {
                                 next = Some(Dialog::Recover(None));
                             }
@@ -1482,8 +1520,8 @@ impl App {
                     warn(ui, message);
                 }
             }
-            if let Some(id) = cancel_id {
-                t.send(Command::Cancel(id));
+            if let Some(command) = stop {
+                t.send(command);
             }
             if ui.add(ActionButton::new("Clear completed")).clicked() {
                 t.files.jobs.retain(|j| !j.done)

@@ -80,6 +80,13 @@ impl Target {
             key: tab.key.clone(),
         })
     }
+
+    fn locate(&self, app: &App) -> Result<usize> {
+        app.tabs
+            .iter()
+            .position(|tab| tab.id == self.id && Self::capture(app, tab).as_ref() == Some(self))
+            .ok_or(CHANGED)
+    }
 }
 
 struct Review {
@@ -114,14 +121,7 @@ impl Review {
         let indices: Vec<_> = self
             .targets
             .iter()
-            .map(|target| {
-                app.tabs
-                    .iter()
-                    .position(|t| {
-                        t.id == target.id && Target::capture(app, t).as_ref() == Some(target)
-                    })
-                    .ok_or(CHANGED)
-            })
+            .map(|target| target.locate(app))
             .collect::<Result<_>>()?;
         let input = encode(&self.body.text, self.enter)?;
         let mut sent = 0;
@@ -292,6 +292,29 @@ impl Composer {
         }
     }
 
+    fn refresh_targets(&mut self, app: &App) {
+        // A reconnect replaces a tab's ID. Never transfer its selection to
+        // the new session, or leave an invisible selection in the editor.
+        let before = self.targets.len();
+        if let Some(review) = &self.review {
+            for target in &review.targets {
+                if target.locate(app).is_err() {
+                    self.targets.remove(&target.id);
+                }
+            }
+        } else {
+            self.targets.retain(|id| {
+                app.tabs
+                    .iter()
+                    .any(|tab| tab.id == *id && Target::capture(app, tab).is_some())
+            });
+        }
+        if self.targets.len() != before {
+            self.acknowledged = false;
+            self.error = Some(CHANGED);
+        }
+    }
+
     fn targets(&mut self, ui: &mut Ui, app: &App) {
         ui.horizontal(|ui| {
             ui.strong("Send to");
@@ -326,6 +349,7 @@ impl Composer {
     fn confirm(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let review = self.review.as_ref().unwrap();
         let n = review.targets.len();
+        let expired = self.targets.len() != n;
         ui.heading(if n == 1 {
             "Review terminal input"
         } else {
@@ -337,7 +361,13 @@ impl Composer {
             .max_height(110.)
             .show(ui, |ui| {
                 for target in &review.targets {
-                    ui.add(Label::new(&target.label).wrap());
+                    let text = egui::RichText::new(&target.label);
+                    let text = if self.targets.contains(&target.id) {
+                        text
+                    } else {
+                        text.strikethrough()
+                    };
+                    ui.add(Label::new(text).wrap());
                 }
             });
         rule(ui);
@@ -362,7 +392,7 @@ impl Composer {
             );
         }
         let needs_check = n > 1 || enters > 0;
-        if needs_check {
+        if needs_check && !expired {
             ui.checkbox(
                 &mut self.acknowledged,
                 "I checked the input and the destination tabs.",
@@ -379,7 +409,7 @@ impl Composer {
                     format!("Send once to {n} tabs")
                 };
                 ui.add_enabled(
-                    !needs_check || self.acknowledged,
+                    !expired && (!needs_check || self.acknowledged),
                     ActionButton::primary(&text).with_icon(Icon::Play),
                 )
                 .clicked()
@@ -402,6 +432,7 @@ impl Composer {
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
+        self.refresh_targets(app);
         if self.review.is_some() {
             return self.confirm(ui, app);
         }
@@ -440,13 +471,58 @@ mod tests {
     use crate::productivity::Tools;
 
     #[test]
+    fn vanished_targets_expire_approval_and_cannot_become_hidden_selections() {
+        let ctx = egui::Context::default();
+        let app = App::open(&ctx, None);
+        let mut composer = Composer {
+            targets: BTreeSet::from([42]),
+            review: Some(Review {
+                targets: vec![Target {
+                    id: 42,
+                    label: "#42   Test shell".into(),
+                    key: None,
+                }],
+                body: Script::default(),
+                enter: false,
+            }),
+            acknowledged: true,
+            ..Default::default()
+        };
+        composer.refresh_targets(&app);
+        assert!(!composer.acknowledged);
+        assert!(composer.targets.is_empty());
+        assert_eq!(composer.error, Some(CHANGED));
+
+        // A reconnect can also happen before opening the review.
+        composer.review = None;
+        composer.targets.insert(42);
+        composer.refresh_targets(&app);
+        assert!(composer.targets.is_empty());
+    }
+
+    #[track_caller]
+    fn wait_until(ctx: &egui::Context, app: &mut App, ready: impl Fn(&App) -> bool) {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        loop {
+            for t in &mut app.tabs {
+                t.poll(ctx);
+            }
+            if ready(app) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
     #[ignore = "requires HOPTERM_TEST_PYTHON with AsyncSSH"]
     fn broadcast_rechecks_targets_before_queuing_any_input() {
         use std::{
             io::{BufRead, BufReader},
             path::Path,
             process::{Command, Stdio},
-            time::{Duration, Instant},
         };
         let secret = uuid::Uuid::new_v4().to_string();
         let mut server = Command::new(std::env::var_os("HOPTERM_TEST_PYTHON").unwrap())
@@ -470,6 +546,7 @@ mod tests {
             profile.address.host = "127.0.0.1".into();
             profile.address.name = format!("session {id}");
             profile.address.user = "mira".into();
+            profile.address.method = crate::model::Method::Password;
             profile.address.port = details["port"].as_u64().unwrap().try_into().unwrap();
             let key = details["fingerprint"].as_str().unwrap().to_owned();
             app.work
@@ -485,23 +562,13 @@ mod tests {
             ));
         }
         let wait_for = |app: &mut App, want: &str, count: usize| {
-            let start = Instant::now();
-            loop {
-                for tab in &mut app.tabs {
-                    tab.poll(&ctx);
-                }
-                if app
-                    .tabs
+            wait_until(&ctx, app, |app| {
+                app.tabs
                     .iter()
                     .filter(|t| t.terminal.visible_text().contains(want))
                     .count()
                     >= count
-                {
-                    break;
-                }
-                assert!(start.elapsed() < Duration::from_secs(12));
-                std::thread::sleep(Duration::from_millis(25));
-            }
+            });
         };
         wait_for(&mut app, "/srv/app", 3);
         let compose = |message: &str| Script {
@@ -525,9 +592,98 @@ mod tests {
             assert!(!text.contains("stale"));
             assert_eq!(text.contains("broadcast-ok"), ids.contains(&tab.id));
         }
+        mixed_split_reconnect(&ctx, &mut app, secret);
         drop(app);
         drop(server.stdin.take());
         assert!(server.wait().unwrap().success());
+    }
+
+    fn mixed_split_reconnect(ctx: &egui::Context, app: &mut App, secret: String) {
+        // Only shell built-ins. Avoid user startup scripts and history files.
+        #[cfg(windows)]
+        let (path, args) = (
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NoExit".into(),
+                "-Command".into(),
+                "Remove-Module PSReadLine -ErrorAction SilentlyContinue".into(),
+            ],
+        );
+        #[cfg(unix)]
+        let (path, args) = (
+            std::path::PathBuf::from("/bin/bash"),
+            vec![
+                "--noprofile".into(),
+                "--norc".into(),
+                "+o".into(),
+                "history".into(),
+                "-i".into(),
+            ],
+        );
+        let local = crate::clients::Program {
+            name: "Local test".into(),
+            path,
+            args,
+        };
+        app.add(Tab::client(4, ctx, local));
+        app.tabs.swap(0, 3);
+        app.select(0);
+        app.split = Some(1);
+        let line =
+            |t: &Tab, value: &str| t.terminal.visible_text().lines().any(|s| s.trim() == value);
+        wait_until(ctx, app, |a| {
+            !a.tabs[0].terminal.visible_text().trim().is_empty()
+        });
+        assert!(app.tabs[0].enqueue_macro(b"echo local-ready\r"));
+        wait_until(ctx, app, |a| line(&a.tabs[0], "local-ready"));
+
+        let mut composer = Composer::new(app, &app.tabs[0]);
+        let old = app.tabs[1].id;
+        composer.targets.insert(old);
+        composer.draft.text = "echo expired-input".into();
+        composer.review =
+            Some(Review::prepare(app, &composer.targets, &composer.draft, true).unwrap());
+        composer.acknowledged = true;
+
+        // Reconnect in the same slot with the same account, key and display
+        // name. A new session must never inherit the previous approval.
+        let profile = app.tabs[1].profile.clone().unwrap();
+        assert!(app.tabs[1].enqueue_macro(b"exit\r"));
+        wait_until(ctx, app, |a| a.tabs[1].state == crate::State::Closed);
+        let mut login = crate::Editor::new(profile);
+        login.reconnect = Some(old);
+        login.save = false;
+        login.pass = crate::model::Secret::new(secret);
+        app.connect(&mut login).unwrap();
+        assert_ne!(app.tabs[1].id, old);
+        wait_until(ctx, app, |a| {
+            a.tabs[1].terminal.visible_text().contains("/srv/app")
+        });
+        assert_eq!(composer.review.as_ref().unwrap().queue(app), Err(CHANGED));
+        composer.refresh_targets(app);
+        assert!(!composer.acknowledged);
+        assert_eq!(composer.targets, BTreeSet::from([4]));
+
+        // Explicitly select the replacement and review fresh input. The local
+        // shell is first in tab order and would expose a partial stale send.
+        composer.targets.insert(app.tabs[1].id);
+        composer.draft.text = "echo reviewed-input".into();
+        let reviewed = Review::prepare(app, &composer.targets, &composer.draft, true).unwrap();
+        reviewed.queue(app).unwrap();
+        wait_until(ctx, app, |a| {
+            a.tabs[..2].iter().all(|t| line(t, "reviewed-input"))
+        });
+        for t in &app.tabs {
+            let text = t.terminal.visible_text();
+            assert!(!text.contains("expired-input"));
+            assert_eq!(
+                text.contains("reviewed-input"),
+                composer.targets.contains(&t.id)
+            );
+        }
     }
 
     #[test]

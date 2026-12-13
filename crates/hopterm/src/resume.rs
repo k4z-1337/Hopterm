@@ -459,17 +459,17 @@ impl App {
         let Some(layout) = self.recovery.saved.as_ref() else {
             return true;
         };
-        let uploads = self.interrupted().len();
+        let transfers = self.interrupted().len();
         let count = layout
             .tabs
             .iter()
             .filter(|t| matches!(t, Item::Ssh { shell: Some(_), .. }))
             .count();
         ui.weak(format!(
-            "{} tabs   ·   {} to reattach   ·   {} interrupted uploads",
+            "{} tabs   ·   {} to reattach   ·   {} interrupted transfers",
             layout.tabs.len(),
             count,
-            uploads
+            transfers
         ));
         rule(ui);
         ScrollArea::vertical().max_height(200.).show(ui, |ui| {
@@ -536,8 +536,8 @@ impl App {
         });
         rule(ui);
         ui.label("HopTerm checks the saved host keys before connecting. A missing tmux shell stays closed. No commands or tunnels restart.");
-        if uploads > 0 {
-            ui.weak("Review interrupted uploads separately before sending any files.");
+        if transfers > 0 {
+            ui.weak("Review interrupted transfers separately before continuing.");
         }
         if layout
             .tabs

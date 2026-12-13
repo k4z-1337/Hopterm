@@ -318,6 +318,8 @@ pub struct Workspace {
     pub keep_vault_on_switch: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_vault_idle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_download_recovery: bool,
     // This local binding never goes into a portable snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_binding: Option<Uuid>,

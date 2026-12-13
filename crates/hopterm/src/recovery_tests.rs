@@ -38,23 +38,23 @@ fn opening_a_workspace_does_not_reconnect_or_send_unfinished_uploads() {
     assert_eq!(app.tabs.len(), 1);
     let item = app.interrupted().pop().unwrap();
     assert_eq!(item.bytes, 3);
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.add(test_tab());
     // A tab that accepted a new key in-session must reconnect with the pin.
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.tabs[1].pinned_at_connect = true;
     app.tabs[1].profile.as_mut().unwrap().address.user = "different".into();
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.tabs[1].profile.as_mut().unwrap().address.user = "sample".into();
     app.tabs[1].key = None;
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.tabs[1].key = Some(item.fingerprint.clone());
     let key = app.work.trust.remove(&item.endpoint()).unwrap();
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.work.trust.insert(item.endpoint(), key);
     assert!(app.tabs[1].files.jobs.is_empty());
     fs::write(&path, b"edited fixture").unwrap();
-    assert!(app.resume_upload(&item).is_err());
+    assert!(app.resume_transfer(&item, false).is_err());
     app.journal.as_ref().unwrap().forget(item.token).unwrap();
     assert!(app.interrupted().is_empty());
     assert_eq!(fs::read(path).unwrap(), b"edited fixture");
@@ -111,7 +111,7 @@ fn disabled_recovery_survives_retry_and_trust_must_be_current() {
     assert!(!t.trusted(&app.work));
 }
 
-// This ignored integration test uses the real desktop state machine across two
+// This ignored integration test uses the real desktop state machine across three
 // processes. The parent owns a temporary workspace and a loopback-only fixture.
 #[test]
 #[ignore = "requires HOPTERM_TEST_PYTHON with AsyncSSH"]
@@ -131,7 +131,7 @@ fn abrupt_exit_and_resume() {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ssh-smoke.py"))
         .env("HOPTERM_TEST_PASSWORD", &pw)
         .env("HOPTERM_TEST_APPEND_ONLY", "1")
-        .env("HOPTERM_TEST_SFTP_FAULT", "slow-write")
+        .env("HOPTERM_TEST_SFTP_FAULT", "slow-write,slow-download")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -164,10 +164,15 @@ fn abrupt_exit_and_resume() {
             .unwrap()
     };
     let first = run("interrupt");
-    let success = first.code() == Some(77) && run("recover").success();
+    let success = first.code() == Some(77)
+        && run("recover").code() == Some(78)
+        && run("recover-download").success();
     drop(server.stdin.take());
     let _ = server.wait();
-    assert!(success, "Expected intentional exit 77 then recovery");
+    assert!(
+        success,
+        "Expected deliberate exits during upload and download, then recovery"
+    );
     let db = fs::read_to_string(temp.path().join("pending-uploads.json")).unwrap();
     assert_eq!(db, "{}");
 }
@@ -224,20 +229,63 @@ fn child(dir: &Path) {
     assert!(matches!(app.dialog, Some(Dialog::Recover(None))));
     let receipt = app.interrupted().pop().unwrap();
     assert!(receipt.bytes > 0 && receipt.bytes < receipt.total);
-    assert!(receipt.local == path && receipt.remote == remote);
-    assert!(app.resume_upload(&receipt).is_err());
+    let download = stage == "recover-download";
+    let dst = dir.join("received").join("payload.bin");
+    assert_eq!(receipt.local, if download { &dst } else { &path }.as_path());
+    assert_eq!(receipt.remote, remote);
+    assert_eq!(receipt.download_sha256.is_some(), download);
+    if download {
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(&bytes[..receipt.bytes as usize]).into();
+        assert_eq!(receipt.download_sha256, Some(digest));
+        assert!(!dst.exists());
+    }
+    assert!(app.resume_transfer(&receipt, false).is_err());
     app.add(smoke::fixture(2));
     pump(&mut app, &ctx, |t| t.state == State::Live);
     assert!(app.tabs[1].files.jobs.is_empty());
-    app.resume_upload(&receipt).unwrap();
-    assert!(app.resume_upload(&receipt).is_err());
+    app.resume_transfer(&receipt, false).unwrap();
+    assert!(app.resume_transfer(&receipt, false).is_err());
     pump(&mut app, &ctx, |t| t.files.jobs[0].done);
     let job = &app.tabs[1].files.jobs[0];
     assert!(job.error.is_none(), "{:?}", job.error);
     assert_eq!(job.bytes, bytes.len() as u64);
-    let dst = dir.join("verification.bin");
-    app.tabs[1].transfer(Direction::Download, dst.clone(), remote.into());
-    pump(&mut app, &ctx, |t| t.files.jobs[1].done);
-    assert!(fs::read(dst).unwrap() == bytes);
     assert!(app.interrupted().is_empty());
+    if download {
+        assert!(fs::read(&dst).unwrap() == bytes);
+        assert!(
+            !dst.with_file_name(format!(".hopterm-{}.part", receipt.token))
+                .exists()
+        );
+        return;
+    }
+    fs::create_dir(dst.parent().unwrap()).unwrap();
+    app.tabs[1].list(session::Listing::Browse, "/srv/app".into());
+    pump(&mut app, &ctx, |t| {
+        t.files.listing.is_none() && t.files.download_source(remote).is_some()
+    });
+    let t = &mut app.tabs[1];
+    let id = t.transfer(Direction::Download, dst.clone(), remote.into());
+    pump(&mut app, &ctx, |t| {
+        t.files.jobs[1].bytes > 0 || t.files.jobs[1].done
+    });
+    let job = &app.tabs[1].files.jobs[1];
+    assert!(!job.done && job.token.is_some(), "{:?}", job.error);
+    app.tabs[1].send(Command::Pause(id));
+    pump(&mut app, &ctx, |t| t.files.jobs[1].done);
+    assert_eq!(
+        app.tabs[1].files.jobs[1].error.as_deref(),
+        Some(hopterm_ssh::TRANSFER_PAUSED)
+    );
+    let item = app.interrupted().pop().unwrap();
+    assert!(item.download_sha256.is_some() && item.bytes > 0);
+    assert!(!dst.exists());
+    app.resume_transfer(&item, false).unwrap();
+    pump(&mut app, &ctx, |t| {
+        t.files.jobs[2].bytes > 0 || t.files.jobs[2].done
+    });
+    assert!(!app.tabs[1].files.jobs[2].done);
+    assert!(app.interrupted().is_empty());
+    // No shutdown callback can update an offset or clean up the partial.
+    std::process::exit(78);
 }

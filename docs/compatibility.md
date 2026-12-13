@@ -1,18 +1,18 @@
-# HopTerm Desktop 1.3.0
+# HopTerm Desktop 1.4.0
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.4.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.3.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.4.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.4.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.3.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.3.0-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.3.0-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.4.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.4.0-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.4.0-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 
@@ -24,7 +24,7 @@ Close HopTerm and the optional MCP process before updating. Keep an [encrypted b
 | Ubuntu 24.04 x64 | Run `sudo apt install ./filename.deb` with the downloaded package name. Launch HopTerm from the applications menu. Remove with `sudo apt remove hopterm`. | Extract the tarball and run `./hopterm`. Install the dependencies described in [Builds](releases.md). |
 | macOS Apple Silicon or Intel | Open the matching DMG. Drag HopTerm.app into Applications and replace the older copy when prompted. Remove by moving the app to Trash. | Extract the tarball and open HopTerm.app. Copy the separate MCP executable only if needed. |
 
-The app stores profiles, preferences and pending upload paths in the operating system's user configuration directory, including when run from a portable archive. Installers leave these files and keychain entries in place. Keep your old portable copy until you've checked the new one. Only one process may write the workspace at once. Avoid running an older version against newer data.
+The app stores profiles, preferences and pending transfer paths in the operating system's user configuration directory, including when run from a portable archive. Installers leave these files and keychain entries in place. Keep your old portable copy until you've checked the new one. Only one process may write the workspace at once. Avoid running an older version against newer data.
 
 If you disconnected sync on a release candidate and now see **Review**, open **Tools → Sync & backups**, choose **Disconnect** to clear a leftover login reference and reconnect if needed. Remote history stays intact.
 
@@ -109,9 +109,9 @@ Install clients separately. Availability depends on build options and host confi
 
 ## Known limits
 
-- Upload recovery applies to regular files submitted individually or as a multiple-file selection. A folder tree, download or temporary clipboard copy has to start again. Verifying a large partial can take time because HopTerm reads back the saved bytes. A partial left after an interruption consumes space on the server. See [Resume an upload](transfers.md#resume-an-upload).
+- [Transfer recovery](transfers.md#pause-and-resume-files) applies to individual regular files, including multiple selections. A download needs a server modification time. Folder trees, temporary downloads and copies between servers must restart. Incomplete files use space on the receiving device.
 - If the server identifies itself as Windows OpenSSH, HopTerm uses the account’s default shell and skips Bash integration and Linux monitoring. On other servers without a POSIX shell, turn off Bash integration in the connection editor.
 - Bash integration or a compatible OSC 7 prompt is needed for directory following. Linux hosts provide supported resource readings. For keyboard-interactive authentication and jumps through open SSH tabs, see [SSH sign-in and jump hosts](security.md#ssh-sign-in-and-jump-hosts). Interactive second factors must use keyboard-interactive prompts.
 - Native outgoing drag uses a staged copy on Windows, macOS and supported Wayland desktops. Use **Copy file** or **Download** on X11. The terminal relies on platform fonts. Text rendering, keyboard layouts and accessibility support need more hardware testing.
-- The vault protects saved passwords. Profile metadata, upload paths, logs in scrollback and temporary downloaded files can remain readable to your OS account. Database sync is automatic once configured. Separate encrypted file backups are manual. The agent policy is separate from the app.
+- The vault protects saved passwords. Profile metadata, transfer paths, logs in scrollback and temporary downloaded files can remain readable to your OS account. Database sync is automatic once configured. Separate encrypted file backups are manual. The agent policy is separate from the app.
 - Before using production credentials, complete an independent security review, test sleep and screen lock on each target, and verify a backup restore on a clean computer. The [roadmap](roadmap.md) lists manual acceptance tests. Automated builds cannot establish every desktop gesture or signing requirement.

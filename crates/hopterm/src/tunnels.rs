@@ -58,6 +58,13 @@ impl Draft {
         } else {
             port(&self.listener).ok_or("Choose a listening port from 1 to 65535.")?
         };
+        if self.direction == Direction::Socks5 {
+            return if self.consent {
+                Ok(TunnelSpec::socks5(listen_port))
+            } else {
+                Err("Confirm local access before starting the SOCKS5 proxy.")
+            };
+        }
         let spec = TunnelSpec {
             direction: self.direction,
             listen_port,
@@ -78,25 +85,18 @@ impl Draft {
 
     fn direction(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let changed = choice(
-                ui,
-                &mut self.direction,
-                Direction::Local,
-                "Local",
-                Icon::Download,
-            )
-            .changed()
-                | choice(
-                    ui,
-                    &mut self.direction,
-                    Direction::Remote,
-                    "Remote",
-                    Icon::Upload,
-                )
-                .changed();
-            if changed {
-                self.listener.clear();
-                self.consent = false;
+            for (direction, label, icon) in [
+                (Direction::Local, "Local", Icon::Download),
+                (Direction::Remote, "Remote", Icon::Upload),
+                (Direction::Socks5, "SOCKS5", Icon::Next),
+            ] {
+                if choice(ui, &mut self.direction, direction, label, icon).changed() {
+                    self.listener.clear();
+                    self.consent = false;
+                }
+            }
+            if self.direction == Direction::Socks5 {
+                return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ComboBox::from_id_salt("ports")
@@ -127,25 +127,44 @@ impl Draft {
 
     fn fields(&mut self, ui: &mut Ui) {
         let local = self.direction == Direction::Local;
-        ui.weak(if local {
-            "Connect on this computer to a service the SSH server can reach."
-        } else {
-            "Connect on the SSH server to a service running on this computer."
+        let proxy = self.direction == Direction::Socks5;
+        ui.weak(match self.direction {
+            Direction::Local => "Connect on this computer to a service the SSH server can reach.",
+            Direction::Remote => "Connect on the SSH server to a service running on this computer.",
+            Direction::Socks5 => {
+                "Use one local proxy for multiple TCP destinations through this SSH session."
+            }
         });
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(132.);
-                ui.strong(if local { "Local port" } else { "Server port" });
+                ui.strong(if local || proxy {
+                    "Local port"
+                } else {
+                    "Server port"
+                });
                 changed |= ui
                     .add(
                         TextEdit::singleline(&mut self.listener)
-                            .hint_text(if local { "Auto" } else { "e.g. 8080" })
+                            .hint_text(if local || proxy { "Auto" } else { "e.g. 8080" })
                             .desired_width(121.)
                             .char_limit(5),
                     )
                     .changed();
             });
+            if proxy {
+                ui.vertical(|ui| {
+                    ui.set_width(152.);
+                    ui.strong("Proxy address");
+                    ui.monospace("127.0.0.1");
+                });
+                ui.vertical(|ui| {
+                    ui.strong("Destination");
+                    ui.label("Chosen by the connecting app");
+                });
+                return;
+            }
             ui.add_space(2.);
             ui.vertical(|ui| {
                 ui.set_width(28.);
@@ -189,7 +208,14 @@ impl Draft {
         if changed {
             self.consent = false;
         }
-        if !local {
+        if proxy {
+            ui.colored_label(ui.visuals().warn_fg_color, "Any app or user on this computer can use the proxy without a password while it is open.");
+            check(
+                ui,
+                &mut self.consent,
+                "Allow local apps to use this SSH session",
+            );
+        } else if !local {
             ui.colored_label(ui.visuals().warn_fg_color, "The SSH server and its users can access this local service. Only share it with a trusted server.");
             check(
                 ui,
@@ -257,7 +283,8 @@ impl Tunnels {
         }
         if spec.listen_port != 0
             && self.rows.iter().any(|row| {
-                row.spec.direction == spec.direction
+                // Fixed and dynamic local listeners share the same ports.
+                (row.spec.direction == Direction::Remote) == (spec.direction == Direction::Remote)
                     && row.listening.unwrap_or(row.spec.listen_port) == spec.listen_port
             })
         {
@@ -290,8 +317,13 @@ impl Tunnels {
             }
         });
         match spec {
+            Err(_) if !trusted => {
+                ui.weak("Reconnect and verify the server key first.");
+            }
             Err(e)
-                if !self.draft.port.is_empty() || !trusted || !self.draft.listener.is_empty() =>
+                if self.draft.consent
+                    || !self.draft.port.is_empty()
+                    || !self.draft.listener.is_empty() =>
             {
                 ui.weak(e);
             }
@@ -323,10 +355,13 @@ impl Tunnels {
 
 impl Forward {
     fn show(&mut self, ui: &mut Ui) -> bool {
-        let (side, dest) = if self.spec.direction == Direction::Local {
-            ("Local", format!("{}:{}", self.spec.host, self.spec.port))
-        } else {
-            ("Server", format!("This computer · {}", self.spec.port))
+        let (side, dest) = match self.spec.direction {
+            Direction::Local => ("Local", format!("{}:{}", self.spec.host, self.spec.port)),
+            Direction::Remote => ("Server", format!("This computer · {}", self.spec.port)),
+            Direction::Socks5 => (
+                "SOCKS5",
+                "Choose SOCKS5 in your app. Enable proxy DNS for remote lookup.".to_owned(),
+            ),
         };
         let mut stop = false;
         ui.horizontal(|ui| {
@@ -355,10 +390,7 @@ impl Forward {
                         ready,
                         ActionButton::new("Copy address").with_icon(Icon::Copy),
                     )
-                    .on_hover_text(format!(
-                        "Copy the listening address on the {} side",
-                        side.to_lowercase()
-                    ))
+                    .on_hover_text("Copy the listening address and port")
                     .clicked()
                 {
                     ui.ctx().copy_text(address);
@@ -384,6 +416,13 @@ fn endpoint(t: &Tab) -> String {
 }
 
 impl App {
+    pub fn clear_tunnel_consent(&mut self) {
+        // The panel can reopen via the menu, host list or status bar.
+        for tab in &mut self.tabs {
+            tab.tunnels.draft.consent = false;
+        }
+    }
+
     pub fn tunnel_target(&self) -> u64 {
         let active = &self.tabs[self.active];
         if !active.files_only && active.profile.is_some() && active.state == State::Live {
@@ -397,6 +436,7 @@ impl App {
 
     pub fn tunnels(&mut self, ui: &mut Ui, selected: &mut u64) -> Option<CommandId> {
         ui.heading("SSH tunnels");
+        let previous = *selected;
         let label = self
             .tabs
             .iter()
@@ -422,6 +462,9 @@ impl App {
         if let Some(tab) = self.tabs.iter_mut().find(|t| {
             t.id == *selected && t.state == State::Live && t.profile.is_some() && !t.files_only
         }) {
+            if previous != *selected {
+                tab.tunnels.draft.consent = false;
+            }
             let profile = tab
                 .profile
                 .as_ref()
@@ -496,5 +539,40 @@ mod tests {
         assert_eq!(tunnels.rows[0].warning, Some("Refused"));
         tunnels.event(2, TunnelState::Stopped);
         assert_eq!(tunnels.count(), 0);
+    }
+
+    #[test]
+    fn socks5_requires_fresh_consent_and_shares_the_local_port_space() {
+        let mut tunnels = Tunnels {
+            draft: Draft {
+                direction: Direction::Socks5,
+                host: "old-host.invalid".into(),
+                port: "1234".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(tunnels.draft.spec().is_err());
+        tunnels.draft.consent = true;
+        let spec = tunnels.draft.spec().unwrap();
+        assert_eq!(spec, TunnelSpec::socks5(0));
+        assert!(tunnels.can_start(&spec, false).is_err());
+        let _ = tunnels.start(spec);
+        assert!(!tunnels.draft.consent);
+        tunnels.event(1, TunnelState::Listening(4444));
+        let mut fixed = TunnelSpec {
+            direction: Direction::Local,
+            listen_port: 4444,
+            host: "127.0.0.1".into(),
+            port: 5432,
+        };
+        assert!(tunnels.can_start(&fixed, true).is_err());
+        fixed.direction = Direction::Remote;
+        assert!(tunnels.can_start(&fixed, true).is_ok());
+        tunnels.event(1, TunnelState::Stopped);
+        fixed.direction = Direction::Local;
+        let _ = tunnels.start(fixed);
+        tunnels.event(2, TunnelState::Listening(4444));
+        assert!(tunnels.can_start(&TunnelSpec::socks5(4444), true).is_err());
     }
 }

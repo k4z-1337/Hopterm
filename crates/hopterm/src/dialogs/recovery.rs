@@ -23,7 +23,7 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn resume_upload(&mut self, receipt: &Receipt) -> Result<()> {
+    pub(crate) fn resume_transfer(&mut self, receipt: &Receipt, verify_remote: bool) -> Result<()> {
         // Revalidate the exact receipt at the point of consent. A live
         // connection is never chosen just by name, profile ID or IP.
         if !self.interrupted().contains(receipt) {
@@ -31,17 +31,17 @@ impl App {
         }
         let tab = &mut self.tabs[self.active];
         receipt.check(tab, &self.work.trust)?;
-        tab.resume(receipt.clone());
+        tab.resume(receipt.clone(), verify_remote);
         Ok(())
     }
 
-    fn recovery_editor(&self, upload: &Receipt) -> Editor {
-        let profile = self.work.hosts.iter().find(|p| upload.matches(p));
+    fn recovery_editor(&self, item: &Receipt) -> Editor {
+        let profile = self.work.hosts.iter().find(|p| item.matches(p));
         let mut editor = Editor::new(profile.cloned().unwrap_or_else(|| {
             let mut p = Profile::default();
-            p.address.host = upload.host.clone();
-            p.address.port = upload.port;
-            p.address.user = upload.user.clone();
+            p.address.host = item.host.clone();
+            p.address.port = item.port;
+            p.address.user = item.user.clone();
             p
         }));
         editor.save = profile.is_some();
@@ -54,19 +54,27 @@ impl App {
         if items.is_empty() {
             return Action::Close;
         }
-        ui.heading("Interrupted uploads");
-        ui.label("Choose a file to continue. HopTerm checks the server’s partial copy before sending the remaining bytes.");
+        ui.heading("Resume transfers");
+        ui.label("Check the account and both paths. HopTerm verifies each partial file before continuing.");
         ui.weak(
             "Nothing resumes automatically. Choose Later to return here from Tools → Transfers.",
         );
         for item in items {
             rule(ui);
+            let download = item.download_sha256.is_some();
+            let direction = if download { "Download" } else { "Upload" };
             ui.strong(format!(
-                "{}@{}  ·  port {}",
+                "{direction}  ·  {}@{}  ·  port {}",
                 item.user, item.host, item.port
             ));
-            ui.label(format!("From   {}", item.local.display()));
-            ui.label(format!("To       {}", item.remote));
+            let local = item.local.display().to_string();
+            let (from, to) = if download {
+                (&item.remote, &local)
+            } else {
+                (&local, &item.remote)
+            };
+            ui.label(format!("From   {from}"));
+            ui.label(format!("To       {to}"));
             ui.weak(&item.fingerprint);
             ui.add(
                 ProgressBar::new(item.bytes as f32 / item.total.max(1) as f32)
@@ -80,9 +88,14 @@ impl App {
             if *remove == Some(item.token) {
                 warn(
                     ui,
-                    "Forget this recovery entry? The local file and any hidden server copy will stay in place.",
+                    "Forget this recovery entry? The original and any partial copy will stay in place.",
                 );
-                ui.monospace(format!(".hopterm-{}.part", item.token));
+                let partial = format!(".hopterm-{}.part", item.token);
+                if download {
+                    ui.monospace(item.local.with_file_name(partial).display().to_string());
+                } else {
+                    ui.monospace(partial);
+                }
                 if danger(ui, "Forget entry").clicked() {
                     if let Some(journal) = &self.journal
                         && let Err(e) = journal.forget(item.token)
@@ -101,11 +114,24 @@ impl App {
             if !trusted {
                 warn(
                     ui,
-                    "The trusted key has changed or was removed. This upload is blocked.",
+                    "The trusted key has changed or was removed. This transfer is blocked.",
                 );
             }
             let mut action = None;
             ui.push_id(item.token, |ui| {
+                let mut verify_remote = false;
+                if download && item.bytes > 0 && trusted && item.available(&self.tabs[self.active]) {
+                    let id = ui.id().with("verify-download");
+                    verify_remote = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    if crate::style::check(ui, &mut verify_remote, "Recheck saved bytes on server").changed() {
+                        ui.data_mut(|d| d.insert_temp(id, verify_remote));
+                    }
+                    ui.weak(if verify_remote {
+                        "Reads the saved portion over SSH again and stops if the contents differ."
+                    } else {
+                        "Use for stable files. Size and time checks can miss a rewrite. Recheck if unsure."
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     if trusted {
                         if item.available(&self.tabs[self.active]) {
@@ -116,7 +142,7 @@ impl App {
                             )
                             .clicked()
                             {
-                                match self.resume_upload(&item) {
+                                match self.resume_transfer(&item, verify_remote) {
                                     Ok(()) => action = Some(Action::Show(Dialog::Transfers)),
                                     Err(reason) => self.tell(reason),
                                 }

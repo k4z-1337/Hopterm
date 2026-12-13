@@ -16,11 +16,11 @@ pub(super) struct Lease(Uuid);
 impl Lease {
     pub(super) fn claim(token: Uuid) -> Outcome<Self> {
         if token.is_nil() {
-            return Err("Invalid upload token");
+            return Err("Invalid transfer token");
         }
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if active.contains(&token) {
-            return Err("Upload is already active");
+            return Err("Transfer is already active");
         }
         active.push(token);
         Ok(Self(token))

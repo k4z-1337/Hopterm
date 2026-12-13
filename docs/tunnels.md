@@ -23,6 +23,18 @@ On your next connection choose **Local → Saved local tunnels → Open**. Wait 
 
 HopTerm stores up to 16 local presets per profile in the local workspace. Database sync and encrypted backups omit these shortcuts. Changing the account, SSH address, port or jump route clears that profile’s presets. A changed server key blocks reopening. Verify the new key independently, then forget the old preset and save a new one if appropriate. Remote forwarding always requires fresh consent.
 
+## Use a SOCKS5 proxy
+
+Use **SOCKS5** when an application needs several TCP destinations through one SSH session. A **Local** tunnel gives access to just one service.
+
+1. Open **Tools → SSH tunnels** and check the SSH session and account. Choose **SOCKS5** and leave **Local port** blank for a free port, or enter a specific port.
+2. Review the local access warning. **Any user or app on this computer can connect without a proxy password while the listener is open.** Choose **Allow local apps to use this SSH session** and select **Start tunnel**.
+3. When the status reads **Listening**, choose **Copy address**. In the connecting app, select SOCKS5, enter `127.0.0.1` and the displayed port, and use no proxy authentication. Keep using each service’s own credentials and TLS settings.
+4. If the app has a **Proxy DNS** option, enable it to send hostnames through SSH. If the app resolves names itself, the lookup happens on this computer. HopTerm leaves system proxy and DNS settings unchanged.
+5. Select **Stop** when finished. Disconnecting the tab also closes the listener. The proxy is never saved as a preset or started on reconnect.
+
+HopTerm accepts [SOCKS5 TCP CONNECT requests](https://www.rfc-editor.org/rfc/rfc1928.html#section-4) for DNS names and IPv4 or IPv6 addresses. The SSH server must allow forwarding and be able to reach the destination. A denied connection leaves the proxy available for other requests. SOCKS4, BIND, UDP and proxy credentials are unsupported.
+
 ## Share a local service with a trusted SSH server
 
 Choose **Remote**. Enter a free **Server port** and the **Service port** of the application running here. For example, if the server port is 9080 and your local service uses 8080, a client on the server can use `127.0.0.1:9080` to reach this computer's `127.0.0.1:8080`. Confirm access and start the tunnel. **Copy address** now copies the server-side address.
@@ -33,5 +45,5 @@ Treat this as granting the SSH server and its users access to that service. Use 
 
 - **Done** closes the panel. Forwarding continues. Choose **Stop** beside the address to close its listener and active connections. Disconnecting the SSH tab ends all its tunnels. They never restart automatically or get copied into sync or backup.
 - If a port is busy, choose another. Local ports can be automatic. Remote ports must be explicit. If the server does not confirm a remote request or cancellation, disconnect that SSH session to release the port.
-- Each SSH tab supports eight tunnels, each with up to 16 active connections. SSH protects the segment between your computer and the SSH server. Use end-to-end encryption when the service requires it.
-- This release covers TCP local and remote forwarding. Dynamic SOCKS, UDP, saved groups and automatic reconnection remain outside this version.
+- Each SSH tab supports eight tunnels, each with up to 16 active connections. Pending SOCKS5 handshakes count toward this limit and time out after ten seconds. SSH protects the segment between your computer and the SSH server. Use end-to-end encryption when the service requires it.
+- Forwarding supports local, remote and dynamic TCP tunnels. UDP, saved groups and automatic reconnection remain outside this version.

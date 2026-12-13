@@ -23,6 +23,7 @@ use tokio::{
 };
 
 mod copy;
+pub use copy::valid_local_path;
 mod editor;
 pub use editor::{FileAction, FileReply, FileRequest, FileSnapshot, MAX_TEXT_BYTES, TextEncoding};
 mod relay;
@@ -58,6 +59,18 @@ enum Operation {
     Upload,
     Download,
     Resumable(ApprovedUpload),
+    TrackedDownload(ApprovedDownload),
+}
+
+#[derive(Clone, Copy)]
+struct ApprovedDownload {
+    token: uuid::Uuid,
+    resume: bool,
+    expected_size: u64,
+    expected_modified: u64,
+    offset: u64,
+    digest: [u8; 32],
+    verify_remote: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +83,8 @@ struct ApprovedUpload {
 
 #[derive(Default)]
 struct Stop {
+    pausable: bool,
+    paused: AtomicBool,
     cancelled: AtomicBool,
     interrupted: AtomicBool,
 }
@@ -246,6 +261,14 @@ impl Manager {
                 self.relay(*relay);
                 return;
             }
+            Command::Pause(id) => {
+                if let Some(flag) = self.pending.get(&id).and_then(Weak::upgrade)
+                    && flag.pausable
+                {
+                    flag.paused.store(true, Ordering::Release);
+                }
+                return;
+            }
             Command::Cancel(id) => {
                 if let Some(flag) = self.pending.get(&id).and_then(Weak::upgrade) {
                     flag.cancelled.store(true, Ordering::Release);
@@ -283,6 +306,31 @@ impl Manager {
             }
             Command::Upload { id, local, remote } => (id, Operation::Upload, local, remote),
             Command::Download { id, local, remote } => (id, Operation::Download, local, remote),
+            Command::DownloadResumable {
+                id,
+                local,
+                remote,
+                token,
+                resume,
+                expected_size,
+                expected_modified,
+                offset,
+                digest,
+                verify_remote,
+            } => (
+                id,
+                Operation::TrackedDownload(ApprovedDownload {
+                    token,
+                    resume,
+                    expected_size,
+                    expected_modified,
+                    offset,
+                    digest,
+                    verify_remote,
+                }),
+                local,
+                remote,
+            ),
             Command::UploadResumable {
                 id,
                 local,
@@ -304,7 +352,14 @@ impl Manager {
             ),
             _ => return,
         };
-        let Some(mut job) = self.begin(id, Arc::new(Stop::default())) else {
+        let stop = Stop {
+            pausable: matches!(
+                operation,
+                Operation::Resumable(_) | Operation::TrackedDownload(_)
+            ),
+            ..Default::default()
+        };
+        let Some(mut job) = self.begin(id, Arc::new(stop)) else {
             return;
         };
         self.tasks.spawn(async move {
@@ -397,6 +452,8 @@ impl Stop {
     fn check(&self) -> Outcome<()> {
         if self.cancelled.load(Ordering::Acquire) {
             Err(CANCELLED)
+        } else if self.paused.load(Ordering::Acquire) {
+            Err(crate::TRANSFER_PAUSED)
         } else if self.interrupted.load(Ordering::Acquire) {
             Err(INTERRUPTED)
         } else {
@@ -431,8 +488,12 @@ impl Progress {
         if !copy::valid_local_path(&local) {
             return Err(INVALID);
         }
-        if matches!(operation, Operation::Resumable(approved) if approved.resume) && !shared.pinned
-        {
+        let resuming = match operation {
+            Operation::Resumable(approved) => approved.resume,
+            Operation::TrackedDownload(approved) => approved.resume,
+            _ => false,
+        };
+        if resuming && !shared.pinned {
             return Err("Resume requires the previously verified SSH fingerprint");
         }
         shared
@@ -441,6 +502,9 @@ impl Progress {
                 match operation {
                     Operation::Resumable(approved) => {
                         copy::resumable(sftp, self, &local, &remote, approved).await
+                    }
+                    Operation::TrackedDownload(approved) => {
+                        copy::download::resumable(sftp, self, &local, &remote, approved).await
                     }
                     other => {
                         copy::tree(

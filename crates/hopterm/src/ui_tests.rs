@@ -1209,3 +1209,119 @@ fn removing_master_password_keeps_login_across_restart_and_leaves_live_auth_alon
     );
     login.delete(&p.address).unwrap();
 }
+
+#[test]
+fn socks5_is_manual_and_stoppable_at_minimum_size() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    let p = h.app.tabs[0].profile.clone().unwrap();
+    let hash = format!("SHA256:{}", "A".repeat(43));
+    h.app.tabs[0].key = Some(hash.clone());
+    h.app.work.trust.insert(p.address.endpoint(), hash);
+    h.app.work.hosts.push(p);
+    h.app.run(actions::CommandId::Tunnels, &h.ctx);
+    h.activate("SOCKS5");
+    for label in [
+        "Local port",
+        "Proxy address",
+        "127.0.0.1",
+        "Chosen by the connecting app",
+    ] {
+        h.button(label);
+    }
+    assert!(
+        !h.visible
+            .iter()
+            .any(|(s, _)| matches!(s.as_str(), "Common ports" | "Save preset" | "Service port"))
+    );
+    let consent = "Allow local apps to use this SSH session";
+    h.activate(consent);
+    h.activate("Done");
+    h.app.dialog = Some(Dialog::Tunnels(h.app.tabs[0].id));
+    h.activate("Start tunnel");
+    assert_eq!(h.app.tabs[0].tunnels.count(), 0);
+    h.activate(consent);
+    h.activate("Start tunnel");
+    assert_eq!(h.app.tabs[0].tunnels.count(), 1);
+    assert_eq!(h.app.tabs[1].tunnels.count(), 0);
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Listening(41372));
+    h.button("SOCKS5  127.0.0.1:41372");
+    h.button("Copy address");
+    h.activate("Stop");
+    h.button("Stopping…");
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Stopped);
+    assert_eq!(h.app.tabs[0].tunnels.count(), 0);
+    assert!(h.app.work.hosts[0].presets.is_empty());
+}
+
+#[test]
+fn download_pause_review_and_local_preference_at_minimum_size() {
+    use crate::session::Direction;
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.dialog = Some(Dialog::Transfers);
+    let option = "Offer to resume interrupted file downloads";
+    h.activate(option);
+    assert!(h.app.work.disable_download_recovery);
+    assert!(h.app.tabs.iter().all(|tab| !tab.recover_downloads));
+    h.activate(option);
+    assert!(h.app.tabs.iter().all(|tab| tab.recover_downloads));
+    let tab = &mut h.app.tabs[0];
+    tab.pinned_at_connect = true;
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    tab.key = Some(fingerprint.clone());
+    h.app.work.trust.insert(
+        tab.profile.as_ref().unwrap().address.endpoint(),
+        fingerprint,
+    );
+    tab.files.path = "/var".into();
+    tab.files.entries.push(hopterm_ssh::Entry {
+        name: "example.log".into(),
+        is_dir: false,
+        is_link: false,
+        size: 1234,
+        modified: Some(31),
+    });
+    let dst = h.dir.path().join("example.log");
+    tab.transfer(Direction::Download, dst.clone(), "/var/example.log".into());
+    h.activate("Pause");
+    let j = &mut h.app.tabs[0].files.jobs[0];
+    assert!(j.cancelling && j.token.is_some());
+    j.done = true;
+    j.error = Some(hopterm_ssh::TRANSFER_PAUSED.into());
+    h.app
+        .journal
+        .as_ref()
+        .unwrap()
+        .download_checkpoint(j.token.unwrap(), 50, [7; 32])
+        .unwrap();
+    h.activate("Resume…");
+    h.button("Resume transfers");
+    h.button("From   /var/example.log");
+    h.button(&format!("To       {}", dst.display()));
+    h.activate("Later");
+    assert!(!dst.exists());
+    let entry = h.app.interrupted().pop().unwrap();
+    std::fs::write(&dst, b"keep").unwrap();
+    assert!(h.app.resume_transfer(&entry, false).is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+    std::fs::remove_file(&dst).unwrap();
+    h.app.offer_recovery();
+    h.activate("Recheck saved bytes on server");
+    h.button("Reads the saved portion over SSH again and stops if the contents differ.");
+    h.activate("Resume on tab #1");
+    assert!(matches!(h.app.dialog, Some(Dialog::Transfers)));
+    assert!(h.app.interrupted().is_empty());
+    let job = h.app.tabs[0].files.jobs.last().unwrap();
+    assert!(job.direction == Direction::Download && job.token == Some(entry.token));
+    assert!(job.checking_partial && !job.done);
+    h.activate(option);
+    let Harness { app, dir, .. } = h;
+    drop(app);
+    let (_, work) = Store::open(dir.path()).unwrap();
+    assert!(work.disable_download_recovery);
+}

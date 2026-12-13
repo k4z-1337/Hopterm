@@ -2,7 +2,7 @@
 //! or persist_noclobber. Keep original files and completed siblings intact.
 use super::{
     ApprovedUpload, EXISTS, INVALID, MAX_ITEMS, Outcome, Progress, Sftp, directory, safe_name,
-    same_file, sftp_error, verify_parent,
+    sftp_error, verify_parent,
 };
 use russh_sftp::{
     client::error::Error,
@@ -13,12 +13,10 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-use tokio::{
-    fs,
-    io::{AsyncReadExt, AsyncWriteExt},
-};
+use tokio::{fs, io::AsyncReadExt};
 use uuid::Uuid;
 
+pub(super) mod download;
 mod resume;
 
 const LOCAL: &str = "Local file access failed";
@@ -63,7 +61,8 @@ fn valid_local_name(name: &str) -> bool {
     safe_name(name)
 }
 
-pub(super) fn valid_local_path(path: &Path) -> bool {
+/// Validate path syntax before any metadata lookup, including journal recovery.
+pub fn valid_local_path(path: &Path) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.file_name().is_none() {
         return false;
@@ -183,7 +182,7 @@ pub(super) async fn tree(
                     }
                 }
                 russh_sftp::protocol::FileType::File => {
-                    download_file(sftp, job, &remote, &local, meta).await?
+                    download::ordinary(sftp, job, &remote, &local, meta).await?
                 }
                 _ => return Err(UNSUPPORTED),
             }
@@ -371,73 +370,6 @@ async fn upload_file(
         }
     }
     publish
-}
-
-async fn download_file(
-    sftp: &Sftp,
-    job: &mut Progress,
-    remote: &str,
-    local: &Path,
-    before: FileAttributes,
-) -> Outcome<()> {
-    let size = before.size.ok_or(CHANGED)?;
-    let staged =
-        tempfile::NamedTempFile::new_in(local.parent().ok_or(INVALID)?).map_err(local_error)?;
-    let (file, stage) = staged.into_parts();
-    let mut output = fs::File::from_std(file);
-    let h = sftp
-        .open(remote, OpenFlags::READ, FileAttributes::default())
-        .await
-        .map_err(sftp_error)?
-        .handle;
-    let received = async {
-        // A path can be swapped while OPEN is in flight. Check the handle
-        // independently of the directory entry, including for empty files.
-        let opened = sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs;
-        if !same_file(&before, &opened) {
-            return Err(CHANGED);
-        }
-        let mut offset = 0;
-        while offset < size {
-            job.check()?;
-            let want = (size - offset).min(CHUNK as u64) as u32;
-            let data = sftp
-                .read(h.clone(), offset, want)
-                .await
-                .map_err(sftp_error)?
-                .data;
-            if data.is_empty() || data.len() > want as usize {
-                return Err(CHANGED);
-            }
-            output.write_all(&data).await.map_err(local_error)?;
-            offset += data.len() as u64;
-            job.count(data.len() as u64);
-        }
-        output.flush().await.map_err(local_error)?;
-        output.sync_all().await.map_err(local_error)?;
-        let after = sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs;
-        if !same_file(&before, &after) {
-            return Err(CHANGED);
-        }
-        Ok(())
-    }
-    .await;
-    let closed = sftp.close(h).await.map_err(sftp_error);
-    drop(output);
-    received?;
-    closed?;
-    job.check()?;
-    let (parent, _) = remote.rsplit_once('/').ok_or(INVALID)?;
-    verify_parent(sftp, if parent.is_empty() { "/" } else { parent }).await?;
-    let now = sftp.lstat(remote).await.map_err(sftp_error)?.attrs;
-    if !same_file(&before, &now) {
-        return Err(CHANGED);
-    }
-    job.check()?;
-    stage
-        .persist_noclobber(local)
-        .map_err(|e| local_error(e.error))?;
-    Ok(())
 }
 
 #[cfg(test)]

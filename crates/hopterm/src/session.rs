@@ -115,6 +115,19 @@ impl Files {
     pub fn count(&self) -> usize {
         self.jobs.iter().filter(|j| !j.done).count()
     }
+    // Recovery is for actual explorer downloads, never clipboard/drag
+    // staging, links, folder trees, or servers that omit source times.
+    pub fn download_source(&self, remote: &str) -> Option<(u64, u64)> {
+        let name = remote.rsplit_once('/')?.1;
+        if self.child(name) != remote {
+            return None;
+        }
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.name == name && !e.is_dir && !e.is_link)?;
+        Some((entry.size, entry.modified?))
+    }
     pub fn child(&self, name: &str) -> String {
         format!("{}/{}", self.path.trim_end_matches('/'), name)
     }
@@ -124,6 +137,7 @@ pub struct Tab {
     pub id: u64,
     pub journal: Option<Journal>,
     pub recover_uploads: bool,
+    pub recover_downloads: bool,
     pub show_recovery: bool,
     pub name: String,
     pub profile: Option<Profile>,
@@ -165,6 +179,7 @@ impl Tab {
             id,
             journal: None,
             recover_uploads: false,
+            recover_downloads: false,
             show_recovery: false,
             name,
             profile: None,
@@ -431,7 +446,14 @@ impl Tab {
         f.error = None;
     }
     pub fn transfer(&mut self, direction: Direction, local: PathBuf, remote: String) -> u64 {
-        self.queue(direction, local, remote, None, self.recover_uploads)
+        let track = match direction {
+            Direction::Upload => self.recover_uploads,
+            Direction::Download => {
+                self.recover_downloads && self.files.download_source(&remote).is_some()
+            }
+            Direction::Stage | Direction::Relay => false,
+        };
+        self.queue(direction, local, remote, None, track)
     }
     pub fn trusted(&self, work: &crate::model::Workspace) -> bool {
         let (Some(p), Some(key)) = (&self.profile, &self.key) else {
@@ -457,12 +479,12 @@ impl Tab {
             j.recovery_requested,
         );
     }
-    pub fn resume(&mut self, item: Receipt) {
+    pub fn resume(&mut self, item: Receipt, verify_remote: bool) {
         self.queue(
-            Direction::Upload,
+            item.direction(),
             item.local.clone(),
             item.remote.clone(),
-            Some(item),
+            Some((item, verify_remote)),
             true,
         );
     }
@@ -471,18 +493,21 @@ impl Tab {
         direction: Direction,
         local: PathBuf,
         remote: String,
-        resume: Option<Receipt>,
+        resume: Option<(Receipt, bool)>,
         track: bool,
     ) -> u64 {
         let checking_partial = resume.is_some();
-        let mut receipt = resume;
+        let (mut receipt, verify_remote) = match resume {
+            Some((record, verify)) => (Some(record), verify),
+            None => (None, false),
+        };
         let mut failure = None;
-        if direction == Direction::Upload && track && !checking_partial {
+        if track && !checking_partial {
             match self
                 .journal
                 .as_ref()
                 .ok_or("Recovery unavailable. Check pending-uploads.json.")
-                .and_then(|journal| journal.begin(self, &local, &remote))
+                .and_then(|journal| journal.begin(self, direction, &local, &remote))
             {
                 Ok(record) => receipt = record,
                 Err(msg) => failure = Some(msg.to_owned()),
@@ -494,7 +519,7 @@ impl Tab {
         f.jobs.push(Job {
             id,
             token: receipt.as_ref().map(|item| item.token),
-            recovery_requested: track && direction == Direction::Upload,
+            recovery_requested: track,
             cancelling: false,
             checking_partial,
             recovery_warning: None,
@@ -511,15 +536,7 @@ impl Tab {
             return id;
         }
         self.send(if let Some(item) = receipt {
-            Command::UploadResumable {
-                id,
-                local,
-                remote,
-                token: item.token,
-                resume: checking_partial,
-                expected_size: item.total,
-                expected_modified: item.modified,
-            }
+            item.command(id, checking_partial, verify_remote)
         } else if direction == Direction::Upload {
             Command::Upload { id, local, remote }
         } else {
@@ -531,6 +548,7 @@ impl Tab {
         if let Some(journal) = &self.journal {
             for job in &self.files.jobs {
                 if !job.done
+                    && job.direction == Direction::Upload
                     && !job.checking_partial
                     && let Some(token) = job.token
                 {
@@ -640,6 +658,17 @@ impl Tab {
             }
             Event::Tunnel { id, state } => self.tunnels.event(id, state),
             Event::Metrics(m) => self.record_metrics(m),
+            Event::DownloadCheckpoint { id, bytes, digest } => {
+                if let Some(job) = self
+                    .files
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == id && j.direction == Direction::Download && !j.done)
+                    && let (Some(token), Some(journal)) = (job.token, &self.journal)
+                {
+                    job.recovery_warning = journal.download_checkpoint(token, bytes, digest).err();
+                }
+            }
             Event::Transfer {
                 id,
                 bytes,
@@ -655,12 +684,16 @@ impl Tab {
                     j.done = done || error.is_some();
                     j.error = error;
                     if let (Some(token), Some(journal)) = (j.token, &self.journal) {
-                        let removed = j.error.as_deref() == Some(ssh::PARTIAL_REMOVED);
+                        let removed = matches!(
+                            (j.direction, j.error.as_deref()),
+                            (Direction::Upload, Some(ssh::PARTIAL_REMOVED))
+                                | (Direction::Download, Some(ssh::DOWNLOAD_REMOVED))
+                        );
                         if j.done && (j.error.is_none() || removed) {
                             j.recovery_warning = journal.forget(token).err().map(|_| {
-                                "Recovery record could not be cleared. Inspect the server before forgetting the entry."
+                                "Recovery record could not be cleared. Inspect the destination before forgetting the entry."
                             });
-                        } else if !j.checking_partial {
+                        } else if j.direction == Direction::Upload && !j.checking_partial {
                             // A refusal during verification isn't a zero-byte upload.
                             match journal.progress(token, j.bytes, j.done || first_ack) {
                                 Ok(true) => j.recovery_warning = None,

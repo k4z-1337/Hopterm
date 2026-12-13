@@ -254,6 +254,7 @@ impl App {
     fn attach_journal(&self, tab: &mut Tab) {
         tab.journal = self.journal.clone();
         tab.recover_uploads = tab.journal.is_some();
+        tab.recover_downloads = tab.journal.is_some() && !self.work.disable_download_recovery;
     }
     fn add(&mut self, mut tab: Tab) {
         self.attach_journal(&mut tab);
