@@ -138,7 +138,11 @@ fn preview_icon() -> Vec<u8> {
         })
         .clone()
 }
-fn drag_ready(t: &mut Tab, ui: &Ui, frame: &eframe::Frame) -> Option<Request> {
+fn drag_ready(
+    t: &mut Tab,
+    ui: &Ui,
+    frame: &impl raw_window_handle::HasWindowHandle,
+) -> Option<Request> {
     if let Some(id) = t.files.clipboard
         && let Some(j) = t.files.jobs.iter().find(|j| j.id == id && j.done)
     {
@@ -561,7 +565,7 @@ fn footnote(ui: &Ui, rect: Rect, f: &Files) -> Option<Request> {
 pub fn panel(
     ui: &mut Ui,
     t: &mut Tab,
-    frame: &eframe::Frame,
+    frame: &impl raw_window_handle::HasWindowHandle,
     focused: &mut bool,
 ) -> Option<Request> {
     let bounds = ui.available_rect_before_wrap();

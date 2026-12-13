@@ -69,7 +69,7 @@ fn exchange_status(ui: &Ui, slot: Rect, algorithm: &str) {
 }
 
 impl App {
-    pub fn window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    pub fn window(&mut self, ctx: &Context, frame: &impl raw_window_handle::HasWindowHandle) {
         if self.dialog.is_none() && !Popup::is_any_open(ctx) {
             self.shortcuts(ctx);
         }
@@ -257,7 +257,7 @@ impl App {
             self.run(cmd, &ctx);
         }
     }
-    fn rail(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn rail(&mut self, ui: &mut Ui, frame: &impl raw_window_handle::HasWindowHandle) {
         let r = ui.max_rect();
         let w = r.width() - 1.;
         let ctx = ui.ctx().clone();
@@ -374,7 +374,12 @@ impl App {
             self.run(Cmd::Settings, &ctx)
         }
     }
-    fn show_file_browser(&mut self, ui: &mut Ui, body: Rect, frame: &eframe::Frame) {
+    fn show_file_browser(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        frame: &impl raw_window_handle::HasWindowHandle,
+    ) {
         let t = &mut self.tabs[self.active];
         let result = files::panel(
             &mut child(ui, ("files", t.id), body),
@@ -1048,7 +1053,7 @@ impl App {
             ink,
         );
     }
-    fn terminals(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn terminals(&mut self, ui: &mut Ui, frame: &impl raw_window_handle::HasWindowHandle) {
         let r = ui.max_rect();
         let dark = ui.visuals().dark_mode;
         let edge = if dark { color(0x344359) } else { line(ui) };

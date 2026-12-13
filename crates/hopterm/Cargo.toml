@@ -7,6 +7,7 @@ publish = false
 description = "Native SSH terminal, server explorer and resource monitor"
 
 [dependencies]
+raw-window-handle = "0.6"
 ring = "0.17"
 hex = "0.4"
 semver = "1"
@@ -47,6 +48,10 @@ rustix = {version="1.1.6", features=["fs", "process"]}
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["wgpu"] }
+egui-winit = { version = "=0.33.3", default-features = false, features = ["clipboard", "links", "accesskit"] }
+egui_software_backend = { version = "=0.0.2", default-features = false, features = ["std"] }
+softbuffer = { version = "0.4.8", default-features = false }
+bytemuck = "1"
 wgpu = { version = "=27.0.1", default-features = false, features = ["dx12", "std", "wgsl"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 winreg = { version = "0.56", features = ["transactions"] }

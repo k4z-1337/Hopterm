@@ -7,6 +7,8 @@ mod dialogs;
 #[cfg(windows)]
 mod explorer;
 mod files;
+#[cfg(windows)]
+mod gdi;
 mod host_menu;
 mod import;
 mod launch;
@@ -832,6 +834,18 @@ impl eframe::App for App {
         }
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        if self.smoke.is_none()
+            && let Some(msg) = self.linux.update(ctx, frame)
+        {
+            self.tell(msg);
+        }
+        self.draw(ctx, frame);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ctx: &Context, frame: &impl raw_window_handle::HasWindowHandle) {
         if let Some(reason) = self.fatal.clone() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("HopTerm");
@@ -841,12 +855,6 @@ impl eframe::App for App {
                 }
             });
             return;
-        }
-        #[cfg(target_os = "linux")]
-        if self.smoke.is_none()
-            && let Some(msg) = self.linux.update(ctx, frame)
-        {
-            self.tell(msg);
         }
         self.poll(ctx);
         if ctx.input(|i| i.viewport().close_requested())
