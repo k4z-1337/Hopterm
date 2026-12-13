@@ -43,7 +43,7 @@ A verified download waits for your normal quit. HopTerm never closes a session t
 | Linux system package | Offers the matching `.deb`. Install it with your package manager. |
 | Mac app | Updates a writable, standard HopTerm.app matching the installed architecture. An Intel build running under Rosetta stays Intel. Copy the app off the disk image first. |
 
-Read-only, customized and unsupported layouts may require a manual upgrade. HopTerm never asks for administrator privileges to replace files. It checks a [signed manifest](security.md#update-verification) before installation. A newly published release may appear before its signature is ready. If verification fails, check again later. For the latest bundled guides and screenshots, use a fresh archive or the online documentation.
+Read-only, customized and unsupported layouts may require a manual upgrade. The desktop updater checks a [signed manifest](security.md#update-verification) and runs without administrator privileges. It leaves system VPN tools alone. On Windows, disconnect and use [Refresh tools](vpn.md#set-up-a-windows-client) separately with administrator approval. A newly published release may appear before its signature is ready. If verification fails, check again later. For the latest bundled guides and screenshots, use a fresh archive or the online documentation.
 
 If Windows loses power during replacement, keep any `.hopterm-previous` folder until you have a working copy. If HopTerm fails to open, reinstall a verified setup or extract the complete verified portable ZIP to a fresh directory. Your workspace is stored separately.
 

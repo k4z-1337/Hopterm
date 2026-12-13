@@ -10,7 +10,7 @@ HopTerm also checks for [stable GitHub updates](compatibility.md#automatic-updat
 
 | Task | How it works in HopTerm |
 | --- | --- |
-| Connect and organize | Double-click to connect. Right-click to edit, duplicate, copy an address, remove a host or open SFTP alone. [Import SSH metadata](compatibility.md#import-ssh-hosts) from CSV or PuTTY on Windows. Move and launch groups. |
+| Connect and organize | Double-click to connect. Right-click to rename, edit, duplicate, copy an address, remove a host or open SFTP alone. [Import SSH metadata](compatibility.md#import-ssh-hosts) from CSV or PuTTY on Windows. Move and launch groups. |
 | Sign in | Use a password, a private key, a selected agent identity or keyboard-interactive login. Generate Ed25519 keys. Choose the [optional master password or system keychain](security.md) for saved passwords. |
 | Use a jump host | Route through an open, verified SSH tab. Chain tabs across gateways and confirm each host key. |
 | Arrange tabs | Split horizontally or vertically, view four panes or detach a terminal. Save named collections. [Workspace recovery](workspace.md) supports opt-in tmux reattachment. |
@@ -20,6 +20,7 @@ HopTerm also checks for [stable GitHub updates](compatibility.md#automatic-updat
 | Move data | Drop files from the OS, paste copied files, review transfers, retry or cancel, pause and resume individual uploads and downloads and [copy between SSH tabs](transfers.md#copy-directly-to-another-ssh-tab). |
 | Monitor servers | Select filesystems and interfaces, inspect system file handles, opt into network volume queries and export sample history from [live resources](resources.md). |
 | Forward a service | Start and stop [local, reverse and SOCKS5 tunnels](tunnels.md) with loopback listener addresses. Save local forwards for manual reuse. |
+| Route this computer through a gateway | The [VPN preview](vpn.md) pairs Windows x64, Mac and Linux clients with a Linux gateway over SSH. WireGuard and Rosenpass use UDP. Choose selected networks or full IPv4 routing with a session kill switch. [Test coverage and limits](roadmap.md#vpn-preview) |
 
 ## Coverage limits
 

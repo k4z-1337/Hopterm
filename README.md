@@ -40,18 +40,21 @@ The [security model](docs/security.md) still needs independent review. Test reco
 
 ## Planned work
 
+[Roadmap and testing priorities](docs/roadmap.md) · [VPN coverage by platform](docs/roadmap.md#vpn-preview) · [Unscheduled features](docs/roadmap.md#unscheduled-features)
+
 | Area | Available in 1.6.0 | Remaining work |
 | --- | --- | --- |
 | Distribution | Automatic updates on supported installations, with signed checksums. | Publisher signing, Mac notarization and clean-machine validation. |
 | Connections and recovery | Use jump hosts, interactive login, local, reverse or SOCKS5 tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
-| VPN preview | Windows x64, Mac and Linux clients, Linux gateway, WireGuard with Rosenpass. | Physical network leak testing, sleep and roaming. |
-| Desktop integration | Drop or paste files into the server browser. Drag files out on supported desktops. | Verify both directions in Explorer, Finder, GNOME Files and Dolphin. Test vault locking across suspend and screen lock. |
+| VPN preview | Windows x64, Mac and Linux clients, Linux gateway, WireGuard with Rosenpass. | Windows and Mac full routing, live DNS, link loss, sleep and roaming. |
+| Desktop integration | Drop or paste files into the server browser. Drag files out on supported desktops. | Check native gestures in Explorer, Finder, GNOME Files and Dolphin. |
+| Passwords and recovery | Optional master password or OS keychain. Encrypted sync to PostgreSQL, MySQL or MongoDB. | Check screen lock, suspend and clean-machine restores. Independent security review remains open. |
 
 **[Unscheduled features](docs/roadmap.md#unscheduled-features)** include resuming folder transfers, S3 browsing, an embedded X server and built-in RDP/VNC viewers.
 
 **Available through other apps.** Choose **Session → Shells & other clients** to launch [installed programs](docs/compatibility.md#shells-and-installed-clients) for RDP, VNC, X11 and serial connections.
 
-The [roadmap](docs/roadmap.md) also tracks signing, macOS notarization and independent security review. See the [feature comparison](docs/mobaxterm.md#coverage-limits) for other gaps.
+See the [feature comparison](docs/mobaxterm.md#coverage-limits) for other gaps.
 
 ## Get started
 
@@ -66,7 +69,7 @@ Right-click in a terminal for Copy, Paste, Select all, Copy line, Copy screen an
 ### Work with files
 
 - **Follow the shell.** Try `cd /tmp`. [Follow terminal](docs/transfers.md#follow-terminal) is on by default. It needs Bash integration, compatible OSC 7 reports or a persistent tmux session. Browsing manually pins the folder. Recheck **Follow terminal** to catch up.
-- **Transfer files.** Drop files or folders into the remote list or focus it and press **Ctrl+V** to paste copied files. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
+- **Transfer files.** Drop files or folders into the remote list or focus it and press **Ctrl+V** (**Cmd+V** on Mac) to paste copied files. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
 - **Recover a transfer.** Leave recovery enabled to resume [individual uploads](docs/transfers.md#resume-an-upload) and [downloads](docs/transfers.md#resume-a-download), including regular files selected together. Folder transfers and temporary clipboard or drag copies start over.
 - **Edit and compare.** Press **F4** to edit, **Ctrl+S** to save or **Alt+Enter** for permissions. Some Windows OpenSSH files [open read-only](docs/transfers.md#edit-remote-text). Focus **Files** and press **Ctrl+Shift+M** to [compare two remote folders](docs/transfers.md#compare-two-remote-folders). Right-click selected files and choose [Copy to server…](docs/transfers.md#copy-directly-to-another-ssh-tab) to send them to another tab.
 

@@ -1,43 +1,59 @@
 # HopTerm roadmap
 
-[Desktop 1.6.0](https://github.com/mclol0/Hopterm/releases/tag/v1.6.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-160) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
+**Desktop 1.6.0** · Reviewed 13 December 2026 · [Latest release](https://github.com/mclol0/Hopterm/releases/latest) · [Build results](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) · [Feature comparison](mobaxterm.md)
+
+The next priority is testing VPN recovery, file transfers and saved logins on real desktops. The VPN is a preview on all three operating systems.
+
+## Recent changes
+
+- [1.6.0](https://github.com/mclol0/Hopterm/releases/tag/v1.6.0) adds the Windows VPN client and in-app setup. [1.5.0](https://github.com/mclol0/Hopterm/releases/tag/v1.5.0) added the Mac VPN clients.
+- [1.4.0](https://github.com/mclol0/Hopterm/releases/tag/v1.4.0) introduced the Linux VPN, individual transfer recovery, SOCKS5 forwarding and renewed approval after a [broadcast](terminal.md#send-a-command-to-several-tabs) target reconnects.
+- [1.3.0](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0) added host naming, vault unlock choices, more [editor encodings](transfers.md#edit-remote-text), [folder filtering](transfers.md#compare-two-remote-folders) and automatic pauses for [background monitoring](resources.md).
+- [1.2.0](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0) added GitHub updates, release notes in the app, the terminal context menu and hybrid SSH key exchange where supported.
 
 ## Planned improvements
 
-Version 1.6.0 adds a Windows VPN client. Version 1.5.0 added Mac support. Version 1.4.0 added transfer recovery, dynamic forwarding and the Linux VPN preview. Remaining checks and unscheduled features are listed below.
+| Area | What works today | What still needs testing |
+| --- | --- | --- |
+| [VPN](vpn.md) | Windows x64, Apple silicon, Intel Mac and Linux clients can pair with one Linux gateway. | Check full routing and DNS on physical networks, including loss of connectivity. [Platform details](#vpn-preview) |
+| [Files](transfers.md) | One SFTP browser follows each terminal by default. Drop or paste files, edit text, compare folders and [resume regular files](transfers.md#pause-and-resume-files) after a restart. | Check native drag and paste in Explorer, Finder, GNOME Files and Dolphin. Record Wayland and X11 separately. Use **Copy file** or **Download** for outgoing files on X11. |
+| [Sessions](workspace.md) | Multiple SSH tabs, jump hosts, optional tmux reattachment and [local, reverse and SOCKS5 forwarding](tunnels.md). | Interrupt jump chains, keyboard-interactive logins and saved forwards. Check sleep, network changes and expired agent keys. Confirm recovery never replays commands. |
+| [Saved logins](security.md#choose-how-to-sign-in) | Use an optional master password, the system keychain or no saved passwords. The vault can stay unlocked until exit. | Exercise suspend, screen lock, idle expiry, changed host keys and failed writes in each mode. Seek independent review of password handling and recovery. |
+| [Backup and restore](backup.md#database-sync) | A fresh install can recover profiles, appearance and optional passwords from PostgreSQL, MySQL or MongoDB. Only one computer should write at a time. | Restore on clean machines with all three engines. Check stale writes, unavailable keychains and interrupted restores. |
+| [Updates](compatibility.md#automatic-updates) | Supported installs verify signed update checksums and show release notes. | Test power loss, read-only installations and Gatekeeper. Obtain Windows and Mac publisher signatures and Mac notarization. |
 
-- [x] **Transfer recovery** — [Pause uploads and downloads](transfers.md#pause-and-resume-files), review interrupted regular files after a restart and resume downloads from a verified checkpoint.
-- [x] **Dynamic forwarding** — [Open a loopback SOCKS5 proxy](tunnels.md#use-a-socks5-proxy) through one SSH tab with explicit consent.
+## VPN preview
 
-- [x] **Remote editor** — [Edit UTF-8, UTF-16 or ISO-8859-1](transfers.md#edit-remote-text). Preserve the detected encoding and line ending convention, and block characters the selected encoding cannot represent.
-- [x] **Folder comparison** — [Filter large comparisons](transfers.md#compare-two-remote-folders) incrementally, keep valid selections and review updated metadata before copying.
-- [x] **Live resources** — [Pause monitoring on hidden tabs](resources.md), resume promptly on focus and preserve manual pauses.
+[Set up this computer](vpn.md) with a trusted Linux SSH gateway. WireGuard carries the traffic. Rosenpass rotates the shared key. Choose selected IPv4 networks or full IPv4 routing with external IPv6 blocked. Closing HopTerm leaves the session running. Use **Disconnect** to remove the local kill switch.
+
+| Platform | Automated coverage | Still open |
+| --- | --- | --- |
+| [Windows x64 client](vpn.md#set-up-a-windows-client) · 1.6.0 | [Hosted Windows tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/scripts/check-windows-vpn.ps1) exercise installation, upgrade rollback, WireGuardNT loopback peers, Rosenpass key delivery, selected routes and protection after adapter loss. Full-mode filters are checked inside a transaction and rolled back before activation. | Interactive administrator approval, a real Windows-to-Linux connection, full routing, live DNS and recovery after Wi-Fi or Ethernet loss. |
+| [Mac client](vpn.md#set-up-a-mac-client) · 1.5.0 | [Native tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/scripts/check-mac-vpn.py) exercise a loopback handshake, service startup, packet filter syntax, selected routes and reconnect on both architectures. | Graphical approval, full-mode DNS and packet filtering under active network traffic. |
+| [Linux client and gateway](vpn.md#set-up-a-linux-gateway-or-linux-client) · 1.4.0 | [Isolated network tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/scripts/vpn-smoke.py) cover routes, IPv6 blocking, interface loss and cleanup. A [two-guest test](https://github.com/mclol0/Hopterm/actions/runs/49083414018) exercised both modes on 1.5.0. | Test graphical approval, live DNS queries, real internet gateways and coexistence with existing firewall rules. |
+
+On each platform, check key rotation under load, suspend, roaming and traffic after link failure. Use disposable hosts with console access. The kill switch applies to the active session. Do not rely on it across a reboot.
 
 ## Compatibility and release checks
 
-- [ ] **VPN preview** — [WireGuard with Rosenpass on Windows, macOS and Linux](vpn.md) supports this computer only, with selected IPv4 networks or full IPv4 routing and an active-session kill switch. Exercise real internet gateways, key rotation under load, DNS, sleep, roaming, recovery and firewall coexistence. Verify the kill switch on each platform. Test Windows and Mac full routing and recovery on physical Wi-Fi and Ethernet networks.
-
-- [ ] **SSH** — Exercise jump chains, keyboard-interactive login and saved local forwards with interrupted connections and server-side limits. Verify each hop independently.
-- [ ] **Recovery** — Test laptop sleep, VPN changes and expired SSH agent keys. Confirm [workspace recovery](workspace.md) distinguishes a fresh login from a tmux reattachment and never replays command history.
-- [ ] **File transfers** — Verify drag, drop and paste with Explorer, Finder, GNOME Files and Dolphin. Test Wayland and X11 separately. Document where users need the file dialog.
-- [x] **Terminal tools** — [Reviewed broadcasts](terminal.md#send-a-command-to-several-tabs) have automated coverage with a local shell and a disposable SSH session, including reconnecting during review.
-- [ ] **Installed clients** — Test serial, Mosh, RDP, VNC and X11 with the [supported external programs](compatibility.md#shells-and-installed-clients) on each applicable OS.
-- [ ] **Credentials and restore** — Test all [three password choices](security.md#choose-how-to-sign-in) through screen lock, suspend, idle expiry, changed host keys and failed writes. Verify encrypted recovery on a clean computer and obtain an independent security review.
-- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.6.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
+- Verify [installed clients](compatibility.md#shells-and-installed-clients) for serial, Mosh, RDP, VNC and X11 on each applicable OS.
+- Check [MCP agent access](mcp.md) with a real SSH agent. Test policy revocation and desktop approval for individual user-service restarts. A health check grants no general shell access.
+- Repeat the [desktop usability tests](#usability-tests) and [performance measurements](#performance-targets) below with packaged builds. Record the OS and build for each result.
 
 ## Unscheduled features
 
-The [MobaXterm comparison](mobaxterm.md#coverage-limits) tracks the remaining gaps. Examples include resuming folder transfers, S3 browsing, an embedded X server and built-in RDP/VNC viewers. These are candidates for future work. No version has been assigned to them.
+These are candidates without a target release. See the [full list of MobaXterm gaps](mobaxterm.md#coverage-limits).
+
+- Resume folder trees and temporary drag or clipboard transfers. Currently these restart from the beginning.
+- Browse S3 storage, search across remote file contents and compare nested directories.
+- Add an embedded X server and native RDP and VNC viewers. Current integrations launch installed clients.
+- Share session catalogs across a team. Personal database sync does not merge concurrent edits.
 
 ## Automated and manual verification
 
-The [desktop crash test](../crates/hopterm/src/recovery_tests.rs) exercises restart and consent across processes. [SSH tests](../crates/hopterm-ssh/tests/loopback.rs) cover network loss, cancelled copies, a stalled subsystem, a second active connection, partial corruption and occupied paths. The [workspace tests](../crates/hopterm/src/model.rs) exercise failed writes and keyring availability. Restore tests create an independent workspace with a new vault. This simulates a second device on one computer.
+[Crash recovery tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/crates/hopterm/src/recovery_tests.rs) exercise restart and consent across processes. [Loopback SSH tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/crates/hopterm-ssh/tests/loopback.rs) cover network loss, partial file corruption and destination conflicts. [Desktop tests](https://github.com/mclol0/Hopterm/blob/v1.6.0/crates/hopterm/src/model.rs) cover failed writes and keyring availability. [Direct PostgreSQL recovery](https://github.com/mclol0/Hopterm/blob/v1.6.0/scripts/sync-smoke.py) restores into a fresh workspace. Native gestures and clean-machine recovery still require manual testing.
 
-See [current build results](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for automated checks. The [release workflow](releases.md#publish-a-desktop-release) checks that the packages came from the tested commit. The manual checks above remain open.
-
-## Agent access
-
-Agents see only the approved host aliases and operations in the [MCP policy](mcp.md). The optional restart tool covers individually listed user services. The operator must approve each request in a local window. The broker rechecks the policy and identity before issuing the command. Test the confirmation flow on each desktop and verify revocation under a real SSH agent before expanding this list.
+The [release checklist](releases.md#publish-a-desktop-release) describes how to review this page, match downloads to a tested commit and verify release checksums.
 
 ## Usability tests
 
@@ -46,9 +62,9 @@ Give a new user the installed build and two disposable hosts. Ask them to identi
 1. Connect from a fresh installation, identify the host fingerprint, then reopen the saved session.
 2. Identify the host under load in a split. Collapse the graphs, switch hosts, then bring the graphs back.
 3. Open **Files** in two shells on the same host. Change their working directories independently. Browse manually in one explorer, change that shell’s directory again and turn **Follow terminal** back on. Confirm the latest valid directory appears. With a missing signal, check that the last path and status remain visible and the app sends no shell commands.
-4. Drag files and a folder from the OS file manager into a server directory. Drag a remote log out to the desktop. Explain which copy will remain after a filename conflict.
+4. Drag files and a folder from the OS file manager into a server directory. Drag a remote log out to the desktop where supported. On X11 use **Copy file** or **Download**. Explain which copy will remain after a filename conflict.
 5. Copy a folder in the OS file manager, focus the server file list and paste with Ctrl+V or Cmd+V. Check that plain text never starts an upload. Repeat a round trip using only the keyboard and native upload and download dialogs.
-6. Close the file view during a transfer, switch hosts and confirm where the job went. Cancel, inspect the destination and restart under an unused name.
+6. Close the file view during a transfer, switch hosts and confirm where the job went. Cancel, inspect the destination and restart under an unused name. Then quit during a regular file transfer. Reopen HopTerm and confirm the paths before resuming. Compare file hashes.
 7. Switch between dark and light appearances. Pick another theme, reopen the app and check that it remembers the selection.
 8. Make a [manual backup](backup.md#make-a-local-backup-first) with one selected password. Restore it on a new computer and verify that only the selected password returns. Repeat with [database sync](backup.md#database-sync), which includes either all saved SSH passwords or none. Verify host fingerprints again in both cases.
 9. Start without a master password, try the OS store, then enable the vault. Lock it and verify that switching modes never reveals a protected password. Recover separately backed-up records into a new store without modifying the locked vault.
