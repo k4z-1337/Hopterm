@@ -502,16 +502,23 @@ fn measured(tab: &Tab) -> bool {
 /// swapchain. A PNG header alone does not catch missing or swapped colors.
 #[cfg(windows)]
 fn check_desktop_colors(image: &egui::ColorImage) {
-    let colors = [[12, 17, 26], [25, 31, 41], [16, 21, 29]];
-    for [r, g, b] in colors {
-        let near = |c: &&egui::Color32| {
-            c.r().abs_diff(r) <= 2 && c.g().abs_diff(g) <= 2 && c.b().abs_diff(b) <= 2
-        };
-        assert!(
-            image.pixels.iter().filter(near).take(1024).count() == 1024,
-            "Missing desktop color {r}, {g}, {b}"
-        );
-    }
+    // One assertion per color, so the reported source line alone says which
+    // fill is missing when CI cannot publish the panic message.
+    let found = |[r, g, b]: [u8; 3]| {
+        image
+            .pixels
+            .iter()
+            .filter(|c| c.r().abs_diff(r) <= 2 && c.g().abs_diff(g) <= 2 && c.b().abs_diff(b) <= 2)
+            .take(1024)
+            .count()
+            == 1024
+    };
+    assert!(
+        found([12, 17, 26]),
+        "Missing terminal background 12, 17, 26"
+    );
+    assert!(found([25, 31, 41]), "Missing panel fill 25, 31, 41");
+    assert!(found([16, 21, 29]), "Missing window background 16, 21, 29");
 }
 
 fn screenshot(dir: &Path, name: &str, image: &egui::ColorImage) {
