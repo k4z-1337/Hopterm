@@ -1,20 +1,20 @@
-# HopTerm Desktop 1.5.0
+# HopTerm Desktop 1.6.0
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.5.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.6.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.5.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.6.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
-For the optional [VPN preview](vpn.md), use the Linux Debian package or the VPN kit on a Mac disk image. Both need additional tools and a Linux gateway. Installing the desktop alone leaves networking unchanged. Windows can use SSH tunnels but has no system VPN client.
+For the optional [VPN preview](vpn.md), choose **Tools → WireGuard VPN → Set up VPN** in the Windows x64 desktop, use the Linux Debian package, or install the Mac disk image’s VPN kit. All clients need a Linux gateway. Installing the desktop alone leaves networking unchanged. VPN tools are managed separately from the desktop updater.
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.5.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.6.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.5.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.5.0-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.5.0-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.6.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.6.0-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.6.0-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 

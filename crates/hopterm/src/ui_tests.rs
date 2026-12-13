@@ -1421,3 +1421,22 @@ fn vpn_control_requires_pretrusted_ssh_and_rejects_a_reconnected_session() {
     h.activate("Done");
     assert!(h.app.dialog.is_none());
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_vpn_setup_can_be_reviewed_and_cancelled_without_ssh() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    let Some(crate::dialogs::Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
+        panic!("expected VPN panel")
+    };
+    panel.simulate_missing_helper();
+    h.activate("Set up VPN…");
+    h.button("Install tools");
+    h.activate("I reviewed and approve this change");
+    h.activate("Back");
+    h.button("Set up VPN…");
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
+}

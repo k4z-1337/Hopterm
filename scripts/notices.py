@@ -23,7 +23,7 @@ def dependencies(target):
 
     # Metadata alone includes features from workspace tests. Use the exact release
     # roots and normal edges to select crates before looking up their manifests.
-    tree = cargo("tree", "--target", target, "-p", "hopterm", "-p", "hopterm-mcp",
+    tree = cargo("tree", "--target", target, "-p", "hopterm", "-p", "hopterm-mcp", "-p", "hopterm-vpn",
                  "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
     selected = {tuple(line.split()[:2]) for line in tree.decode().splitlines() if line.strip()}
     metadata = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", target))
@@ -65,7 +65,7 @@ def render(target, packages):
     lines = [
         "HopTerm third-party notices", "===========================", "",
         f"Target: {target}", "",
-        "Normal Rust dependencies of HopTerm and hopterm-mcp. Each source link provides",
+        "Rust dependencies of HopTerm, MCP and VPN helpers. Each source link provides",
         "the corresponding crate source archive. Identical license and notice texts",
         "are printed once below. Some crates declare terms without shipping a text.",
         "The full Apache License 2.0 is also included in LICENSE-APACHE.", "",

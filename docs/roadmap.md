@@ -1,10 +1,10 @@
 # HopTerm roadmap
 
-[Desktop 1.5.0](https://github.com/mclol0/Hopterm/releases/tag/v1.5.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-150) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
+[Desktop 1.6.0](https://github.com/mclol0/Hopterm/releases/tag/v1.6.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-160) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
 
 ## Planned improvements
 
-Version 1.5.0 adds a Mac VPN client. Version 1.4.0 added transfer recovery, dynamic forwarding and the Linux VPN preview. Remaining checks and unscheduled features are listed below.
+Version 1.6.0 adds a Windows VPN client. Version 1.5.0 added Mac support. Version 1.4.0 added transfer recovery, dynamic forwarding and the Linux VPN preview. Remaining checks and unscheduled features are listed below.
 
 - [x] **Transfer recovery** — [Pause uploads and downloads](transfers.md#pause-and-resume-files), review interrupted regular files after a restart and resume downloads from a verified checkpoint.
 - [x] **Dynamic forwarding** — [Open a loopback SOCKS5 proxy](tunnels.md#use-a-socks5-proxy) through one SSH tab with explicit consent.
@@ -15,7 +15,7 @@ Version 1.5.0 adds a Mac VPN client. Version 1.4.0 added transfer recovery, dyna
 
 ## Compatibility and release checks
 
-- [ ] **VPN preview** — [WireGuard with Rosenpass on macOS and Linux](vpn.md) supports this computer only, with selected IPv4 networks or full IPv4 routing and an active-session kill switch. Exercise real internet gateways, key rotation under load, DNS, sleep, roaming, recovery and firewall coexistence. Add a Windows client and verify the kill switch on each platform. Test Mac full routing and recovery on physical Wi-Fi and Ethernet networks.
+- [ ] **VPN preview** — [WireGuard with Rosenpass on Windows, macOS and Linux](vpn.md) supports this computer only, with selected IPv4 networks or full IPv4 routing and an active-session kill switch. Exercise real internet gateways, key rotation under load, DNS, sleep, roaming, recovery and firewall coexistence. Verify the kill switch on each platform. Test Windows and Mac full routing and recovery on physical Wi-Fi and Ethernet networks.
 
 - [ ] **SSH** — Exercise jump chains, keyboard-interactive login and saved local forwards with interrupted connections and server-side limits. Verify each hop independently.
 - [ ] **Recovery** — Test laptop sleep, VPN changes and expired SSH agent keys. Confirm [workspace recovery](workspace.md) distinguishes a fresh login from a tmux reattachment and never replays command history.
@@ -23,7 +23,7 @@ Version 1.5.0 adds a Mac VPN client. Version 1.4.0 added transfer recovery, dyna
 - [x] **Terminal tools** — [Reviewed broadcasts](terminal.md#send-a-command-to-several-tabs) have automated coverage with a local shell and a disposable SSH session, including reconnecting during review.
 - [ ] **Installed clients** — Test serial, Mosh, RDP, VNC and X11 with the [supported external programs](compatibility.md#shells-and-installed-clients) on each applicable OS.
 - [ ] **Credentials and restore** — Test all [three password choices](security.md#choose-how-to-sign-in) through screen lock, suspend, idle expiry, changed host keys and failed writes. Verify encrypted recovery on a clean computer and obtain an independent security review.
-- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.5.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
+- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.6.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
 
 ## Unscheduled features
 

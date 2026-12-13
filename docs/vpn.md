@@ -1,14 +1,32 @@
 # WireGuard VPN with Rosenpass
 
-**Preview for Mac and Linux clients, with one Linux gateway.** Use a trusted Linux server you administer. Start on a disposable pair with console access. The gateway can see your destinations and any unencrypted traffic. An independent security review and testing on physical networks are still open.
+**Preview for Windows x64, Mac and Linux clients, with one Linux gateway.** Use a trusted Linux server you administer. Start on a disposable pair with console access. The gateway can see your destinations and any unencrypted traffic. An independent security review and testing on physical networks are still open.
 
-Use **Tools → WireGuard VPN** on your Mac or Linux desktop. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
+Use **Tools → WireGuard VPN** on your desktop. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
 
 | Computer | Supported roles | What to install |
 | --- | --- | --- |
 | Mac with Apple silicon or Intel | Client | The VPN kit from the matching HopTerm disk image |
 | Linux | Client or gateway | The Linux helper, WireGuard, Rosenpass and system tools below |
-| Windows | Neither | [SSH tunnels and SOCKS5](tunnels.md#use-a-socks5-proxy) work per application, without a system kill switch |
+| Windows x64 | Client | Choose **Set up VPN** in HopTerm |
+
+## Set up a Windows client
+
+Use the Windows x64 release on a PC with Windows PowerShell 5.1, a standard `C:\Windows` and `C:\Program Files` installation, and direct Ethernet or Wi-Fi. Leave Internet Connection Sharing and IP forwarding off. Do not combine this preview with another system VPN.
+
+1. Open **Tools → WireGuard VPN → Set up VPN**. Review the change, check the approval box and choose **Install tools**. Windows asks for administrator approval. Use the same administrator for connections on this PC.
+2. HopTerm checks this version’s GitHub ZIP against its signed SHA-256 manifest. It also downloads the [WireGuardNT 1.1 SDK](https://download.wireguard.com/wireguard-nt/) and checks the archive and x64 driver hashes. The installer checks the driver publisher before putting the native helper, Rosenpass, driver and notices in `C:\Program Files\HopTerm VPN`. No WSL, compiler or separate WireGuard UI is needed.
+3. [Prepare a Linux gateway](#set-up-a-linux-gateway-or-linux-client). Connect over SSH and follow [the pairing steps](#connect-this-computer). Start with **Selected networks**. An elevated process owns the tunnel independently of the HopTerm window. Use **Local status** to confirm a recent handshake.
+4. Disconnect before using **Refresh tools** after a desktop upgrade. The desktop updater and uninstaller do not change the administrator-owned VPN tools or keys. An offline or unsigned development build cannot fetch tools without matching signed release metadata.
+
+The Windows kill switch uses an isolated set of WFP filters. In full mode the direct transport exceptions are UDP to the gateway on ports 51820 and 51821. These are address and port exceptions, available to other processes as well. More-specific routes outside the tunnel may be blocked. The desktop does not route other LAN devices. A session can survive closing the app. Do not rely on it across sign-out, reboot, shutdown of the Base Filtering Engine or administrative firewall changes.
+
+If a failed start or lost connection leaves protection active, open **Tools → WireGuard VPN → Disconnect**. If HopTerm is unavailable, use an administrator PowerShell window. The first command reads local status. The second disconnects and removes the session guard. Stop the gateway separately.
+
+```powershell
+& 'C:\Program Files\HopTerm VPN\hopterm-vpn.exe' client-status
+& 'C:\Program Files\HopTerm VPN\hopterm-vpn.exe' client-stop
+```
 
 ## Set up a Mac client
 
@@ -53,12 +71,12 @@ sudo install -o root -g root -m 0755 target/release/hopterm-vpn /usr/bin/hopterm
 1. Connect directly to the Linux server over SSH. Verify a new fingerprint independently, then disconnect and reconnect. First-use, jump-host and SFTP-only sessions cannot provision a VPN.
 2. Choose **Tools → WireGuard VPN**. Check the account, server and public IPv4 address. Supply the address manually for a DNS name.
 3. Choose **Selected networks** for up to sixteen comma-separated IPv4 networks such as `10.40.0.0/16, 172.20.0.0/16`. Other traffic, including IPv6 and ordinary DNS, remains local. Or choose **Full tunnel** and enter the IPv4 address of a DNS resolver reachable through the gateway. Full mode routes IPv4 and blocks IPv6. It may interrupt existing connections, including the SSH session used for setup.
-4. Select **Prepare keys**. Each helper creates or reuses its own key files in `/etc/hopterm-vpn/keys`. Private keys stay on that machine. Only public identities and routing choices cross SSH. Review the SSH fingerprint, both identity fingerprints and routes before approving **Start VPN**. Approve the local operating system prompt.
+4. Select **Prepare keys**. Each helper creates or reuses its own keys in `/etc/hopterm-vpn/keys` on Linux and Mac or `C:\Program Files\HopTerm VPN\private` on Windows. Private keys stay on that machine. Only public identities and routing choices cross SSH. Review the SSH fingerprint, both identity fingerprints and routes before approving **Start VPN**. Approve the local operating system prompt.
 5. Use **Local status** to check for a recent WireGuard handshake and a running Rosenpass service. Confirm the intended route from a test application. The status cannot prove the exact time of the last Rosenpass rekey. Neither login nor startup automatically activates the VPN.
 
 ## Kill switch and recovery
 
-The client applies its kill switch (PF on Mac, nftables on Linux) before bringing up WireGuard. If the interface disappears, protected IPv4 destinations stay blocked. Full mode also blocks external IPv6. Loopback stays available. The gateway's two UDP transports have narrow exceptions for the root-owned transports on Mac, or marked WireGuard packets and system Rosenpass on Linux. Selected mode allows unrelated destinations to use the normal network. This PC does not share the tunnel with other LAN devices.
+The client applies its kill switch (Windows Filtering Platform on Windows, PF on Mac, nftables on Linux) before bringing up WireGuard. If the interface disappears, protected IPv4 destinations stay blocked. Full mode also blocks external IPv6. Loopback stays available. The gateway's two UDP transports have narrow exceptions for the Windows endpoint ports, the root-owned transports on Mac, or marked WireGuard packets and system Rosenpass on Linux. Selected mode allows unrelated destinations to use the normal network. This PC does not share the tunnel with other LAN devices.
 
 On Mac, a temporary launchd job supervises WireGuard and Rosenpass. If either exits, the worker stops the other. Its PF guard remains until you disconnect. If the uplink changes or your Mac wakes from sleep, check status and disconnect before reconnecting.
 
@@ -84,4 +102,4 @@ The kill switch protects ordinary host IP traffic in this session. It cannot con
 
 ## Test coverage
 
-Disposable Mac runners check key rotation, a loopback WireGuard handshake, launchd lifecycle, PF syntax and a selected test subnet. The tests leave the runner’s default route and DNS alone. Test full mode, DNS, sleep, roaming and link failure on a spare machine before relying on them. The Linux checks exercise routing and blocking in isolated networks. No automated check proves that a specific ISP, managed device or gateway configuration is leak-free.
+Disposable Windows runners exercise installation, identity recovery, native WireGuardNT peers, Rosenpass key delivery, selected routes and filter cleanup. Full-mode Windows filters are validated inside a transaction that is rolled back before activation. Disposable Mac runners check key rotation, a loopback WireGuard handshake, launchd lifecycle, PF syntax and a selected test subnet. The tests leave the runner’s default route and DNS alone. Test full mode, DNS, sleep, roaming and link failure on a spare machine before relying on them. The Linux checks exercise routing and blocking in isolated networks. No automated check proves that a specific ISP, managed device or gateway configuration is leak-free.

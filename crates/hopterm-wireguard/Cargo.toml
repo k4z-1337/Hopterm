@@ -1,0 +1,29 @@
+[package]
+name = "hopterm-wireguard"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "Narrow Windows x64 adapter API for the HopTerm VPN helper"
+
+[target.'cfg(windows)'.dependencies]
+ipnet = "2.12"
+hex = "0.4"
+libloading = "0.8"
+sha2 = "0.11"
+zeroize = "1"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader", "Win32_System_Threading"
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+curve25519-dalek = "5.1"
+getrandom = "0.4"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -202,6 +202,20 @@ pub(super) struct Package {
 }
 
 impl Package {
+    #[cfg(windows)]
+    pub(super) fn verified_bytes(&self) -> Result<Vec<u8>> {
+        let file = std::fs::File::open(self.dir.path().join(self.target.filename(&self.version)))
+            .map_err(|_| UNVERIFIED)?;
+        let mut zip = Vec::with_capacity(self.size as usize);
+        copy_checked(
+            file,
+            &mut zip,
+            self.size,
+            &self.digest,
+            &AtomicBool::new(false),
+        )?;
+        Ok(zip)
+    }
     pub fn checked_file(&self) -> Result<std::fs::File> {
         let path = self.dir.path().join(self.target.filename(&self.version));
         if !path
@@ -271,6 +285,17 @@ pub(super) fn download(
         target,
         version,
     })
+}
+
+#[cfg(windows)]
+pub(super) fn pinned_release(agent: &ureq::Agent, version: &str) -> Result<Release> {
+    let url = format!("https://api.github.com/repos/mclol0/Hopterm/releases/tags/v{version}");
+    let release: Release =
+        serde_json::from_slice(&bytes(agent, &url, 1024 * 1024)?).map_err(|_| INVALID)?;
+    if release.tag_name != format!("v{version}") || release.draft || release.prerelease {
+        return Err(INVALID);
+    }
+    Ok(release)
 }
 
 #[cfg(test)]

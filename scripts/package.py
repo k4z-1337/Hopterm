@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 import notices
@@ -105,6 +106,14 @@ def archive(target, version, release_dir, dist):
             shutil.copy2(desktop, stage)
         portable = Path(shutil.make_archive(str(dist / name), kind, root_dir=tmp, base_dir=name))
         if kind == "zip":
+            # The optional admin kit belongs only to the portable ZIP. Keep it
+            # out of the per-user installer staging directory entirely.
+            with zipfile.ZipFile(portable, "a", zipfile.ZIP_DEFLATED) as archive_file:
+                for file in ("hopterm-vpn.exe", "rosenpass.exe", "ROSENPASS-NOTICES.txt"):
+                    source = release_dir / file
+                    if source.is_symlink() or not source.is_file() or not source.stat().st_size:
+                        raise ValueError(f"Invalid Windows VPN kit file: {source}")
+                    archive_file.write(source, f"{name}/VPN/{file}")
             from windows_installer import build
             installer = dist / f"{name}-setup.exe"
         else:

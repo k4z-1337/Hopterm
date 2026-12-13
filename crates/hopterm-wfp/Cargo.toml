@@ -1,0 +1,26 @@
+[package]
+name = "hopterm-wfp"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+description = "Windows Filtering Platform session guard for the HopTerm VPN"
+
+[target.'cfg(windows)'.dependencies]
+ipnet = "2.12"
+sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_System_Rpc",
+] }
+
+# WFP has no safe standard-library API. Only native.rs may cross the ABI.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

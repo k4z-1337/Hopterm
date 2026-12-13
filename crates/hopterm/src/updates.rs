@@ -445,6 +445,24 @@ impl Controller {
     }
 }
 
+/// Fetch only this build's companion tools, even if a newer release exists.
+/// Signature verification covers the entire ZIP before extraction or UAC.
+#[cfg(windows)]
+pub(crate) fn windows_vpn_kit() -> Result<Vec<u8>, &'static str> {
+    let agent = github::client();
+    let release = github::pinned_release(&agent, VERSION)?;
+    let dir = tempfile::tempdir().map_err(|_| "Cannot create a VPN download folder")?;
+    let kit = github::download(
+        &agent,
+        release,
+        VERSION.into(),
+        Target::WindowsZip,
+        dir.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    kit.verified_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

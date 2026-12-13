@@ -2,7 +2,7 @@
 
 ## Install the stable version
 
-Use the [1.5.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.5.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.5.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
+Use the [1.6.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.6.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.6.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
 
 ## Try a CI build
 
@@ -27,6 +27,15 @@ sudo apt-get install build-essential cmake libssl-dev pkg-config libwayland-dev 
 ```
 
 From the project root on any desktop, use `cargo run --locked -p hopterm` for development or `cargo build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn` for optimized binaries. The [Rust workspace](../Cargo.toml) uses the committed lockfile. The [browser preview](../design/index.html) is independent.
+
+The Windows ZIP also carries a VPN helper and a separate Rosenpass executable and notices under `VPN/`. Windows setup and the desktop updater leave administrative installation to the user. From a matching signed release, use **Tools → WireGuard VPN → Set up VPN**. For a local Windows package build, create the companion files before running `scripts/package.py`.
+
+```powershell
+cargo build --locked --release -p hopterm-vpn
+python scripts/rosenpass-windows.py --output target/release/rosenpass.exe --notices target/release/ROSENPASS-NOTICES.txt --test
+```
+
+The builder expects new output paths. CI uses Python 3.11 or newer, MSVC x64, stable Rust and CMake. It builds a checksum-pinned Rosenpass source release, tests two key generations and verifies native Windows adapters and filter cleanup on a disposable runner.
 
 The Linux Debian package also installs the [VPN helper](vpn.md). CI exercises its route and firewall rules in disposable network namespaces. A separate unprivileged check observes two matching Rosenpass key exchanges over loopback. Each Mac disk image carries an optional native helper and build scripts. The Mac checks build WireGuard and Rosenpass, check a real rekey and handshake over loopback, and exercise launchd and a selected test route. The privileged components are outside the desktop updater. These checks do not use public VPN gateways.
 
@@ -89,7 +98,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 
 1. Update the desktop Cargo version and lockfile. Check download paths in the README, release notes, both licenses, dependency notices and compatibility notes. Push the reviewed commit to the default branch.
 2. Wait for every [CI job](../.github/workflows/ci.yml) to pass on that commit. Native jobs run the [packager](../scripts/package.py) followed by the [verifier](../scripts/verify_package.py). The verifier reopens the archives, compares their payloads to the build, checks native metadata and recalculates the hashes.
-3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.5.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
+3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.6.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
 4. The [release workflow](../.github/workflows/release.yml) checks the default branch tip and matches the exact commit against a successful push run of CI. It [downloads the tested artifacts](https://github.com/actions/download-artifact) from that run. Only the upload job can write to the repository. It checks all eight filenames and hashes against the native manifests, writes `SHA256SUMS` and uses [GitHub CLI](https://cli.github.com/manual/gh_release_create) to upload the files. An existing release blocks publication.
 5. Download all four installers, four portable archives and `SHA256SUMS` from GitHub. Compare the digests, test a fresh extraction and check the release flags. An upload failure can leave a partial draft. Inspect the draft before retrying and never move a published tag.
 

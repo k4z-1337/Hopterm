@@ -165,6 +165,21 @@ jobs:
           cargo +stable test --locked -p hopterm saved_login_survives -- --ignored
           cargo +stable test --locked -p hopterm productivity:: -- --ignored
       - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn
+      - name: Build Windows Rosenpass and check two matching keys
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -u scripts/rosenpass-windows.py --output target/release/rosenpass.exe --notices target/release/ROSENPASS-NOTICES.txt --test 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/build.log"
+          if ($LASTEXITCODE) {
+            Get-Content "$env:RUNNER_TEMP/build.log" -Tail 18 | ForEach-Object {Write-Host "::error::$_"}
+            exit 1
+          }
+      - name: Check native Windows VPN, protected handshake and recovery
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          HOPTERM_TEST_WINDOWS_VPN: "1"
+        run: ./scripts/check-windows-vpn.ps1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: runner.os == 'macOS'
         with:

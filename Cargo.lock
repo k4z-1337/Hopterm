@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2984,13 +2984,42 @@ name = "hopterm-vpn"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "curve25519-dalek",
+ "getrandom 0.4.3",
  "hex",
+ "hopterm-wfp",
+ "hopterm-wireguard",
  "ipnet",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "hopterm-wfp"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "sha2 0.11.3",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hopterm-wireguard"
+version = "0.1.0"
+dependencies = [
+ "curve25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "ipnet",
+ "libloading",
+ "sha2 0.11.3",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

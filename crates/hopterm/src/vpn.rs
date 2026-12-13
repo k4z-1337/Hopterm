@@ -4,6 +4,10 @@
 mod client;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos::Installation;
+#[cfg(windows)]
+mod windows;
 use super::{App, Tab, style::*};
 use egui::{ComboBox, Key, TextEdit, Ui};
 use hopterm_ssh::{Command, VpnAction, VpnRequest};
@@ -12,8 +16,10 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
+#[cfg(windows)]
+use windows::Installation;
 
-const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 const SETUP: &str = "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md";
 type Reply = Result<Vec<u8>, String>;
 const LOST: &str = "Result unknown. Check the client and gateway before trying again.";
@@ -27,10 +33,16 @@ fn local(action: VpnAction) -> Receiver<Reply> {
         } else {
             client::run(action)
         };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        let result = if cfg!(test) {
+            Err("Administrator actions are disabled in tests.".into())
+        } else {
+            windows::run(action)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let result = {
             drop(action);
-            Err("The VPN client requires Linux or macOS.".into())
+            Err("The VPN client requires Linux, macOS or Windows x64.".into())
         };
         let _ = tx.send(result);
     });
@@ -90,6 +102,8 @@ impl Pair {
 }
 
 enum Waiting {
+    #[cfg(windows)]
+    Install,
     LocalKeys(Gateway, Plan),
     RemoteKeys(Gateway, Plan, Identity),
     GatewayStart(Pair),
@@ -101,10 +115,15 @@ enum Waiting {
 impl Waiting {
     fn message(&self) -> &'static str {
         match self {
+            #[cfg(windows)]
+            Self::Install => {
+                "Verifying the signed release and WireGuard driver. Approve the Windows prompt to install."
+            }
             Self::RemoteKeys(..) => "Reading the gateway’s public keys over SSH…",
             Self::GatewayStart(_) => "Starting the Linux gateway…",
             Self::GatewayStop => "Stopping the Linux gateway…",
             Self::Status("Gateway") => "Checking the Linux gateway…",
+            _ if cfg!(windows) => "Waiting for Windows. Approve the administrator prompt if asked.",
             _ if cfg!(target_os = "macos") => {
                 "Waiting for the Mac helper. Approve the macOS administrator prompt if asked."
             }
@@ -113,14 +132,16 @@ impl Waiting {
     }
 }
 enum Review {
+    #[cfg(windows)]
+    Install,
     Pair(Pair),
     Stop(Gateway),
     Disconnect,
 }
 
 pub struct Panel {
-    #[cfg(target_os = "macos")]
-    installation: macos::Installation,
+    #[cfg(any(target_os = "macos", windows))]
+    installation: Installation,
     tab: u64,
     endpoint: String,
     full: bool,
@@ -139,11 +160,11 @@ impl Panel {
             .get(app.active)
             .and_then(|t| Gateway::for_tab(t, app));
         let mut panel = Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             installation: if cfg!(test) {
-                macos::Installation::Ready
+                Installation::Ready
             } else {
-                macos::Installation::check()
+                Installation::check()
             },
             tab: 0,
             endpoint: String::new(),
@@ -186,6 +207,14 @@ impl Panel {
             }
         };
         match step {
+            #[cfg(windows)]
+            Waiting::Install => {
+                exact("installed")?;
+                self.installation = Installation::check();
+                self.note =
+                    "Windows VPN tools installed. Select a trusted Linux gateway to prepare keys."
+                        .into();
+            }
             Waiting::LocalKeys(g, plan) => {
                 let own = Identity::decode(&bytes)?;
                 let rx = request(g.current(app)?, VpnAction::Identity);
@@ -243,23 +272,27 @@ impl Panel {
         Ok(())
     }
     fn form(&mut self, ui: &mut Ui, app: &App) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(issue) = self.installation.issue() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(ui.visuals().warn_fg_color, issue);
+                #[cfg(windows)]
+                if ui.add(ActionButton::primary("Set up VPN…")).clicked() {
+                    self.review = Some(Review::Install);
+                }
                 if ui.add(ActionButton::new("Check again")).clicked() {
-                    self.installation = macos::Installation::check();
+                    self.installation = Installation::check();
                 }
             });
             ui.weak("See Setup & recovery below for installation and permissions.");
             rule(ui);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let (can_prepare, can_manage) = (
-            self.installation == macos::Installation::Ready,
-            self.installation != macos::Installation::MissingHelper,
+            self.installation == Installation::Ready,
+            self.installation != Installation::MissingHelper,
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let (can_prepare, can_manage) = (true, true);
         let choices = app
             .tabs
@@ -327,6 +360,8 @@ impl Panel {
             ui.label("Prepare creates keys on both machines. Private keys stay on each device.");
             #[cfg(target_os = "macos")]
             ui.weak("macOS handles administrator approval for local VPN actions.");
+            #[cfg(windows)]
+            ui.weak("Windows requests approval for local VPN actions. Use the same administrator each time.");
             let plan = Plan::client(
                 &self.endpoint,
                 (!self.full).then_some(self.routes.as_str()),
@@ -383,6 +418,16 @@ impl Panel {
     fn review(&mut self, ui: &mut Ui, app: &App, review: Review) -> Result<(), String> {
         let mut can_accept = true;
         let label = match &review {
+            #[cfg(windows)]
+            Review::Install => {
+                ui.strong("Install Windows VPN tools for this PC");
+                ui.label("HopTerm will verify the signed release from GitHub and the WireGuardNT driver from wireguard.com. No build tools or WSL are needed.");
+                ui.label(r"Windows will ask for administrator approval to put the helper, Rosenpass and WireGuard in C:\Program Files\HopTerm VPN.");
+                ui.label(
+                    "This does not start a tunnel. Disconnect first if you are updating the tools.",
+                );
+                "Install tools"
+            }
             Review::Pair(p) => {
                 let plan = &p.client.plan;
                 ui.strong(format!(
@@ -453,9 +498,22 @@ impl Panel {
         self.consent = false;
         if go {
             match review {
+                #[cfg(windows)]
+                Review::Install => {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let result = if cfg!(test) {
+                            Err("Installation disabled during tests.".into())
+                        } else {
+                            windows::setup()
+                        };
+                        let _ = tx.send(result);
+                    });
+                    self.begin(Waiting::Install, rx);
+                }
                 Review::Pair(pair) => {
-                    #[cfg(target_os = "macos")]
-                    if let Some(issue) = macos::Installation::check().issue() {
+                    #[cfg(any(target_os = "macos", windows))]
+                    if let Some(issue) = Installation::check().issue() {
                         return Err(format!("{issue} See Setup & recovery."));
                     }
                     let tab = pair.server.current(app)?;
@@ -482,6 +540,8 @@ impl Panel {
                 "Rosenpass   ·   macOS preview"
             } else if cfg!(target_os = "linux") {
                 "Rosenpass   ·   Linux preview"
+            } else if cfg!(windows) {
+                "Rosenpass   ·   Windows preview"
             } else {
                 "Rosenpass   ·   Preview"
             });
@@ -514,8 +574,8 @@ impl Panel {
             return false;
         }
         if !SUPPORTED && !cfg!(test) {
-            ui.strong("The VPN client is available on Linux and macOS.");
-            ui.label("Both clients connect to a Linux gateway. This build cannot install a VPN or enforce a system kill switch.");
+            ui.strong("The VPN client is available on Windows x64, Linux and macOS.");
+            ui.label("These clients connect to a Linux gateway. This build cannot install a VPN or enforce a system kill switch.");
             ui.label("For individual apps, use Tools → SSH tunnels → SOCKS5. That option leaves system routes unchanged and has no kill switch.");
         } else if let Some(review) = self.review.take() {
             if let Err(e) = ui
@@ -537,8 +597,24 @@ impl Panel {
         ui.horizontal(|ui| {
             let done = ui.add(ActionButton::new("Done")).clicked();
             ui.hyperlink_to("Setup & recovery", SETUP);
+            #[cfg(windows)]
+            if self.review.is_none()
+                && self.waiting.is_none()
+                && self.installation == Installation::Ready
+                && ui.add(ActionButton::new("Refresh tools…")).clicked()
+            {
+                self.consent = false;
+                self.review = Some(Review::Install);
+            }
             done || ui.input(|i| i.key_pressed(Key::Escape))
         })
         .inner
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Panel {
+    pub(crate) fn simulate_missing_helper(&mut self) {
+        self.installation = Installation::MissingHelper;
     }
 }

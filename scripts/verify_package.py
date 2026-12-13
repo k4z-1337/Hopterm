@@ -33,6 +33,7 @@ MAC_FILES = {
     MAC_MAIN, "HopTerm.app/Contents/Info.plist", "HopTerm.app/Contents/Resources/HopTerm.icns",
     "HopTerm.app/Contents/_CodeSignature/CodeResources",
 }
+WINDOWS_VPN_FILES = {"VPN/hopterm-vpn.exe", "VPN/rosenpass.exe", "VPN/ROSENPASS-NOTICES.txt"}
 
 
 def unpack(archive, root, files, executables):
@@ -73,7 +74,8 @@ def unpack(archive, root, files, executables):
 
 def verify_windows(root, setup, version):
     # The NSIS sandbox test runs at build time. Never launch the shipping installer.
-    for path in (root / "hopterm.exe", root / "hopterm-mcp.exe"):
+    for path in (root / "hopterm.exe", root / "hopterm-mcp.exe",
+                 root / "VPN/hopterm-vpn.exe", root / "VPN/rosenpass.exe"):
         with path.open("rb") as binary:
             if binary.read(2) != b"MZ":
                 raise ValueError(f"Missing DOS header in {path.name}")
@@ -81,6 +83,12 @@ def verify_windows(root, setup, version):
             binary.seek(int.from_bytes(binary.read(4), "little"))
             if binary.read(6) != b"PE\0\0\x64\x86":
                 raise ValueError(f"Expected an x86-64 Windows binary: {path.name}")
+    licenses = (root / "VPN/ROSENPASS-NOTICES.txt").read_text(encoding="utf-8")
+    required = ("Rosenpass 0.2.3 for Windows x64", "512fe426be9281366d92a910d391fe8ddd72bd10",
+                "libsodium 1.0.22 ISC license", "License and notice texts", "Open Quantum Safe",
+                "Thom Wiggers", "NIST-developed software", "Apache License", "ISC License")
+    if not all(term in licenses for term in required):
+        raise ValueError("Incomplete Windows Rosenpass notices")
     for path in (root / "hopterm.exe", setup):
         info = subprocess.check_output(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
@@ -181,6 +189,10 @@ def verify(target, version, release, dist):
     files = DOCUMENTS | binaries | (MAC_FILES if mac else set())
     sources = {name: ROOT / name for name in DOCUMENTS if name != notices.FILENAME}
     sources.update({path: release / path for path in binaries if path != MAC_MAIN})
+    if windows:
+        files |= WINDOWS_VPN_FILES
+        binaries.update(path for path in WINDOWS_VPN_FILES if path.endswith(".exe"))
+        sources.update({path: release / Path(path).name for path in WINDOWS_VPN_FILES})
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / name
         unpack(archive, root, files, binaries)

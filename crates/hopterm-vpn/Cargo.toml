@@ -21,5 +21,15 @@ zeroize = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 hex = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+hopterm-wfp = { path = "../hopterm-wfp" }
+hopterm-wireguard = { path = "../hopterm-wireguard" }
+curve25519-dalek = "5.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
+hex = "0.4"
+getrandom = "0.4"
+tempfile = "3"
+
 [lints]
 workspace = true

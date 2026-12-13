@@ -131,8 +131,21 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    eprintln!("The WireGuard/Rosenpass helper requires Linux or macOS.");
+    match windows::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hopterm-vpn: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn main() -> std::process::ExitCode {
+    eprintln!("The WireGuard/Rosenpass helper requires Linux, macOS or Windows.");
     std::process::ExitCode::FAILURE
 }
