@@ -8,6 +8,10 @@ pub enum CommandId {
     New,
     Local,
     LocalFolder,
+    Sftp,
+    Clients,
+    Collections,
+    ResourceDetails,
     Resume,
     Import,
     Duplicate,
@@ -25,6 +29,13 @@ pub enum CommandId {
     Search,
     Transfers,
     Tunnels,
+    Macros,
+    Transcript,
+    Highlight,
+    Clipboard,
+    Stacked,
+    Grid,
+    Detach,
     Vault,
     Backups,
     Settings,
@@ -36,8 +47,11 @@ use CommandId as Cmd;
 const SESSION: &[(Cmd, &str, &str)] = &[
     (Cmd::Open, "Open session…", ""),
     (Cmd::New, "New SSH connection…", "Ctrl+Shift+N"),
+    (Cmd::Sftp, "New SFTP connection…", ""),
     (Cmd::Local, "Local terminal", "Ctrl+Shift+T"),
     (Cmd::LocalFolder, "Open local folder…", "Ctrl+Shift+O"),
+    (Cmd::Clients, "Shells & other clients…", ""),
+    (Cmd::Collections, "Saved workspaces…", ""),
     (Cmd::Resume, "Resume workspace…", ""),
     (Cmd::Import, "Import SSH hosts…", ""),
     (Cmd::Duplicate, "Duplicate session", ""),
@@ -51,6 +65,10 @@ const VIEW: &[(Cmd, &str, &str)] = &[
     (Cmd::Files, "File explorer", ""),
     (Cmd::Sidebar, "Toggle sidebar", ""),
     (Cmd::Split, "Toggle split", "Ctrl+Shift+D"),
+    (Cmd::Stacked, "Stack panes", ""),
+    (Cmd::Detach, "Detach or return terminal", ""),
+    (Cmd::Grid, "Four panes", "Ctrl+Shift+4"),
+    (Cmd::ResourceDetails, "Resource details…", ""),
     (Cmd::Monitor, "Toggle resources", ""),
     (Cmd::Theme, "Switch light / dark", ""),
 ];
@@ -59,6 +77,10 @@ const TOOLS: &[(Cmd, &str, &str)] = &[
     (Cmd::Search, "Find in terminal…", "Ctrl+Shift+F"),
     (Cmd::Transfers, "Transfers…", ""),
     (Cmd::Tunnels, "SSH tunnels…", ""),
+    (Cmd::Macros, "Macros & broadcast…", ""),
+    (Cmd::Transcript, "Terminal transcript…", ""),
+    (Cmd::Highlight, "Highlight & scrolling…", ""),
+    (Cmd::Clipboard, "Clipboard requests…", ""),
     (Cmd::Vault, "Saved passwords…", ""),
     (Cmd::Backups, "Sync & backups…", ""),
     (Cmd::Settings, "Settings…", "Ctrl+,"),
@@ -79,16 +101,21 @@ impl CommandId {
             Cmd::Host(_) | Cmd::Hosts => "host",
             Cmd::Tab(_) | Cmd::Local | Cmd::Commands => "terminal",
             Cmd::New => "plus",
-            Cmd::Files | Cmd::LocalFolder | Cmd::Import => "folder",
+            Cmd::Files | Cmd::LocalFolder | Cmd::Import | Cmd::Sftp => "folder",
             Cmd::Vault => "lock",
             Cmd::Backups => "cloud",
             Cmd::Settings => "settings",
-            Cmd::Split => "split",
+            Cmd::Split | Cmd::Stacked | Cmd::Grid => "split",
+            Cmd::Macros => "terminal",
+            Cmd::Transcript => "download",
+            Cmd::Highlight => "settings",
             Cmd::Sidebar => "sidebar",
             Cmd::Reconnect | Cmd::Resume => "refresh",
             Cmd::Close => "close",
             Cmd::Theme => "sun",
-            Cmd::Monitor => "signal",
+            Cmd::Monitor | Cmd::ResourceDetails => "signal",
+            Cmd::Clients => "terminal",
+            Cmd::Collections => "folder",
             Cmd::Transfers => "download",
             Cmd::Tunnels => "host",
             Cmd::Previous => "back",
@@ -144,6 +171,12 @@ impl Picker {
                 "New SSH connection…".into(),
                 "Ctrl+Shift+N".into(),
             );
+            add(
+                Cmd::Clients,
+                "Shells & other clients…".into(),
+                "RDP, VNC, X11…".into(),
+            );
+            add(Cmd::Sftp, "New SFTP connection…".into(), String::new());
             add(Cmd::Local, "Local terminal".into(), "Ctrl+Shift+T".into());
             add(
                 Cmd::LocalFolder,
@@ -208,7 +241,15 @@ impl App {
         let t = &self.tabs[self.active];
         match cmd {
             Cmd::Files => t.profile.is_some(),
-            Cmd::Monitor => t.profile.is_some() && t.state == State::Live,
+            Cmd::Monitor | Cmd::ResourceDetails => {
+                !t.files_only && t.profile.is_some() && t.state == State::Live
+            }
+            Cmd::Search
+            | Cmd::Detach
+            | Cmd::Transcript
+            | Cmd::Highlight
+            | Cmd::Clipboard
+            | Cmd::Macros => !t.files_only,
             Cmd::Switch | Cmd::Previous => self.tabs.len() > 1,
             Cmd::Reconnect => t.state == State::Closed,
             _ => true,
@@ -224,6 +265,18 @@ impl App {
             }
             Cmd::New => {
                 self.dialog = Some(Dialog::Editor(Box::new(Editor::new(Profile::default()))))
+            }
+            Cmd::Clients => self.dialog = Some(Dialog::Clients(Box::default())),
+            Cmd::Collections => {
+                self.dialog = Some(Dialog::Collections(Box::new(
+                    crate::resume::collections::Panel::new(self),
+                )))
+            }
+            Cmd::ResourceDetails => self.resource_details(),
+            Cmd::Sftp => {
+                let mut edit = Editor::new(Profile::default());
+                edit.files_only = true;
+                self.dialog = Some(Dialog::Editor(Box::new(edit)));
             }
             Cmd::Duplicate => self.duplicate(self.active, ctx),
             Cmd::Reconnect => self.reconnect(self.active, ctx),
@@ -241,8 +294,8 @@ impl App {
             Cmd::Close => self.request_close(self.active, ctx),
             Cmd::Hosts | Cmd::Files => {
                 self.sidebar = true;
-                self.files = cmd == Cmd::Files;
-                self.files_focus = self.files;
+                self.files = cmd == Cmd::Files && !self.tabs[self.active].files_only;
+                self.files_focus = cmd == Cmd::Files;
                 self.tabs[self.active].files.invalidate();
                 ctx.memory_mut(|m| m.stop_text_input());
             }
@@ -253,6 +306,12 @@ impl App {
                 self.tabs[self.active].terminal.request_focus();
             }
             Cmd::Split => self.toggle_split(ctx),
+            Cmd::Stacked => self.stack_panes(ctx),
+            Cmd::Grid => self.four_panes(ctx),
+            Cmd::Detach => self.toggle_detached(ctx),
+            Cmd::Macros | Cmd::Transcript | Cmd::Highlight | Cmd::Clipboard => {
+                self.open_terminal_tools(cmd)
+            }
             Cmd::Settings => {
                 #[cfg(windows)]
                 {
@@ -320,6 +379,7 @@ impl App {
             (both, Key::O, Cmd::LocalFolder),
             (both, Key::W, Cmd::Close),
             (both, Key::D, Cmd::Split),
+            (both, Key::Num4, Cmd::Grid),
             (Modifiers::COMMAND, Key::Comma, Cmd::Settings),
             (Modifiers::CTRL | Modifiers::SHIFT, Key::Tab, Cmd::Previous),
             (Modifiers::CTRL, Key::Tab, Cmd::Switch),
@@ -334,7 +394,9 @@ impl App {
     }
     pub(super) fn duplicate(&mut self, index: usize, ctx: &Context) {
         if let Some(p) = self.tabs[index].profile.clone() {
-            self.reopen_session(p, None);
+            self.reopen_session(p, None, self.tabs[index].files_only);
+        } else if let Some(program) = self.tabs[index].program.clone() {
+            self.add(super::Tab::client(self.serial + 1, ctx, program));
         } else {
             self.local_at(ctx, self.tabs[index].start_folder.clone());
         }

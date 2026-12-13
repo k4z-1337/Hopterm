@@ -13,7 +13,10 @@ pub(super) fn random(bytes: &mut [u8]) -> Result<(), Error> {
 
 /// RFC 9106, second recommended profile. No work factors come from disk.
 pub(super) fn derive(passphrase: &str, salt: &[u8]) -> Result<Key, Error> {
-    if passphrase.len() > 1024 || passphrase.chars().count() < 15 || passphrase.trim().is_empty() {
+    if passphrase.len() > 1024
+        || passphrase.chars().count() < super::MIN_PASSPHRASE
+        || passphrase.trim().is_empty()
+    {
         return Err(Error::InvalidPassphrase);
     }
     let params = Params::new(65_536, 3, 4, Some(32)).map_err(|_| Error::CryptoUnavailable)?;

@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2918,9 +2918,13 @@ name = "hopterm-terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "base64ct",
  "egui",
  "hopterm-ui",
  "portable-pty",
+ "regex",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

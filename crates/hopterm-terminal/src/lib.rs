@@ -1,6 +1,8 @@
 //! Terminal state and local shell transport for the HopTerm desktop.
 
+mod highlight;
 mod input;
+mod log;
 mod osc;
 mod paint;
 mod pty;
@@ -8,6 +10,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 
+pub use highlight::{Highlight, Tint};
 pub use pty::LocalShell;
 
 use alacritty_terminal::{
@@ -87,6 +90,9 @@ pub struct Terminal {
     preedit: String,
     review: Option<input::Review>,
     search: Option<search::Search>,
+    highlight: highlight::Markers,
+    log: Option<log::Recording>,
+    user_scroll: i32,
 }
 
 impl Terminal {
@@ -116,14 +122,23 @@ impl Terminal {
             preedit: String::new(),
             review: None,
             search: None,
+            highlight: Default::default(),
+            log: None,
+            user_scroll: 0,
         }
     }
 
     /// Feed an arbitrary byte chunk. UTF-8, OSC and CSI sequences can span chunks.
     pub fn feed(&mut self, bytes: &[u8]) {
-        let hint = self
-            .osc
-            .feed(bytes, |data| self.parser.advance(&mut self.term, data));
+        let hint = self.osc.feed(bytes, |data| {
+            if let Some(log) = self.log.as_mut() {
+                log.feed(data);
+            }
+            self.parser.advance(&mut self.term, data)
+        });
+        if let Some(log) = self.log.as_mut() {
+            log.finish_batch();
+        }
         if let Some(hint) = hint {
             self.events
                 .retain(|e| !matches!(e, TerminalEvent::Cwd { .. }));
@@ -169,6 +184,21 @@ impl Terminal {
                 Point::new(self.size.screen_lines() - 1, self.size.last_column()),
             ),
         )
+    }
+
+    /// Only mirror explicit scroll gestures, never a remote control sequence.
+    pub fn take_user_scroll(&mut self) -> i32 {
+        std::mem::take(&mut self.user_scroll)
+    }
+
+    pub fn follow_scroll(&mut self, delta: i32) {
+        if !self
+            .term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+        {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
     }
 
     /// Return the selection without escape sequences.

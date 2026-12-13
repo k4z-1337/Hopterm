@@ -1,0 +1,470 @@
+//! An inspection belongs to one live SSH transport. Mutations must refer to
+//! the item the user inspected. An editor never truncates a remote file.
+use super::{
+    Command, Entry, FileAttributes, INVALID, Outcome, Sftp, Shared, closed_file, copy::vacant,
+    parent_for_change, safe_name, same_file, same_owner_and_mode, sftp_error, verify_parent,
+};
+use russh_sftp::protocol::{OpenFlags, SftpHandle};
+use std::sync::{Arc, Weak, mpsc};
+use zeroize::Zeroizing;
+
+pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+const CHANGED: &str = "The server item changed. Refresh and review it again.";
+const CONFLICT: &str = "The original changed on the server. Save your edits as a new file.";
+const UNSUPPORTED: &str = "Choose a UTF-8 text file up to 256 KiB without NUL bytes.";
+const STAGE: &str = "Cannot verify a private working folder or preserve ownership and permissions.";
+const UNCONFIRMED: &str = "Could not confirm the server change. Check the item before retrying.";
+
+#[derive(Clone)]
+pub struct FileSnapshot {
+    owner: Weak<Shared>,
+    path: String,
+    attrs: FileAttributes,
+    original: Option<Arc<Zeroizing<String>>>,
+}
+
+impl FileSnapshot {
+    pub fn text(&self) -> Option<&str> {
+        self.original.as_ref().map(|s| s.as_str())
+    }
+    pub fn permissions(&self) -> u32 {
+        self.attrs.permissions.unwrap_or_default() & 0o7777
+    }
+    pub fn uid(&self) -> Option<u32> {
+        self.attrs.uid
+    }
+    pub fn gid(&self) -> Option<u32> {
+        self.attrs.gid
+    }
+    fn validate(&self, owner: &Arc<Shared>) -> Outcome<()> {
+        if self.owner.ptr_eq(&Arc::downgrade(owner)) {
+            Ok(())
+        } else {
+            Err("This item belongs to a different SSH connection.")
+        }
+    }
+    fn matches(&self, attrs: &FileAttributes) -> bool {
+        same_owner_and_mode(&self.attrs, attrs)
+            && self.attrs.size == attrs.size
+            && self.attrs.mtime == attrs.mtime
+    }
+    async fn check(&self, sftp: &Sftp) -> Outcome<()> {
+        verify_parent(sftp, parent_for_change(&self.path)?).await?;
+        if !self.matches(&stat(sftp, &self.path).await?) {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    async fn chmod(&self, sftp: &Sftp, mode: u32) -> Outcome<()> {
+        if mode > 0o777 || self.permissions() > 0o777 {
+            return Err("Special permission bits cannot be changed in HopTerm.");
+        }
+        self.check(sftp).await?;
+        // Never follow a changed link with SETSTAT. Apply the reviewed mode
+        // to the checked open handle, including for an accessible directory.
+        // OpenSSH accepts a read-only fd for a directory, but its OPENDIR
+        // cursor is a different handle type which cannot be passed to FSTAT.
+        let handle = sftp
+            .open(&self.path[..], OpenFlags::READ, FileAttributes::default())
+            .await;
+        let h = match handle {
+            Err(_) if self.attrs.is_dir() => sftp.opendir(&self.path[..]).await,
+            result => result,
+        }
+        .map_err(sftp_error)?
+        .handle;
+        let changed = async {
+            if !self.matches(&opened(sftp, &h).await?) {
+                return Err(CHANGED);
+            }
+            self.check(sftp).await?;
+            sftp.fsetstat(h.clone(), permissions(mode))
+                .await
+                .map_err(sftp_error)?;
+            let mut expected = self.attrs.clone();
+            expected.permissions = expected.permissions.map(|p| (p & !0o777) | mode);
+            if !same_owner_and_mode(&expected, &opened(sftp, &h).await?) {
+                return Err(UNCONFIRMED);
+            }
+            Ok(())
+        }
+        .await;
+        let closed = sftp.close(h).await;
+        changed?;
+        closed.map_err(|_| UNCONFIRMED)?;
+        Ok(())
+    }
+
+    async fn remove(&self, sftp: &Sftp) -> Outcome<()> {
+        self.check(sftp).await?;
+        if self.attrs.is_dir() {
+            // RMDIR only. Never expand this into recursive removal.
+            sftp.rmdir(&self.path[..])
+                .await
+                .map_err(|_| "Could not remove the folder. Only empty folders can be removed.")?;
+        } else {
+            sftp.remove(&self.path[..]).await.map_err(sftp_error)?;
+        }
+        Ok(())
+    }
+}
+
+pub enum FileAction {
+    Inspect {
+        parent: String,
+        entry: Entry,
+        read_text: bool,
+    },
+    Save {
+        file: FileSnapshot,
+        text: Zeroizing<String>,
+    },
+    Create {
+        parent: String,
+        name: String,
+        text: Zeroizing<String>,
+    },
+    Permissions {
+        file: FileSnapshot,
+        mode: u32,
+    },
+    Delete(FileSnapshot),
+}
+
+pub enum FileReply {
+    Inspected(FileSnapshot),
+    Changed,
+}
+
+pub struct FileRequest {
+    action: FileAction,
+    reply: mpsc::Sender<Outcome<FileReply>>,
+}
+
+impl FileAction {
+    /// The response travels only to this dialog, never through terminal output.
+    pub fn request(self) -> (Command, mpsc::Receiver<Outcome<FileReply>>) {
+        let (reply, rx) = mpsc::channel();
+        (
+            Command::FileTool(Box::new(FileRequest {
+                action: self,
+                reply,
+            })),
+            rx,
+        )
+    }
+
+    async fn execute(self, shared: &Arc<Shared>, sftp: &Sftp) -> Outcome<FileReply> {
+        match self {
+            Self::Inspect {
+                parent,
+                entry,
+                read_text,
+            } => {
+                let path = child(&parent, &entry.name)?;
+                verify_parent(sftp, &parent).await?;
+                let attrs = stat(sftp, &path).await?;
+                if entry.is_link || (!attrs.is_dir() && !attrs.is_regular()) {
+                    return Err("Links and special files cannot be modified.");
+                }
+                if attrs.is_dir() != entry.is_dir
+                    || attrs.mtime.map(u64::from) != entry.modified
+                    || (!entry.is_dir && attrs.size != Some(entry.size))
+                {
+                    return Err(CHANGED);
+                }
+                let original = if read_text {
+                    Some(Arc::new(read(sftp, &path, &attrs).await?))
+                } else {
+                    None
+                };
+                return Ok(FileReply::Inspected(FileSnapshot {
+                    owner: Arc::downgrade(shared),
+                    path,
+                    attrs,
+                    original,
+                }));
+            }
+            Self::Save { file, text } => {
+                file.validate(shared)?;
+                if file.text().is_none()
+                    || file.permissions() > 0o777
+                    || file.permissions() & 0o222 == 0
+                {
+                    return Err("Choose Save a copy for read-only files or special permissions.");
+                }
+                save(sftp, &file.path, &text, Some(&file)).await?;
+            }
+            Self::Create { parent, name, text } => {
+                let path = child(&parent, &name)?;
+                save(sftp, &path, &text, None).await?;
+            }
+            Self::Permissions { file, mode } => {
+                file.validate(shared)?;
+                file.chmod(sftp, mode).await?;
+            }
+            Self::Delete(file) => {
+                file.validate(shared)?;
+                file.remove(sftp).await?;
+            }
+        }
+        Ok(FileReply::Changed)
+    }
+}
+
+impl FileRequest {
+    pub(super) async fn run(self, shared: &Arc<Shared>) {
+        let result = shared
+            .with_sftp(async |sftp| self.action.execute(shared, sftp).await)
+            .await;
+        let _ = self.reply.send(result);
+    }
+}
+
+fn child(parent: &str, name: &str) -> Outcome<String> {
+    if !safe_name(name) {
+        return Err(INVALID);
+    }
+    let path = format!("{}/{name}", parent.trim_end_matches('/'));
+    if parent_for_change(&path)? != parent {
+        return Err(INVALID);
+    }
+    Ok(path)
+}
+
+fn permissions(mode: u32) -> FileAttributes {
+    FileAttributes {
+        permissions: Some(mode),
+        ..Default::default()
+    }
+}
+
+async fn stat(sftp: &Sftp, path: &str) -> Outcome<FileAttributes> {
+    Ok(sftp.lstat(path).await.map_err(sftp_error)?.attrs)
+}
+
+async fn opened(sftp: &Sftp, h: &SftpHandle) -> Outcome<FileAttributes> {
+    Ok(sftp.fstat(h.clone()).await.map_err(sftp_error)?.attrs)
+}
+
+async fn read(sftp: &Sftp, path: &str, before: &FileAttributes) -> Outcome<Zeroizing<String>> {
+    if !before.is_regular() || !before.size.is_some_and(|n| n <= MAX_TEXT_BYTES as u64) {
+        return Err(UNSUPPORTED);
+    }
+    let h = sftp
+        .open(path, OpenFlags::READ, FileAttributes::default())
+        .await
+        .map_err(sftp_error)?
+        .handle;
+    let result = async {
+        if !same_file(before, &opened(sftp, &h).await?) {
+            return Err(CHANGED);
+        }
+        let text = read_handle(sftp, &h, before.size.ok_or(CHANGED)? as usize).await?;
+        if !same_file(before, &opened(sftp, &h).await?) {
+            return Err(CHANGED);
+        }
+        Ok(text)
+    }
+    .await;
+    let closed = sftp.close(h).await;
+    let text = result?;
+    closed.map_err(sftp_error)?;
+    verify_parent(sftp, parent_for_change(path)?).await?;
+    if !same_file(before, &stat(sftp, path).await?) {
+        return Err(CHANGED);
+    }
+    Ok(text)
+}
+
+async fn read_handle(sftp: &Sftp, h: &SftpHandle, len: usize) -> Outcome<Zeroizing<String>> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len));
+    while bytes.len() < len {
+        let want = (len - bytes.len()).min(32 * 1024);
+        let part = sftp
+            .read(h.clone(), bytes.len() as u64, want as u32)
+            .await
+            .map_err(sftp_error)?;
+        if part.data.is_empty() || part.data.len() > want {
+            return Err(CHANGED);
+        }
+        if part.data.contains(&0) {
+            return Err(UNSUPPORTED);
+        }
+        bytes.extend_from_slice(&part.data);
+    }
+    Ok(Zeroizing::new(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| UNSUPPORTED)?
+            .to_owned(),
+    ))
+}
+
+async fn folder_ok(sftp: &Sftp, path: &str, expected: &FileAttributes) -> Outcome<()> {
+    verify_parent(sftp, path).await?;
+    let now = stat(sftp, path).await?;
+    if !now.is_dir() || !same_owner_and_mode(&now, expected) {
+        return Err(CHANGED);
+    }
+    Ok(())
+}
+
+async fn save(sftp: &Sftp, path: &str, text: &str, original: Option<&FileSnapshot>) -> Outcome<()> {
+    if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+        return Err(UNSUPPORTED);
+    }
+    let parent = parent_for_change(path)?;
+    verify_parent(sftp, parent).await?;
+    let folder = stat(sftp, parent).await?;
+    if let Some(file) = original {
+        file.check(sftp).await.map_err(|_| CONFLICT)?;
+    } else {
+        vacant(sftp, path).await?;
+    }
+    // A private directory allows us to restore the original mode *before*
+    // publication without exposing a world-readable draft in the listing.
+    let temp = format!(
+        "{}/.hopterm-{}.part",
+        parent.trim_end_matches('/'),
+        uuid::Uuid::new_v4()
+    );
+    sftp.mkdir(&temp[..], permissions(0o700))
+        .await
+        .map_err(sftp_error)?;
+    let dir = stat(sftp, &temp).await?;
+    if !dir.is_dir() || !dir.permissions.is_some_and(|p| p & 0o777 == 0o700) {
+        return Err(STAGE);
+    }
+    let stage = format!("{temp}/draft");
+    let mut owned = None;
+    let result = async {
+        folder_ok(sftp, &temp, &dir).await?;
+        let h = sftp
+            .open(
+                &stage[..],
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::READ | OpenFlags::WRITE,
+                permissions(0o600),
+            )
+            .await
+            .map_err(sftp_error)?
+            .handle;
+        let written = async {
+            let initial = opened(sftp, &h).await?;
+            if !initial.is_regular()
+                || initial.size != Some(0)
+                || !initial
+                    .permissions
+                    .is_some_and(|mode| mode & 0o7777 == 0o600)
+                || !closed_file(&initial, &stat(sftp, &stage).await?)
+            {
+                return Err(STAGE);
+            }
+            for (index, chunk) in text.as_bytes().chunks(32 * 1024).enumerate() {
+                sftp.write(h.clone(), (index * 32 * 1024) as u64, chunk.to_vec())
+                    .await
+                    .map_err(sftp_error)?;
+            }
+            if read_handle(sftp, &h, text.len()).await?.as_str() != text {
+                return Err("Could not verify the staged text.");
+            }
+            if let Some(file) = original {
+                if initial.uid != file.attrs.uid || initial.gid != file.attrs.gid {
+                    return Err(STAGE);
+                }
+                if !same_owner_and_mode(&initial, &file.attrs) {
+                    sftp.fsetstat(h.clone(), permissions(file.permissions()))
+                        .await
+                        .map_err(sftp_error)?;
+                }
+            }
+            Ok(initial)
+        }
+        .await;
+        let opened = opened(sftp, &h).await;
+        let closed = sftp.close(h).await;
+        let handle = opened?;
+        let stage_attrs = stat(sftp, &stage).await?;
+        if !closed_file(&handle, &stage_attrs) {
+            return Err(STAGE);
+        }
+        owned = Some(stage_attrs.clone());
+        let initial = written?;
+        closed.map_err(sftp_error)?;
+        if handle.size != Some(text.len() as u64)
+            || !same_owner_and_mode(&handle, original.map_or(&initial, |f| &f.attrs))
+        {
+            return Err(STAGE);
+        }
+
+        folder_ok(sftp, parent, &folder).await?;
+        folder_ok(sftp, &temp, &dir).await?;
+        if !same_file(&stage_attrs, &stat(sftp, &stage).await?) {
+            return Err(STAGE);
+        }
+        if let Some(file) = original {
+            // SFTP v3 mtime has one-second resolution. Check every original
+            // byte too. There is no server-side compare-and-swap primitive.
+            let current = read(sftp, path, &file.attrs).await.map_err(|_| CONFLICT)?;
+            if Some(current.as_str()) != file.text() {
+                return Err(CONFLICT);
+            }
+            sftp.posix_rename(&stage[..], path)
+                .await
+                .map_err(|e| match e {
+                    super::Error::Status(status)
+                        if status.status_code == super::StatusCode::OpUnsupported =>
+                    {
+                        "Server does not support atomic replacement. Use Save a copy."
+                    }
+                    other => sftp_error(other),
+                })?;
+        } else {
+            vacant(sftp, path).await?;
+            sftp.rename(&stage[..], path).await.map_err(sftp_error)?;
+        }
+        owned = None;
+        if !same_file(
+            &stage_attrs,
+            &stat(sftp, path).await.map_err(|_| UNCONFIRMED)?,
+        ) {
+            return Err(UNCONFIRMED);
+        }
+        Ok(())
+    }
+    .await;
+    if folder_ok(sftp, &temp, &dir).await.is_ok() {
+        if let Some(expected) = owned
+            && stat(sftp, &stage)
+                .await
+                .is_ok_and(|actual| same_file(&expected, &actual))
+        {
+            let _ = sftp.remove(&stage[..]).await;
+        }
+        let _ = sftp.rmdir(&temp[..]).await;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_targets_are_canonical_siblings() {
+        assert_eq!(child("/", "report").unwrap(), "/report");
+        assert_eq!(child("/srv/app", "report").unwrap(), "/srv/app/report");
+        for (path, name) in [
+            ("", "report"),
+            ("/srv", "../other"),
+            ("/srv/", "report"),
+            ("/", ".hopterm-x.part"),
+            ("/srv", "a\\b"),
+            ("/srv", "line\nbreak"),
+            ("/srv", "."),
+            ("/srv", ".."),
+        ] {
+            assert!(child(path, name).is_err());
+        }
+    }
+}

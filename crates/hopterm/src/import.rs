@@ -8,6 +8,9 @@ use egui::{Key, ScrollArea, Ui};
 use std::{collections::HashSet, fs, io::Read, path::Path};
 use zeroize::Zeroizing;
 
+#[cfg(any(windows, test))]
+mod putty;
+
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 10_000;
 const BAD_HEADER: &str = "Use host and user, plus optional name, port, group and session type. Remove duplicate and additional columns.";
@@ -15,6 +18,8 @@ const READ_FAILED: &str = "Choose a readable UTF-8 CSV file up to 4 MiB.";
 
 #[derive(Default)]
 pub struct Import {
+    #[cfg(windows)]
+    fallback_user: String,
     preview: Option<Preview>,
     error: Option<String>,
 }
@@ -121,8 +126,11 @@ fn columns(header: &str) -> Option<Vec<Column>> {
 }
 
 fn profile(line: &str, layout: &[Column]) -> Option<Profile> {
-    let values = fields(line)?;
-    if values.len() != layout.len() {
+    metadata(fields(line)?, layout)
+}
+
+fn metadata(values: Vec<String>, layout: &[Column]) -> Option<Profile> {
+    if values.len() != layout.len() || values.iter().any(|s| s.contains(char::is_control)) {
         return None;
     }
     let mut host = Profile::default();
@@ -228,7 +236,7 @@ impl Preview {
             || before + self.hosts.len() > MAX_PROFILES
             || !self.hosts.iter().all(|p| seen.accept(&p.address))
         {
-            return Err("Saved hosts changed. Choose the CSV again to refresh the preview.");
+            return Err("Saved hosts changed. Refresh the preview before importing.");
         }
         app.work.hosts.extend_from_slice(&self.hosts);
         if let Err(reason) = app.persist() {
@@ -258,6 +266,8 @@ impl Import {
                 Err(reason) => self.error = Some(reason),
             }
         }
+        #[cfg(windows)]
+        self.putty_options(ui, &app.work.hosts);
         if let Some(preview) = &self.preview {
             rule(ui);
             let count = preview.hosts.len();
@@ -265,7 +275,7 @@ impl Import {
                 accent(ui),
                 format!("{count} new   ·   {} skipped", preview.skipped),
             );
-            ui.weak("Rows with a duplicate name or host and port are skipped. Existing hosts stay unchanged.");
+            ui.weak("Duplicate names or endpoints and unsupported PuTTY sessions are skipped. Existing hosts stay unchanged.");
             let height = ui.text_style_height(&egui::TextStyle::Body);
             ScrollArea::vertical()
                 .max_height(178.)
@@ -422,6 +432,8 @@ mod tests {
         app.add(crate::session::Tab::empty(1, "Local".into()));
         let csv = "host,user\none,alice\none,bob\ntwo,bob";
         app.dialog = Some(crate::Dialog::Import(Box::new(Import {
+            #[cfg(windows)]
+            fallback_user: String::new(),
             preview: Some(Preview::parse(csv, &[]).unwrap()),
             error: None,
         })));

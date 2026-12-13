@@ -153,6 +153,9 @@ fn change(session: &Session, cmd: Command) -> Result<(), String> {
     result
 }
 
+#[path = "loopback/login.rs"]
+mod login;
+
 mod workspace {
     use super::*;
     use hopterm_ssh::{PersistentShell, connect_persistent};
@@ -615,6 +618,9 @@ fn first_bytes(session: &Session, id: u64) -> u64 {
     };
     bytes
 }
+
+#[path = "loopback/editor.rs"]
+mod editor;
 
 mod between_servers {
     use super::*;
@@ -1315,6 +1321,26 @@ fn real_ssh_and_sftp_use_only_the_loopback_fixture() {
         unreachable!()
     };
     assert_eq!((m.cpu, m.disk, m.rx), (Some(25.), Some(40), Some(1024.)));
+    assert_eq!(m.handles.unwrap().used, 800);
+    assert_eq!(m.mounts.len(), 3);
+    assert_eq!(m.devices.len(), 2);
+    assert!(
+        m.mounts
+            .iter()
+            .any(|r| r.nfs() && r.capacity_percent.is_none())
+    );
+    a.tx.send(Command::MonitorNetwork(true)).unwrap();
+    let Event::Metrics(net) = until(
+        &a,
+        |e| matches!(e,Event::Metrics(m) if m.mounts.iter().any(|r| r.nfs() && r.capacity_percent.is_some())),
+    ) else {
+        unreachable!()
+    };
+    assert!(
+        net.mounts
+            .iter()
+            .any(|r| r.path == "/mnt/reports" && r.capacity_percent == Some(20))
+    );
     a.tx.send(Command::Monitor(false)).unwrap();
     assert!(list(&a, ".").iter().any(|e| e == "srv"));
     assert!(list(&b, "/srv/app").iter().any(|e| e == "server.log"));
@@ -1408,4 +1434,54 @@ fn real_ssh_and_sftp_use_only_the_loopback_fixture() {
         session.tx.send(Command::Close).unwrap();
         until(&session, |e| matches!(e, Event::Closed));
     }
+}
+
+#[test]
+#[ignore = "requires isolated AsyncSSH"]
+fn window_adjustments_do_not_reject_a_login_or_trigger_a_second_auth() {
+    let (server, _) = Server::with_fault(false, "window-first");
+    for integration in [false, true] {
+        let mut cfg = server.config(Some(server.fingerprint.clone()), false);
+        cfg.shell_integration = integration;
+        let client = connect(cfg);
+        assert!(matches!(next(&client), Event::Connected));
+        assert!(client.authenticated());
+        if integration {
+            sees(&client, "Using the login shell");
+        }
+        sees(&client, "login shell ready");
+        client
+            .tx
+            .send(Command::Input(b"roundtrip".to_vec()))
+            .unwrap();
+        sees(&client, "roundtrip");
+        client.tx.send(Command::Close).unwrap();
+        until(&client, |e| matches!(e, Event::Closed));
+    }
+}
+
+#[test]
+#[ignore = "requires isolated AsyncSSH"]
+fn window_messages_never_turn_real_channel_denials_into_success() {
+    for (fault, stage) in [("deny-pty", "(PTY)"), ("deny-shell", "login shell")] {
+        let (server, _) = Server::with_fault(false, &format!("window-first,{fault}"));
+        let client = server.open(Some(server.fingerprint.clone()), false);
+        let Event::Error(reason) = next(&client) else {
+            panic!("denied request reported ready");
+        };
+        assert!(client.authenticated() && reason.contains(stage), "{reason}");
+        assert!(matches!(next(&client), Event::Closed));
+    }
+}
+
+#[test]
+#[ignore = "requires isolated AsyncSSH"]
+fn sftp_only_lists_on_an_authenticated_transport_without_a_shell() {
+    let server = Server::start();
+    let s = hopterm_ssh::connect_files(server.config(Some(server.fingerprint.clone()), true), None);
+    assert!(matches!(next(&s), Event::Connected));
+    assert!(s.gateway().is_none());
+    assert!(list(&s, "/srv/app").contains(&"version.txt".to_string()));
+    s.tx.send(Command::Close).unwrap();
+    assert!(matches!(next(&s), Event::Closed));
 }

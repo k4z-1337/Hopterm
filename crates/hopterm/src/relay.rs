@@ -14,6 +14,8 @@ const STALE: &str = "The source files changed. Refresh the folder and select the
 const REGULAR: &str =
     "Choose 1 to 64 regular files. Folders and links cannot be copied between tabs.";
 const NO_TARGET: &str = "Open another trusted SSH tab and wait for its file list before copying.";
+mod compare;
+pub use compare::{Compare, Comparison};
 type CopyPath = (String, String, u64, Option<u64>);
 
 pub struct Review {
@@ -31,7 +33,7 @@ struct File {
     modified: Option<u64>,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && name.len() <= 1024
         && !name.contains(['/', '\\'])
@@ -66,7 +68,7 @@ fn available(app: &App, tab: &Tab) -> bool {
         && valid_folder(&shown.directory)
 }
 
-fn capture(app: &App, id: u64) -> Result<PendingUpload> {
+pub(crate) fn capture(app: &App, id: u64) -> Result<PendingUpload> {
     app.tabs
         .iter()
         .find(|t| t.id == id && available(app, t))
@@ -75,7 +77,7 @@ fn capture(app: &App, id: u64) -> Result<PendingUpload> {
         .ok_or(CHANGED)
 }
 
-fn current<'a>(app: &'a App, view: &PendingUpload) -> Result<&'a Tab> {
+pub(crate) fn current<'a>(app: &'a App, view: &PendingUpload) -> Result<&'a Tab> {
     let id = view.destination().connection.session_id;
     app.tabs
         .iter()
@@ -349,7 +351,7 @@ mod tests {
     use hopterm_ssh::Entry;
     use hopterm_transfers::{Connection, Explorer};
 
-    fn workspace(ctx: &egui::Context) -> App {
+    pub(super) fn workspace(ctx: &egui::Context) -> App {
         let mut app = App::open(ctx, None);
         for (id, name, folder) in [
             (1, "source", "/srv"),

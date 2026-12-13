@@ -89,13 +89,14 @@ impl Run {
 }
 
 impl Terminal {
-    pub(super) fn paint(&self, ui: &Ui, viewport: Rect) {
+    pub(super) fn paint(&mut self, ui: &Ui, viewport: Rect) {
         let bg = color(Color::Named(NamedColor::Background), self.dark);
         ui.painter().rect_filled(viewport, 0.0, bg);
         if !viewport.is_positive() || !ui.is_rect_visible(viewport) {
             return;
         }
         let painter = ui.painter_at(viewport);
+        self.highlight.update(&self.term);
         let content = self.term.renderable_content();
         let cursor_color = color(Color::Named(NamedColor::Cursor), self.dark);
         let selection = if self.dark {
@@ -126,6 +127,9 @@ impl Terminal {
             }
             if flags.contains(Flags::DIM) {
                 fg = fg.lerp_to_gamma(background, 0.45);
+            }
+            if let Some(tint) = self.highlight.get(point, content.display_offset) {
+                (background, fg) = tint.colors(self.dark);
             }
             if content.selection.is_some_and(|s| s.contains(point)) {
                 background = selection;

@@ -1,13 +1,10 @@
 use crate::{
-    Auth, Command, Config, Event, Events, Outcome, PersistentShell, Session, files, monitor,
+    Command, Config, Event, Events, Outcome, PersistentShell, Session, auth, files, monitor,
     persistent, tunnels,
 };
 use russh::{
     Channel, ChannelMsg, Disconnect, client,
-    keys::{
-        self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
-        agent::{AgentIdentity, client::AgentClient},
-    },
+    keys::{HashAlg, PublicKeyOrCertificate},
 };
 use std::{
     sync::{
@@ -21,7 +18,6 @@ use tokio::{
     sync::{mpsc as queue, oneshot},
     time::timeout,
 };
-use zeroize::Zeroizing;
 
 pub(crate) type Transport = Arc<client::Handle<Verifier>>;
 pub(crate) type Stream = Channel<client::Msg>;
@@ -30,17 +26,45 @@ const SETUP: Duration = Duration::from_secs(20);
 /// One worker per tab. Drain events continuously to release terminal backpressure.
 /// The UI owns known hosts and persists an accepted fingerprint per host and port.
 pub fn connect(config: Config) -> Session {
-    start(config, None)
+    start(config, None, None, false)
 }
 
 /// Open a named persistent shell or reattach to that exact shell. No command
 /// history is restored and a failed reattach never opens a replacement shell.
 pub fn connect_persistent(config: Config, mode: PersistentShell) -> Session {
-    start(config, Some(mode))
+    start(config, Some(mode), None, false)
 }
 
-fn start(config: Config, mode: Option<PersistentShell>) -> Session {
+/// A weak reference to an already authenticated transport. Closing the gateway
+/// closes its child channels, and reconnecting never retargets old references.
+#[derive(Clone)]
+pub struct Gateway(std::sync::Weak<client::Handle<Verifier>>);
+
+impl Gateway {
+    pub(crate) fn active(&self) -> bool {
+        self.0.upgrade().is_some_and(|g| !g.is_closed())
+    }
+}
+
+/// Route the SSH handshake through one existing SSH connection. There is no
+/// listener on this machine, no agent forwarding, and no fallback to direct TCP.
+pub fn connect_via(config: Config, mode: Option<PersistentShell>, via: Gateway) -> Session {
+    start(config, mode, Some(via), false)
+}
+
+/// An authenticated SFTP transport without a PTY, shell, monitor, or startup commands.
+pub fn connect_files(config: Config, via: Option<Gateway>) -> Session {
+    start(config, None, via, true)
+}
+
+fn start(
+    config: Config,
+    mode: Option<PersistentShell>,
+    via: Option<Gateway>,
+    files_only: bool,
+) -> Session {
     let (session, commands, events) = Session::channels();
+    let gateway = session.gateway.clone();
     std::thread::spawn(move || {
         let result = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -61,7 +85,16 @@ fn start(config: Config, mode: Option<PersistentShell>) -> Session {
                         }
                     }
                 });
-                serve(config, mode, &mut receive, events.clone()).await
+                serve(
+                    config,
+                    mode,
+                    &mut receive,
+                    events.clone(),
+                    via,
+                    gateway,
+                    files_only,
+                )
+                .await
             }),
             Err(_) => Err("Cannot initialize the SSH runtime"),
         };
@@ -136,83 +169,34 @@ impl client::Handler for Verifier {
     }
 }
 
-async fn authenticate(
-    session: &mut client::Handle<Verifier>,
-    user: &str,
-    auth: Auth,
-) -> Outcome<()> {
-    let result = match auth {
-        Auth::Password(password) => session
-            .authenticate_password(user, password)
-            .await
-            .map_err(|_| "SSH password authentication failed")?,
-        Auth::KeyFile { path, passphrase } => {
-            let passphrase = passphrase.map(Zeroizing::new);
-            let key = tokio::task::spawn_blocking(move || {
-                keys::load_secret_key(path, passphrase.as_ref().map(|p| p.as_str()))
-            })
-            .await
-            .map_err(|_| "Key reader failed")?
-            .map_err(|_| "Could not open or decrypt the SSH key")?;
-            let hash = session
-                .best_supported_rsa_hash()
-                .await
-                .map_err(|_| "SSH key negotiation failed")?
-                .flatten();
-            session
-                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(|_| "SSH key authentication failed")?
-        }
-        Auth::Agent => {
-            #[cfg(unix)]
-            let agent = AgentClient::connect_env().await;
-            #[cfg(windows)]
-            let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
-            let mut agent = agent.map_err(|_| "Could not connect to the OpenSSH agent")?;
-            if let Some(binding) = session.agent_session_binding() {
-                // Older and third-party agents may not implement this optional extension.
-                let _ = agent.bind_session(binding, false).await;
-            }
-            let id = agent
-                .request_identities()
-                .await
-                .map_err(|_| "Could not read agent identities")?
-                .into_iter()
-                .next()
-                .ok_or("The SSH agent has no identities")?;
-            let hash = session
-                .best_supported_rsa_hash()
-                .await
-                .map_err(|_| "SSH key negotiation failed")?
-                .flatten();
-            match id {
-                AgentIdentity::PublicKey { key, .. } => {
-                    session
-                        .authenticate_publickey_with(user, key, hash, &mut agent)
-                        .await
+// OpenSSH can increase the channel window *before* acknowledging an exec,
+// shell or subsystem request. Flow control is neither approval nor refusal.
+// Callers provide an outer deadline. Only a real FAILURE permits fallback.
+async fn reply(channel: &mut Stream, mut output: Option<&mut Vec<u8>>) -> Outcome<bool> {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(true),
+            Some(ChannelMsg::Failure) => return Ok(false),
+            Some(ChannelMsg::WindowAdjusted { .. } | ChannelMsg::XonXoff { .. }) => continue,
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                let buffer = output
+                    .as_deref_mut()
+                    .ok_or("Unexpected data during SSH setup")?;
+                if buffer.len().saturating_add(data.len()) > 256 * 1024 {
+                    return Err("The server sent too much output before starting the shell");
                 }
-                AgentIdentity::Certificate { certificate, .. } => {
-                    session
-                        .authenticate_certificate_with(user, certificate, hash, &mut agent)
-                        .await
-                }
+                buffer.extend_from_slice(&data);
             }
-            .map_err(|_| "SSH agent authentication failed")?
+            _ => return Err("SSH channel closed before the server confirmed the request"),
         }
-    };
-    if result.success() {
-        Ok(())
-    } else {
-        Err("SSH authentication rejected")
     }
 }
 
-// Do not mark the shell ready until the server has accepted both requests.
 pub(crate) async fn accepted(channel: &mut Stream) -> Outcome<()> {
-    match channel.wait().await {
-        Some(ChannelMsg::Success) => Ok(()),
-        _ => Err("SSH channel request refused"),
+    if reply(channel, None).await? {
+        Ok(())
+    } else {
+        Err("The SSH server declined the channel request")
     }
 }
 
@@ -220,7 +204,9 @@ async fn open(
     config: Config,
     verifier: Verifier,
     mode: Option<PersistentShell>,
-) -> Outcome<(Transport, Stream, Vec<u8>)> {
+    via: Option<Gateway>,
+    files_only: bool,
+) -> Outcome<(Transport, Option<Stream>, Vec<u8>)> {
     let setup = client::Config {
         nodelay: true,
         keepalive_interval: Some(Duration::from_secs(30)),
@@ -228,25 +214,53 @@ async fn open(
         ..Default::default()
     };
     let failure = verifier.failure.clone();
-    let address = (config.host.as_str(), config.port);
-    let socket = timeout(SETUP, tokio::net::TcpStream::connect(address))
+    let events = verifier.events.clone();
+    let setup = Arc::new(setup);
+    let handshake = if let Some(gateway) = via {
+        let hop = gateway.0.upgrade().ok_or("The SSH jump session closed")?;
+        let channel = timeout(
+            SETUP,
+            hop.channel_open_direct_tcpip(
+                config.host.clone(),
+                u32::from(config.port),
+                "127.0.0.1",
+                0,
+            ),
+        )
         .await
-        .map_err(|_| "SSH connection timed out")?
-        .map_err(|_| "Cannot connect to SSH server")?;
-    let _ = socket.set_nodelay(true);
-    let mut session = timeout(
-        Duration::from_secs(120),
-        client::connect_stream(Arc::new(setup), socket, verifier),
-    )
-    .await
-    .map_err(|_| "SSH handshake or key verification timed out")?
-    .map_err(|_| failure.get().copied().unwrap_or("SSH handshake failed"))?;
+        .map_err(|_| "The SSH jump request timed out")?
+        .map_err(|_| "SSH jump denied or destination unavailable")?;
+        timeout(
+            Duration::from_secs(120),
+            client::connect_stream(setup, channel.into_stream(), verifier),
+        )
+        .await
+    } else {
+        let address = (config.host.as_str(), config.port);
+        let socket = timeout(SETUP, tokio::net::TcpStream::connect(address))
+            .await
+            .map_err(|_| "SSH connection timed out")?
+            .map_err(|_| "Cannot connect to SSH server")?;
+        let _ = socket.set_nodelay(true);
+        timeout(
+            Duration::from_secs(120),
+            client::connect_stream(setup, socket, verifier),
+        )
+        .await
+    };
+    let mut session = handshake
+        .map_err(|_| "SSH handshake or key verification timed out")?
+        .map_err(|_| failure.get().copied().unwrap_or("SSH handshake failed"))?;
     timeout(
-        Duration::from_secs(60),
-        authenticate(&mut session, &config.user, config.auth),
+        Duration::from_secs(300),
+        auth::authenticate(&mut session, &config.user, config.auth, &events),
     )
     .await
     .map_err(|_| "SSH authentication timed out")??;
+    events.authenticated.store(true, Ordering::Release);
+    if files_only {
+        return Ok((Arc::new(session), None, Vec::new()));
+    }
     let (shell, initial) = timeout(
         SETUP,
         open_shell(
@@ -259,7 +273,7 @@ async fn open(
     )
     .await
     .map_err(|_| "SSH shell setup timed out")??;
-    Ok((Arc::new(session), shell, initial))
+    Ok((Arc::new(session), Some(shell), initial))
 }
 
 async fn open_shell(
@@ -269,27 +283,61 @@ async fn open_shell(
     integration: bool,
     mode: Option<PersistentShell>,
 ) -> Outcome<(Stream, Vec<u8>)> {
-    let mut shell = session
-        .channel_open_session()
-        .await
-        .map_err(|_| "SSH session unavailable")?;
-    shell
-        .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
-        .await
-        .map_err(|_| "PTY request failed")?;
-    accepted(&mut shell).await?;
+    let mut initial = Vec::new();
+    let mut shell = request_terminal(session, cols, rows, &mut initial).await?;
     if let Some(mode) = mode {
-        let initial = persistent::open(session, &mut shell, mode).await?;
+        initial.extend(persistent::open(session, &mut shell, mode).await?);
         return Ok((shell, initial));
     }
     if integration {
-        shell.exec(true, include_str!("bash.txt")).await
-    } else {
-        shell.request_shell(true).await
+        shell
+            .exec(true, include_str!("bash.txt"))
+            .await
+            .map_err(|_| "Failed to send the Bash integration request")?;
+        if reply(&mut shell, Some(&mut initial)).await? {
+            return Ok((shell, initial));
+        }
+        // The server explicitly refused exec. Use a fresh channel on this same
+        // authenticated transport, without repeating login or any user input.
+        let _ = shell.close().await;
+        initial.clear();
+        initial.extend_from_slice(
+            b"HopTerm: Bash integration unavailable. Using the login shell.\r\n",
+        );
+        shell = request_terminal(session, cols, rows, &mut initial).await?;
     }
-    .map_err(|_| "Shell request failed")?;
-    accepted(&mut shell).await?;
-    Ok((shell, Vec::new()))
+    shell
+        .request_shell(true)
+        .await
+        .map_err(|_| "Failed to request the login shell")?;
+    if !reply(&mut shell, Some(&mut initial)).await? {
+        return Err(
+            "Signed in, but the server denied a login shell. Check shell access or use SFTP only.",
+        );
+    }
+    Ok((shell, initial))
+}
+
+async fn request_terminal(
+    session: &client::Handle<Verifier>,
+    cols: u32,
+    rows: u32,
+    initial: &mut Vec<u8>,
+) -> Outcome<Stream> {
+    let mut shell = session
+        .channel_open_session()
+        .await
+        .map_err(|_| "Signed in, but the server did not open a session channel")?;
+    shell
+        .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
+        .await
+        .map_err(|_| "Failed to request a terminal (PTY)")?;
+    if !reply(&mut shell, Some(initial)).await? {
+        return Err(
+            "Signed in, but the server denied a terminal (PTY). Check terminal access or use SFTP only.",
+        );
+    }
+    Ok(shell)
 }
 
 async fn serve(
@@ -297,6 +345,9 @@ async fn serve(
     mode: Option<PersistentShell>,
     commands: &mut queue::Receiver<Command>,
     events: Events,
+    via: Option<Gateway>,
+    gateway: Arc<OnceLock<Gateway>>,
+    files_only: bool,
 ) -> Outcome<()> {
     if matches!(mode, Some(PersistentShell::Attach(_)))
         && config
@@ -320,9 +371,9 @@ async fn serve(
         events: events.clone(),
         forwards: forwards.clone(),
     };
-    let opening = open(config, verifier, mode);
+    let opening = open(config, verifier, mode, via, files_only);
     tokio::pin!(opening);
-    let (transport, mut shell, initial) = loop {
+    let (transport, shell, initial) = loop {
         tokio::select! {
             ready=&mut opening=>break ready?,
             next=commands.recv()=> match next {
@@ -334,6 +385,34 @@ async fn serve(
             }
         }
     };
+    let mut files = files::Manager::new(transport.clone(), events.clone(), pinned);
+    let Some(mut shell) = shell else {
+        timeout(SETUP, files.prepare())
+            .await
+            .map_err(|_| "SFTP setup timed out")??;
+        events.send(Event::Connected)?;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => if transport.is_closed() { break; },
+                command = commands.recv() => match command {
+                    None | Some(Command::Close) => break,
+                    Some(Command::Trust(_) | Command::Input(_) | Command::Resize {..}
+                        | Command::Monitor(_) | Command::MonitorNetwork(_) | Command::Backup(_) | Command::StartTunnel {..}
+                        | Command::StopTunnel(_)) => (),
+                    Some(command) => files.submit(command),
+                }
+            }
+        }
+        files.stop().await;
+        let _ = timeout(
+            Duration::from_secs(2),
+            transport.disconnect(Disconnect::ByApplication, "SFTP closed", "en"),
+        )
+        .await;
+        return Ok(());
+    };
+    let _ = gateway.set(Gateway(Arc::downgrade(&transport)));
     events
         .send(Event::Connected)
         .map_err(|_| "Session closed")?;
@@ -341,7 +420,6 @@ async fn serve(
         events.send(Event::Data(initial))?;
     }
     let directory = mode.map(|mode| persistent::follow(transport.clone(), events.clone(), mode));
-    let mut files = files::Manager::new(transport.clone(), events.clone(), pinned);
     let mut tunnels = tunnels::Manager::new(transport.clone(), events.clone(), forwards);
     // Separate lifetime from the transport used to drain outstanding file transfers.
     let live = crate::backup::Live::new(transport.clone());
@@ -370,6 +448,7 @@ async fn serve(
                     }
                 }
                 Some(Command::Monitor(on))=>monitor.set_enabled(on),
+                Some(Command::MonitorNetwork(on))=>monitor.set_network(on),
                 Some(Command::StartTunnel{id,spec})=>tunnels.start(id, spec),
                 Some(Command::StopTunnel(id))=>tunnels.stop(id),
                 Some(Command::Backup(request))=>request.grant(&live),

@@ -1,9 +1,11 @@
 //! A single docked monitor for the focused SSH tab.
+mod details;
 use crate::{
     chrome::bold,
     session::{State, Tab},
     style::{accent, color, line, muted},
 };
+pub use details::Selection;
 use egui::{Color32 as C, *};
 use hopterm_ssh::{Command, Metrics};
 use std::{collections::VecDeque, time::Duration};
@@ -186,17 +188,16 @@ fn plot(ui: &Ui, r: Rect, index: usize, samples: &[(f32, &Metrics)], last: &Metr
             _ => {
                 let max = samples
                     .iter()
-                    .filter(|(_, m)| m.interface == last.interface)
-                    .flat_map(|(_, m)| [m.rx, m.tx])
+                    .flat_map(|(_, m)| details::rates(m, last.interface.as_deref()))
                     .flatten()
                     .fold(1_f64, f64::max)
                     * 1.2;
-                let same = |m: &Metrics| m.interface == last.interface;
+
                 trace(
                     &body,
                     area,
                     samples,
-                    |m| m.tx.filter(|_| same(m)),
+                    |m| details::rates(m, last.interface.as_deref())[1],
                     max,
                     ink.gamma_multiply(0.48),
                     true,
@@ -205,7 +206,7 @@ fn plot(ui: &Ui, r: Rect, index: usize, samples: &[(f32, &Metrics)], last: &Metr
                     &body,
                     area,
                     samples,
-                    |m| m.rx.filter(|_| same(m)),
+                    |m| details::rates(m, last.interface.as_deref())[0],
                     max,
                     ink,
                     true,
@@ -270,6 +271,12 @@ fn button(ui: &Ui, center: Pos2, kind: &str, help: &str) -> bool {
     let center = hopterm_ui::face(ui, r, &response, hopterm_ui::Face::Toolbar, true).center();
     let stroke = Stroke::new(1.3_f32, muted(ui));
     match kind {
+        "details" => {
+            for (x, y) in [(-2.5, -3.), (2.5, 3.)] {
+                p.hline((center.x - 6.)..=(center.x + 6.), center.y + y, stroke);
+                p.circle_filled(center + vec2(x, y), 2.3, stroke.color);
+            }
+        }
         "pause" => {
             for x in [-2.5, 2.5] {
                 p.vline(center.x + x, (center.y - 5.)..=(center.y + 5.), stroke);
@@ -301,7 +308,7 @@ fn button(ui: &Ui, center: Pos2, kind: &str, help: &str) -> bool {
     response.clicked()
 }
 
-pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) {
+pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) -> bool {
     let (panel, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let p = ui.painter();
     if ui.visuals().dark_mode {
@@ -369,12 +376,25 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) {
         t.monitor = !t.monitor;
         t.send(Command::Monitor(t.monitor));
     }
-    let hit = Rect::from_min_max(panel.min, pos2(right - 88., panel.top() + 34.));
+    let mut details = button(
+        ui,
+        pos2(right - 108., y),
+        "details",
+        "Resource details and CSV export",
+    );
+    let hit = Rect::from_min_max(panel.min, pos2(right - 127., panel.top() + 34.));
     let title = ui
         .interact(hit, ui.id().with("resource-title"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let data = t.samples.back().cloned().unwrap_or_default();
-    let rows = readings(&data);
+    let data = t
+        .samples
+        .back()
+        .map(|m| t.resources.project(m))
+        .unwrap_or_default();
+    let mut rows = readings(&data);
+    if let Some(path) = t.resources.mount.as_deref() {
+        rows[2].label = path;
+    }
     let ink = ui.visuals().text_color();
     if *collapsed {
         let text = if active {
@@ -405,7 +425,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) {
             ink,
         );
         let end = p.text(
-            pos2(right - 93., y),
+            pos2(right - 132., y),
             Align2::RIGHT_CENTER,
             status,
             FontId::proportional(12.),
@@ -466,13 +486,20 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) {
             if area.height() > 5. && area.width() > 5. {
                 plot(ui, area, i, &samples, &data, active);
             }
-            ui.interact(cell, ui.id().with(("metric", i)), Sense::hover())
-                .on_hover_text(format!("{}  {} {}", item.label, item.value, item.extra));
+            details |= ui
+                .interact(cell, ui.id().with(("metric", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "{}  {} {}\nClick for details and CSV export",
+                    item.label, item.value, item.extra
+                ))
+                .clicked();
         }
     }
     if toggle || title.clicked() {
         *collapsed = !*collapsed;
     }
+    details
 }
 
 #[cfg(test)]

@@ -333,6 +333,7 @@ impl Setup {
                                             (Method::Password, false) => "Ask",
                                             (Method::Agent, _) => "SSH agent",
                                             (Method::Key, _) => "Key file",
+                                            (Method::Interactive, _) => "Interactive",
                                         };
                                         ui.weak(label);
                                     });

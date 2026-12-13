@@ -1,7 +1,10 @@
-//! Session-scoped SSH forwarding. Nothing here is saved with a profile.
+//! SSH forwarding ends with each session. Local presets start only on request.
+mod presets;
 use crate::{App, Command, State, Tab, actions::CommandId, style::*};
 use egui::*;
 use hopterm_ssh::{TunnelDirection as Direction, TunnelSpec, TunnelState};
+pub use presets::Preset;
+use presets::Saved;
 
 #[derive(Default)]
 pub struct Tunnels {
@@ -241,55 +244,78 @@ impl Tunnels {
         Command::StartTunnel { id, spec }
     }
 
-    fn controls(&mut self, ui: &mut Ui, trusted: bool) -> Option<Command> {
+    fn can_start(&self, spec: &TunnelSpec, trusted: bool) -> Result<(), &'static str> {
+        if !trusted {
+            return Err("Reconnect and verify the server key first.");
+        }
+        spec.validate()?;
+        if self.rows.len() >= 8 {
+            return Err("Stop a tunnel before adding another.");
+        }
+        if self.rows.iter().any(|row| &row.spec == spec) {
+            return Err("This tunnel is already in use.");
+        }
+        if spec.listen_port != 0
+            && self.rows.iter().any(|row| {
+                row.spec.direction == spec.direction
+                    && row.listening.unwrap_or(row.spec.listen_port) == spec.listen_port
+            })
+        {
+            return Err("This listening port is in use.");
+        }
+        Ok(())
+    }
+
+    fn controls(&mut self, ui: &mut Ui, saved: &mut Saved<'_>) -> Option<Command> {
+        let trusted = saved.key.is_some();
         let mut command = None;
         self.draft.direction(ui);
         self.draft.fields(ui);
+        let draft = self.draft.spec();
+        let spec = draft
+            .as_ref()
+            .map_err(|e| *e)
+            .and_then(|s| self.can_start(s, trusted).map(|_| s));
         ui.horizontal_wrapped(|ui| {
-            let spec = self.draft.spec().and_then(|spec| {
-                if !trusted {
-                    return Err("Reconnect and verify the server key first.");
-                }
-                if self.rows.len() >= 8 {
-                    return Err("Stop a tunnel before adding another.");
-                }
-                if self.rows.iter().any(|row| row.spec == spec) {
-                    return Err("Change a port or host to add another tunnel.");
-                }
-                Ok(spec)
-            });
             if ui
                 .add_enabled_ui(spec.is_ok(), |ui| confirm(ui, "Start tunnel", Icon::Play))
                 .inner
                 .clicked()
-                && let Ok(s) = spec.as_ref()
+                && let Ok(s) = spec
             {
                 command = Some(self.start(s.clone()));
             }
-            match spec {
-                Err(e)
-                    if !self.draft.port.is_empty()
-                        || !trusted
-                        || !self.draft.listener.is_empty() =>
-                {
-                    ui.weak(e);
-                }
-                _ => {
-                    ui.weak("Uses 127.0.0.1. Ends when this SSH tab disconnects.");
-                }
+            if self.draft.direction == Direction::Local {
+                saved.save_button(ui, draft.as_ref().map_err(|e| *e));
             }
         });
+        match spec {
+            Err(e)
+                if !self.draft.port.is_empty() || !trusted || !self.draft.listener.is_empty() =>
+            {
+                ui.weak(e);
+            }
+            _ => {
+                ui.weak("Uses 127.0.0.1. Ends when this SSH tab disconnects.");
+            }
+        }
         if let Some(message) = self.error {
             ui.colored_label(ui.visuals().warn_fg_color, message);
         }
         for row in &mut self.rows {
             rule(ui);
             ui.push_id(row.id, |ui| {
-                if row.show(ui) {
+                if row.show(ui) && command.is_none() {
                     row.stopping = true;
                     command = Some(Command::StopTunnel(row.id));
                 }
             });
+        }
+        if self.draft.direction == Direction::Local
+            && let Some(spec) = saved.show(ui, self)
+            && command.is_none()
+        {
+            command = Some(self.start(spec));
         }
         command
     }
@@ -360,12 +386,12 @@ fn endpoint(t: &Tab) -> String {
 impl App {
     pub fn tunnel_target(&self) -> u64 {
         let active = &self.tabs[self.active];
-        if active.profile.is_some() && active.state == State::Live {
+        if !active.files_only && active.profile.is_some() && active.state == State::Live {
             return active.id;
         }
         self.tabs
             .iter()
-            .find(|t| t.profile.is_some() && t.state == State::Live)
+            .find(|t| !t.files_only && t.profile.is_some() && t.state == State::Live)
             .map_or(0, |t| t.id)
     }
 
@@ -386,24 +412,39 @@ impl App {
                     for t in self
                         .tabs
                         .iter()
-                        .filter(|t| t.profile.is_some() && t.state == State::Live)
+                        .filter(|t| !t.files_only && t.profile.is_some() && t.state == State::Live)
                     {
                         ui.selectable_value(selected, t.id, endpoint(t));
                     }
                 });
         });
         rule(ui);
-        if let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|t| t.id == *selected && t.state == State::Live && t.profile.is_some())
-        {
-            let trusted = tab.trusted(&self.work);
-            ui.push_id(tab.id, |ui| {
-                if let Some(cmd) = tab.tunnels.controls(ui, trusted) {
-                    tab.send(cmd);
-                }
-            });
+        if let Some(tab) = self.tabs.iter_mut().find(|t| {
+            t.id == *selected && t.state == State::Live && t.profile.is_some() && !t.files_only
+        }) {
+            let profile = tab
+                .profile
+                .as_ref()
+                .and_then(|p| self.work.hosts.iter().position(|h| p.same_route(h)));
+            let mut saved = Saved {
+                items: profile.map(|i| self.work.hosts[i].presets.as_slice()),
+                key: tab.key.as_deref().filter(|_| tab.trusted(&self.work)),
+                edit: None,
+            };
+            let cmd = ui
+                .push_id(tab.id, |ui| tab.tunnels.controls(ui, &mut saved))
+                .inner;
+            if let (Some(i), Some(edit)) = (profile, saved.edit) {
+                tab.tunnels.error = self
+                    .store
+                    .as_ref()
+                    .ok_or("Open a writable workspace to save presets.")
+                    .and_then(|store| edit.apply(store, &mut self.work, i))
+                    .err();
+            }
+            if let Some(cmd) = cmd {
+                tab.send(cmd);
+            }
         } else {
             ui.label(
                 "Connect to a server first. The tunnel will use the same SSH login as that tab.",

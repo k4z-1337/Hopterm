@@ -15,6 +15,14 @@ For example, a database listens on port 5432 on your SSH server.
 
 **Listening** means the port is ready. The SSH server opens the destination connection when your application connects. If the connection fails, check the service, its port and the server's forwarding policy.
 
+## Reuse a local tunnel
+
+Open a saved SSH profile and verify its server key. Set up a **Local** tunnel and select **Save preset**. You can save the details before or after starting a tunnel. The preset remembers the destination and either your chosen port or **Auto**. It never starts a listener on its own.
+
+On your next connection choose **Local → Saved local tunnels → Open**. Wait for **Listening**, then use **Copy address**. An automatic port can change each time. **Stop** closes the listener and its connections while keeping the preset. **Forget** removes the shortcut and leaves an active tunnel running.
+
+HopTerm stores up to 16 local presets per profile in the local workspace. Database sync and encrypted backups omit these shortcuts. Changing the account, SSH address, port or jump route clears that profile’s presets. A changed server key blocks reopening. Verify the new key independently, then forget the old preset and save a new one if appropriate. Remote forwarding always requires fresh consent.
+
 ## Share a local service with a trusted SSH server
 
 Choose **Remote**. Enter a free **Server port** and the **Service port** of the application running here. For example, if the server port is 9080 and your local service uses 8080, a client on the server can use `127.0.0.1:9080` to reach this computer's `127.0.0.1:8080`. Confirm access and start the tunnel. **Copy address** now copies the server-side address.

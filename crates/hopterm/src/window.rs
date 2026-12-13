@@ -1,7 +1,8 @@
 use super::{
-    App, Dialog, Editor, State, Tab,
+    App, Dialog, State, Tab,
     actions::{CommandId as Cmd, MENUS},
     chrome::*,
+    dialogs::groups,
     files, metrics,
     style::*,
 };
@@ -10,6 +11,11 @@ const CAPTION: f32 = 35.;
 const MENUBAR: f32 = 32.;
 const TABBAR: f32 = 41.;
 const FOOTER: f32 = 29.;
+
+// Reserve the trailing slot even when the inactive tab hides its close button.
+fn tab_close_rect(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.right_center() + vec2(-18., 1.), vec2(22., 22.))
+}
 
 fn destination(t: &Tab) -> String {
     t.profile.as_ref().map_or_else(
@@ -71,7 +77,7 @@ impl App {
                     box_at(main.min, 0., main.height() - FOOTER, main.width(), FOOTER),
                 ));
                 let t = &self.tabs[self.active];
-                let stats = if t.profile.is_some() && t.state == State::Live {
+                let stats = if !t.files_only && t.profile.is_some() && t.state == State::Live {
                     if self.collapsed { 34. } else { 109. }
                 } else {
                     0.
@@ -84,11 +90,13 @@ impl App {
                         main.width(),
                         stats,
                     );
-                    metrics::show(
+                    if metrics::show(
                         &mut child(ui, "resources", chart),
                         &mut self.tabs[self.active],
                         &mut self.collapsed,
-                    );
+                    ) {
+                        self.resource_details();
+                    }
                 }
                 let shell = box_at(
                     main.min,
@@ -97,7 +105,7 @@ impl App {
                     main.width(),
                     main.height() - TABBAR - stats - FOOTER,
                 );
-                self.terminals(&mut child(ui, "shells", shell));
+                self.terminals(&mut child(ui, "shells", shell), frame);
                 if side > 0. {
                     let edge = box_at(r.min, side - 3., top, 6., h - top);
                     let grab = ui
@@ -274,38 +282,8 @@ impl App {
             }
         }
         let body = box_at(r.min, 11., 84., w - 22., r.height() - 160.);
-        let t = &mut self.tabs[self.active];
         if self.files && ssh {
-            let result = files::panel(
-                &mut child(ui, ("files", t.id), body),
-                t,
-                frame,
-                &mut self.files_focus,
-            );
-            if let Some(req) = result {
-                match req {
-                    files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
-                    files::Request::Notice(msg) => self.tell(msg),
-                    files::Request::Upload(review) => {
-                        self.dialog = Some(Dialog::Upload(review, t.recover_uploads))
-                    }
-                    files::Request::Relay(names) => {
-                        let source = t.id;
-                        match crate::relay::Review::new(self, source, names) {
-                            Ok(review) => self.dialog = Some(Dialog::Relay(Box::new(review))),
-                            Err(message) => self.tell(message),
-                        }
-                    }
-                    files::Request::Manage(original) => {
-                        self.dialog = Some(Dialog::Manage {
-                            value: original.clone().unwrap_or_default(),
-                            original,
-                            path: t.files.path.clone(),
-                            tab: t.id,
-                        })
-                    }
-                }
-            }
+            self.show_file_browser(ui, body, frame);
         } else {
             self.hosts(&mut child(ui, "hosts", body))
         }
@@ -337,6 +315,53 @@ impl App {
             self.run(Cmd::Settings, &ctx)
         }
     }
+    fn show_file_browser(&mut self, ui: &mut Ui, body: Rect, frame: &eframe::Frame) {
+        let t = &mut self.tabs[self.active];
+        let result = files::panel(
+            &mut child(ui, ("files", t.id), body),
+            t,
+            frame,
+            &mut self.files_focus,
+        );
+        if let Some(req) = result {
+            match req {
+                files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
+                files::Request::Notice(msg) => self.tell(msg),
+                files::Request::Upload(review) => {
+                    self.dialog = Some(Dialog::Upload(review, t.recover_uploads))
+                }
+                files::Request::Relay(names) => {
+                    let source = t.id;
+                    match crate::relay::Review::new(self, source, names) {
+                        Ok(review) => self.dialog = Some(Dialog::Relay(Box::new(review))),
+                        Err(message) => self.tell(message),
+                    }
+                }
+                files::Request::Compare => {
+                    let tab = t.id;
+                    match crate::relay::Compare::new(self, tab) {
+                        Ok(view) => self.dialog = Some(Dialog::Compare(Box::new(view))),
+                        Err(message) => self.tell(message),
+                    }
+                }
+                files::Request::Tool(kind, name) => {
+                    let tab = t.id;
+                    match files::Tool::open(self, tab, kind, name) {
+                        Ok(tool) => self.dialog = Some(Dialog::FileTool(Box::new(tool))),
+                        Err(message) => self.tell(message),
+                    }
+                }
+                files::Request::Manage(original) => {
+                    self.dialog = Some(Dialog::Manage {
+                        value: original.clone().unwrap_or_default(),
+                        original,
+                        path: t.files.path.clone(),
+                        tab: t.id,
+                    })
+                }
+            }
+        }
+    }
     fn hosts(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let field = box_at(r.min, 0., 0., r.width(), 31.);
@@ -352,21 +377,17 @@ impl App {
             .work
             .hosts
             .iter()
-            .filter(|p| {
-                let a = &p.address;
-                format!("{} {} {}", a.name, a.target(), a.group)
-                    .to_lowercase()
-                    .contains(&q)
-            })
+            .filter(|p| groups::matches(p, &q))
             .collect::<Vec<_>>();
         hosts.sort_by_cached_key(|p| {
             (
                 p.address.group.to_lowercase(),
+                p.address.group.clone(),
                 p.address.name.to_lowercase(),
             )
         });
-        let mut open = None;
-        let mut edit = None;
+        let mut action = None;
+        let mut group_action = None;
         let list = box_at(r.min, 0., 39., r.width(), r.height() - 80.);
         inset(ui, list);
         let mut region = child(ui, "saved", list.shrink(6.));
@@ -399,8 +420,26 @@ impl App {
                         previous = Some(group);
                         let id = ui.id().with(("group", group));
                         let mut collapsed = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-                        let (a, b) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
+                        let (mut a, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::hover());
+                        let opt = box_at(a.right_top(), -27., 1., 27., 29.);
+                        a.set_right(opt.left() - 2.);
+                        let b = ui.interact(a, id.with("header"), Sense::click());
+                        let more = ui
+                            .interact(opt, id.with("more"), Sense::click())
+                            .on_hover_text("Group actions");
+                        more.widget_info(|| {
+                            WidgetInfo::labeled(
+                                WidgetType::Button,
+                                ui.is_enabled(),
+                                format!("Actions for group {group}"),
+                            )
+                        });
+                        let opt = face(ui, opt, &more, Face::Toolbar, true);
+                        icon(ui, "more", opt.center(), muted(ui));
+                        if let Some(task) = groups::menu(&b, &more) {
+                            group_action = Some((group.clone(), task));
+                        }
                         b.widget_info(|| {
                             WidgetInfo::selected(
                                 WidgetType::CollapsingHeader,
@@ -434,7 +473,7 @@ impl App {
                             muted(ui),
                         );
                         icon(ui, "folder", a.left_center() + vec2(32., 0.), muted(ui));
-                        ui.painter().text(
+                        ui.painter().with_clip_rect(a).text(
                             a.left_center() + vec2(47., 0.),
                             Align2::LEFT_CENTER,
                             if group.is_empty() {
@@ -449,15 +488,14 @@ impl App {
                     if !show {
                         continue;
                     }
-                    let live = self
-                        .tabs
-                        .iter()
-                        .filter(|t| {
-                            t.profile.as_ref().is_some_and(|x| {
-                                x.id == p.id && x.address.target() == p.address.target()
-                            }) && t.state == State::Live
-                        })
-                        .count();
+                    let mut matching = self.tabs.iter().filter(|t| {
+                        t.profile.as_ref().is_some_and(|x| {
+                            x.id == p.id && x.address.target() == p.address.target()
+                        }) && t.state == State::Live
+                            && !t.files_only
+                    });
+                    let first = matching.next().map(|t| t.id);
+                    let live = usize::from(first.is_some()) + matching.count();
                     let info = if live == 0 {
                         String::new()
                     } else {
@@ -478,35 +516,42 @@ impl App {
                     }
                     let item = box_at(area.min, 25., 0., area.width() - 54., 33.);
                     let mut slot = child(ui, p.id, item);
-                    if row(&mut slot, "host", &p.address.name, &info, live > 0)
-                        .on_hover_text(format!("Connect to {}", p.address.target()))
-                        .clicked()
-                    {
-                        open = Some(p.clone())
-                    }
+                    let host = row(
+                        &mut slot,
+                        "host",
+                        &p.address.name,
+                        &info,
+                        self.selected_host == Some(p.id),
+                    )
+                    .on_hover_text(format!(
+                        "{}  ·  Double-click to connect",
+                        p.address.target()
+                    ));
                     let opt = box_at(area.right_top(), -27., 2., 27., 29.);
                     let b = ui
                         .interact(opt, ui.id().with(("edit", p.id)), Sense::click())
-                        .on_hover_text("Edit profile");
+                        .on_hover_text("Host actions");
                     b.widget_info(|| {
                         WidgetInfo::labeled(
                             WidgetType::Button,
                             ui.is_enabled(),
-                            format!("Edit {}", p.address.name),
+                            format!("Actions for {}", p.address.name),
                         )
                     });
                     let opt = face(ui, opt, &b, Face::Toolbar, true);
                     icon(ui, "more", opt.center(), muted(ui));
-                    if b.clicked() {
-                        edit = Some(p.clone());
+                    if let Some(choice) =
+                        crate::host_menu::interact(&host, &b, p.id, &mut self.selected_host, first)
+                    {
+                        action = Some((p.id, choice));
                     }
                 }
             });
-        if let Some(p) = open {
-            self.open_profile(p)
+        if let Some((id, choice)) = action {
+            self.host_command(ui.ctx(), id, choice);
         }
-        if let Some(p) = edit {
-            self.dialog = Some(Dialog::Editor(Box::new(Editor::new(p))))
+        if let Some((group, task)) = group_action {
+            self.dialog = Some(groups::Review::dialog(self, group, &q, task));
         }
         let new = box_at(r.left_bottom(), 0., -33., r.width(), 31.);
         let b = ui.interact(new, ui.id().with("new"), Sense::click());
@@ -547,16 +592,18 @@ impl App {
             start = 40.;
         }
         let split = box_at(r.right_top(), -39., 5., 31., 30.);
-        let b = ghost(ui, split, "split").on_hover_text(if self.split.is_some() {
-            "Show one pane"
-        } else {
-            "Split with another session"
-        });
+        let b = ghost(ui, split, "split").on_hover_text(
+            if self.split.is_some() || self.grid.is_some() {
+                "Show one pane"
+            } else {
+                "Split with another session"
+            },
+        );
         icon(
             ui,
             "split",
             split.center(),
-            if self.split.is_some() {
+            if self.split.is_some() || self.grid.is_some() {
                 accent(ui)
             } else {
                 muted(ui)
@@ -565,6 +612,23 @@ impl App {
         if b.clicked() {
             self.run(Cmd::Split, &ctx)
         }
+        b.context_menu(|ui| {
+            ui.set_width(220.);
+            for (cmd, name) in [
+                (Cmd::Split, "Side by side"),
+                (Cmd::Stacked, "Stack panes"),
+                (Cmd::Grid, "Four panes"),
+            ] {
+                if menu_item(ui, true, name, "", "split").clicked() {
+                    if cmd == Cmd::Split && (self.stacked || self.grid.is_some()) {
+                        self.grid = None;
+                        self.split = None;
+                    }
+                    self.run(cmd, &ctx);
+                    ui.close();
+                }
+            }
+        });
         let tab_space = box_at(r.min, start, 0., r.width() - start - 45., TABBAR);
         let mut strip = child(ui, "strip", tab_space);
         strip.spacing_mut().item_spacing = vec2(3., 0.);
@@ -667,9 +731,19 @@ impl App {
                             t.name.clone()
                         };
                         let x = if t.profile.is_some() { 30. } else { 40. };
-                        let text = p.with_clip_rect(rect.shrink2(vec2(24., 0.))).text(
-                            rect.left_center() + vec2(x, 1.),
-                            Align2::LEFT_CENTER,
+                        let close_btn = tab_close_rect(rect);
+                        let mut origin = rect.left_center() + vec2(x, 1.);
+                        if t.terminal.is_logging() {
+                            p.text(
+                                origin,
+                                Align2::LEFT_CENTER,
+                                "REC",
+                                bold(10.),
+                                ui.visuals().error_fg_color,
+                            );
+                            origin.x += 26.;
+                        }
+                        let mut job = text::LayoutJob::simple_singleline(
                             label,
                             if active {
                                 bold(13.)
@@ -678,11 +752,16 @@ impl App {
                             },
                             ui.visuals().text_color(),
                         );
-                        if active || resp.hovered() {
-                            let close_btn = Rect::from_center_size(
-                                pos2((text.right() + 33.).min(rect.right() - 14.), center.y),
-                                vec2(22., 22.),
-                            );
+                        job.wrap.max_width = close_btn.left() - origin.x - 5.;
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        let label = p.layout_job(job);
+                        p.galley(
+                            origin - vec2(0., label.size().y / 2.),
+                            label,
+                            ui.visuals().text_color(),
+                        );
+                        if active || ui.rect_contains_pointer(rect) || resp.has_focus() {
                             let x =
                                 ui.interact(close_btn, ui.id().with(("x", t.id)), Sense::click());
                             x.widget_info(|| {
@@ -692,6 +771,7 @@ impl App {
                                     format!("Close {}", t.name),
                                 )
                             });
+                            let x = x.on_hover_text("Close tab");
                             let close_btn = face(ui, close_btn, &x, Face::Toolbar, true);
                             icon(
                                 ui,
@@ -767,6 +847,7 @@ impl App {
             State::Closed => "Closed",
             State::Connecting => "Connecting",
             State::Verify => "Verify key",
+            State::Live if t.files_only => "SFTP",
             State::Live if t.profile.is_some() => "SSH",
             _ => "Local",
         };
@@ -831,7 +912,7 @@ impl App {
                 .on_hover_text("Monitor request and response, including server collection time");
             divider(rect.right() + 15.);
         }
-        if t.profile.is_some() && t.state == State::Live && r.width() >= 610. {
+        if !t.files_only && t.profile.is_some() && t.state == State::Live && r.width() >= 610. {
             let count = t.tunnels.count();
             let txt = match count {
                 0 => "SSH tunnels".to_owned(),
@@ -877,7 +958,7 @@ impl App {
             ink,
         );
     }
-    fn terminals(&mut self, ui: &mut Ui) {
+    fn terminals(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let r = ui.max_rect();
         let dark = ui.visuals().dark_mode;
         let edge = if dark { color(0x344359) } else { line(ui) };
@@ -895,20 +976,30 @@ impl App {
         let mut changed = None;
         let mut retry = None;
         let mut fresh_shell = None;
-        let order = match self.split {
-            Some(other) if self.other_first => [Some(other), Some(self.active)],
-            _ => [Some(self.active), self.split],
-        };
-        let split = self.split.is_some();
-        let half = (r.width() / 2.).floor();
-        for (index, i) in order.into_iter().flatten().enumerate() {
+        let mut open_files = None;
+        let order = self.visible_tabs();
+        let count = order.len();
+        let split = count > 1;
+        for (index, i) in order.into_iter().enumerate() {
             let active = self.active == i;
+            let area = crate::panes::area(r, index, count, self.stacked);
+            if self.tabs[i].files_only && self.tabs[i].state == State::Live {
+                if active {
+                    self.show_file_browser(ui, area.shrink(10.), frame);
+                } else {
+                    let mut pane = child(ui, ("sftp", self.tabs[i].id), area);
+                    pane.centered_and_justified(|ui| {
+                        if action_button(ui, &self.tabs[i].name, Icon::Folder).clicked() {
+                            changed = Some(i);
+                        }
+                    });
+                }
+                continue;
+            }
+            if self.detached_placeholder(ui, i, area) {
+                continue;
+            }
             let t = &mut self.tabs[i];
-            let area = if !split {
-                r
-            } else {
-                box_at(r.min, index as f32 * half + 1., 0., half - 1., r.height())
-            };
             let mut pane = child(ui, ("term", t.id), area);
             if split {
                 let bar = box_at(area.min, 0., 0., area.width(), 25.);
@@ -966,6 +1057,13 @@ impl App {
                         if action_button(ui, label, Icon::Refresh).clicked() {
                             retry = Some(i);
                         }
+                        if !t.files_only
+                            && !persistent
+                            && t.profile.is_some()
+                            && action_button(ui, "SFTP only", Icon::Folder).clicked()
+                        {
+                            open_files = Some(i);
+                        }
                         if persistent && action_button(ui, "Fresh SSH tab", Icon::Plus).clicked() {
                             fresh_shell = Some(i);
                         }
@@ -987,6 +1085,11 @@ impl App {
                 self.select(i)
             }
             self.files_focus = false;
+        }
+        if let Some(i) = open_files
+            && let Some(profile) = self.tabs[i].profile.clone()
+        {
+            self.reopen_session(profile, None, true);
         }
         if let Some(i) = fresh_shell {
             self.duplicate(i, ui.ctx());

@@ -126,19 +126,23 @@ pub struct Tab {
     pub show_recovery: bool,
     pub name: String,
     pub profile: Option<Profile>,
+    pub files_only: bool,
     pub terminal: Terminal,
     pub state: State,
     pub key: Option<String>,
     pub pinned_at_connect: bool,
     pub challenge: Option<(String, String)>,
+    pub sign_in: Option<ssh::AuthRequest>,
     pub pending: Option<PendingPassword>,
     pub connected_now: bool,
     pub error: Option<String>,
     pub files: Files,
     pub samples: VecDeque<Metrics>,
+    pub resources: crate::metrics::Selection,
     pub seen: Option<Instant>,
     pub monitor: bool,
     pub start_folder: Option<PathBuf>,
+    pub program: Option<crate::clients::Program>,
     pub shell_id: Option<Uuid>,
     pub restore_folder: Option<String>,
     pub tunnels: crate::tunnels::Tunnels,
@@ -161,19 +165,23 @@ impl Tab {
             show_recovery: false,
             name,
             profile: None,
+            files_only: false,
             terminal: Terminal::new(100, 32),
             state: State::Connecting,
             key: None,
             pinned_at_connect: false,
             challenge: None,
+            sign_in: None,
             pending: None,
             connected_now: false,
             error: None,
             files: Files::default(),
             samples: VecDeque::new(),
+            resources: Default::default(),
             seen: None,
             monitor: false,
             start_folder: None,
+            program: None,
             shell_id: None,
             restore_folder: None,
             tunnels: Default::default(),
@@ -196,6 +204,16 @@ impl Tab {
             LocalShell::spawn(100, 32)
         };
         t.start_folder = folder;
+        t.start_local(ctx, shell)
+    }
+    pub fn client(id: u64, ctx: &egui::Context, program: crate::clients::Program) -> Self {
+        let mut t = Self::empty(id, program.name.clone());
+        let shell = LocalShell::program(100, 32, &program.path, &program.args);
+        t.program = Some(program);
+        t.start_local(ctx, shell)
+    }
+    fn start_local(mut self, ctx: &egui::Context, shell: std::io::Result<LocalShell>) -> Self {
+        let t = &mut self;
         match shell {
             Ok(mut sh) => {
                 sh.set_repaint_context(ctx.clone());
@@ -207,7 +225,7 @@ impl Tab {
                 t.error = Some(format!("Shell unavailable · {e}"))
             }
         }
-        t
+        self
     }
     pub fn ssh(
         id: u64,
@@ -217,9 +235,37 @@ impl Tab {
         pending: Option<PendingPassword>,
         shell: Option<ssh::PersistentShell>,
     ) -> Self {
+        Self::ssh_via(id, profile, key, auth, pending, shell, (None, false))
+    }
+    pub fn gateway(&self, work: &crate::model::Workspace) -> Option<ssh::Gateway> {
+        if !self.trusted(work) {
+            return None;
+        }
+        self.remote.as_ref()?.gateway()
+    }
+    pub fn ssh_via(
+        id: u64,
+        profile: Profile,
+        key: Option<String>,
+        auth: ssh::Auth,
+        pending: Option<PendingPassword>,
+        shell: Option<ssh::PersistentShell>,
+        route: (Option<ssh::Gateway>, bool),
+    ) -> Self {
+        let (gateway, files_only) = route;
         let a = &profile.address;
         let mut t = Self::empty(id, a.name.clone());
-        t.monitor = a.monitor;
+        if gateway.is_some() != a.via.is_some() {
+            t.state = State::Closed;
+            t.error = Some("Reconnect the saved jump host first.".into());
+            t.profile = Some(profile);
+            return t;
+        }
+        t.files_only = files_only;
+        t.monitor = !files_only && a.monitor;
+        if files_only {
+            t.name = format!("SFTP · {}", a.name);
+        }
         let config = ssh::Config {
             host: a.host.clone(),
             port: a.port,
@@ -231,13 +277,18 @@ impl Tab {
             monitor: a.monitor,
             shell_integration: a.bash,
         };
-        t.remote = Some(match shell {
-            None => ssh::connect(config),
-            Some(mode) => {
-                let (ssh::PersistentShell::Create(token) | ssh::PersistentShell::Attach(token)) =
-                    mode;
-                t.shell_id = Some(token);
-                ssh::connect_persistent(config, mode)
+        if let Some(ssh::PersistentShell::Create(token) | ssh::PersistentShell::Attach(token)) =
+            shell
+        {
+            t.shell_id = Some(token);
+        }
+        t.remote = Some(if files_only {
+            ssh::connect_files(config, gateway)
+        } else {
+            match (gateway, shell) {
+                (Some(hop), mode) => ssh::connect_via(config, mode, hop),
+                (None, None) => ssh::connect(config),
+                (None, Some(mode)) => ssh::connect_persistent(config, mode),
             }
         });
         t.profile = Some(profile);
@@ -252,6 +303,13 @@ impl Tab {
         }
     }
     pub fn title(&self) -> String {
+        if let Some(p) = &self.program {
+            return if p.args.is_empty() {
+                p.name.clone()
+            } else {
+                format!("{} · {}", p.name, p.args.join(" "))
+            };
+        }
         if let Some(dir) = &self.start_folder {
             return format!("Local · {}", dir.display());
         }
@@ -320,6 +378,9 @@ impl Tab {
             f.error = Some("Unsupported SFTP directory".into());
             return;
         };
+        if self.files_only {
+            x.set_follow(false);
+        }
         self.restore_folder = None;
         let valid = match request {
             Listing::Follow => {
@@ -458,7 +519,7 @@ impl Tab {
         }
     }
     pub fn handle(&mut self, event: TerminalEvent) {
-        if self.state != State::Live {
+        if self.files_only || self.state != State::Live {
             return;
         }
         match event {
@@ -505,8 +566,18 @@ impl Tab {
         self.checkpoint();
         self.state = State::Closed;
         self.tunnels = Default::default();
-        self.pending = None;
+        if self.pending.is_some()
+            && self
+                .remote
+                .as_ref()
+                .is_some_and(ssh::Session::authenticated)
+        {
+            self.connected_now = true;
+        } else {
+            self.pending = None;
+        }
         self.challenge = None;
+        self.sign_in = None;
         self.files.invalidate();
         for j in self.files.jobs.iter_mut().filter(|j| !j.done) {
             j.done = true;
@@ -526,6 +597,7 @@ impl Tab {
                 self.challenge = Some((algorithm, fingerprint));
                 self.state = State::Verify;
             }
+            Event::Authentication(request) => self.sign_in = Some(request),
             Event::Connected => {
                 self.state = State::Live;
                 self.connected_now = true;
@@ -610,6 +682,26 @@ impl Tab {
             }
         }
     }
+    /// Enqueue one explicitly reviewed block. Unlike ordinary keystrokes a
+    /// macro must not wait behind a backlog of earlier terminal input.
+    pub(super) fn macro_ready(&self) -> bool {
+        !self.files_only
+            && self.state == State::Live
+            && self.error.is_none()
+            && self.local_input.is_empty()
+            && (self.remote.is_some() || self.local.is_some())
+    }
+    pub(super) fn enqueue_macro(&mut self, bytes: &[u8]) -> bool {
+        if !self.macro_ready() {
+            return false;
+        }
+        if let Some(sh) = &mut self.local {
+            return sh.write(bytes).is_ok();
+        }
+        self.remote
+            .as_ref()
+            .is_some_and(|ssh| ssh.tx.send(Command::Input(bytes.to_owned())).is_ok())
+    }
     fn flush_input(&mut self) {
         let Some(sh) = &mut self.local else { return };
         while let Some(bytes) = self.local_input.front() {
@@ -663,6 +755,16 @@ impl Tab {
             if i == 95 {
                 ctx.request_repaint()
             }
+        }
+        // Save only after successful authentication, even while a slow server
+        // is still deciding whether to allow the requested channel.
+        if self.pending.is_some()
+            && self
+                .remote
+                .as_ref()
+                .is_some_and(ssh::Session::authenticated)
+        {
+            self.connected_now = true;
         }
         for e in self.terminal.drain_events() {
             self.handle(e)

@@ -47,6 +47,7 @@ class LocalFiles(asyncssh.SFTPServer):
         self.active = active
         self.disconnected = False
         self.private_stages = set()
+        self.editor_modes = {}
         self.widened_stage = None
         active.add(self)
 
@@ -100,9 +101,36 @@ class LocalFiles(asyncssh.SFTPServer):
         if (os.name == "nt" and "relay" in self.faults and path.endswith(b".part")
                 and pflags & asyncssh.FXF_EXCL and attrs.permissions == 0o600):
             self.private_stages.add(os.fstat(file_obj.fileno()).st_ino)
+        if (os.name == "nt" and "editor" in self.faults and path.endswith(b".part/draft")
+                and pflags & asyncssh.FXF_EXCL):
+            self.editor_modes[os.fstat(file_obj.fileno()).st_ino] = attrs.permissions
         return file_obj
 
+    def mkdir(self, path, attrs):
+        result = super().mkdir(path, attrs)
+        if os.name == "nt" and "editor" in self.faults and path.endswith(b".part"):
+            self.editor_modes[super().lstat(path).st_ino] = attrs.permissions
+        return result
+
+    def fsetstat(self, file_obj, attrs):
+        if os.name == "nt" and "editor" in self.faults and attrs.permissions is not None:
+            # Windows lacks POSIX permission bits. Preserve real file content,
+            # identifiers and timestamps while modeling the mode on the handle.
+            self.editor_modes[os.fstat(file_obj.fileno()).st_ino] = attrs.permissions
+            return None
+        return super().fsetstat(file_obj, attrs)
+
+    def posix_rename(self, oldpath, newpath):
+        if "deny-replace" in self.faults:
+            self.faults.remove("deny-replace")
+            raise asyncssh.SFTPOpUnsupported("No atomic replace")
+        return super().posix_rename(oldpath, newpath)
+
     def stage_attrs(self, info):
+        if info.st_ino in self.editor_modes:
+            attrs = asyncssh.SFTPAttrs.from_local(info)
+            attrs.permissions = stat.S_IFMT(info.st_mode) | self.editor_modes[info.st_ino]
+            return attrs
         if info.st_ino == self.widened_stage:
             attrs = asyncssh.SFTPAttrs.from_local(info)
             attrs.permissions = stat.S_IFREG | 0o644
@@ -169,10 +197,16 @@ async def monitor(process):
     # Keep the first two samples exact for the rate assertions.
     activity = (18, 21, 33, 15, 11, 16, 25, 22, 19, 37, 24, 18)
     async for request in process.stdin:
-        if request not in (b"all\n", b"tick\n"):
+        if request not in (b"all\n", b"tick\n", b"all-net\n"):
             break
         count += 1
-        disk = "/dev/vda1 83886080 33554432 50331648 40% /\n" if request == b"all\n" else ""
+        disk = ""
+        if request != b"tick\n":
+            disk = "/dev/vda1 83886080 33554432 50331648 40% /\nMOUNTS\n"
+            disk += "/dev/vda1 ext4 83886080 33554432 50331648 40% /\n/dev/vdb xfs 2000 500 1500 25% /data\n"
+            if request == b"all-net\n":
+                disk += "store:/reports nfs4 5000 1000 4000 20% /mnt/reports\n"
+            disk += "\nNFS\n/mnt/reports nfs4\n\n"
         load = 25 if count <= 2 else activity[(count - 3) % len(activity)]
         busy += load
         idle += 100 - load
@@ -184,7 +218,8 @@ async def monitor(process):
             f"MEM\nMemTotal: 8388608 kB\nMemAvailable: {available} kB\n"
             f"UP\n{2*count}.00 0.00\nNET\n"
             f"eth0: {received} 0 0 0 0 0 0 0 {sent} 0 0 0 0 0 0 0\n"
-            f"DISK\n{disk}END\n"
+            f"lo: {count} 0 0 0 0 0 0 0 {count} 0 0 0 0 0 0 0\n"
+            f"FILES\n800 0 12000\nDISK\n{disk}END\n"
         ).encode())
         await process.stdout.drain()
     process.exit(0)
@@ -516,7 +551,41 @@ async def main():
         finally:
             writer.close()
 
+    class SetupSession(asyncssh.SSHServerSession):
+        """Exercise a server which adjusts its window before acknowledging setup."""
+        def connection_made(self, chan):
+            self.chan = chan
+
+        def adjust_window(self):
+            from asyncssh.constants import MSG_CHANNEL_WINDOW_ADJUST
+            from asyncssh.packet import UInt32
+            self.chan.send_packet(MSG_CHANNEL_WINDOW_ADJUST, UInt32(32768))
+
+        def pty_requested(self, term_type, term_size, term_modes):
+            self.adjust_window()
+            if "deny-first-pty" in faults:
+                faults.remove("deny-first-pty")
+                return False
+            return "deny-pty" not in faults
+
+        def exec_requested(self, command):
+            self.adjust_window()
+            return False
+
+        def shell_requested(self):
+            self.adjust_window()
+            return "deny-shell" not in faults
+
+        def session_started(self):
+            self.chan.write(b"login shell ready\r\n")
+
+        def data_received(self, data, datatype):
+            self.chan.write(data)
+
     class Server(asyncssh.SSHServer):
+        def session_requested(self):
+            return SetupSession() if "window-first" in faults else False
+
         def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
             if backup_enabled and (dest_host, dest_port) == ("127.0.0.1", 8741):
                 return backup
@@ -567,8 +636,9 @@ async def main():
         active = set()
         listener = await asyncssh.create_server(
             Server, "127.0.0.1", 0, server_host_keys=[host_key],
-            process_factory=respond, encoding=None, line_editor=False,
-            sftp_factory=lambda channel: LocalFiles(channel, root, faults, stopping, active),
+            process_factory=None if "window-first" in faults else respond, encoding=None, line_editor=False,
+            sftp_factory=None if "window-first" in faults else
+                lambda channel: LocalFiles(channel, root, faults, stopping, active),
         )
         async with listener:
             details = {

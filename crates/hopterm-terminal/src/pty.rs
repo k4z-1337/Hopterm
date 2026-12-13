@@ -67,6 +67,19 @@ impl LocalShell {
         Self::spawn_command(command(), cols, rows)
     }
 
+    /// Start an explicitly selected local program without an intervening shell.
+    pub fn program(cols: u16, rows: u16, path: &Path, args: &[String]) -> io::Result<Self> {
+        if !path.is_absolute() || !path.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Client is not installed.",
+            ));
+        }
+        let mut cmd = CommandBuilder::new(path);
+        cmd.args(args);
+        Self::spawn_command(cmd, cols, rows)
+    }
+
     /// Start the same interactive shell in an absolute directory. The PTY
     /// passes the path directly to the OS. It never becomes shell input.
     pub fn spawn_in(cols: u16, rows: u16, directory: &Path) -> io::Result<Self> {

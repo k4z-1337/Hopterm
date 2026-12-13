@@ -1,6 +1,6 @@
 # Files and SFTP transfers
 
-Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux file manager for local files. Files shows the connected account and remote path beside the terminal. A local shell has no SFTP connection. The [browser preview](../design/index.html) simulates transfers independently of the [desktop app](architecture.md).
+Each SSH tab has **one remote explorer**. An SFTP-only tab uses that same explorer without a shell. Browse manually and use **New file…** or **Compare…** in place of directory following. Use Explorer, Finder or your Linux file manager for local files. Files shows the connected account and remote path beside the terminal. A local shell has no SFTP connection. The [browser preview](../design/index.html) simulates transfers independently of the [desktop app](architecture.md).
 
 ## Move files
 
@@ -15,6 +15,33 @@ Each SSH tab has **one remote explorer**. Use Explorer, Finder or your Linux fil
 | Drag out | Drag a single file or folder on Windows, macOS or a supported Wayland desktop. Hold the button until staging finishes. If you release early, drag the same item again promptly once it is ready. X11 falls back to copying the staged path to the clipboard. Paste in the destination file manager, or choose **Download**. |
 
 Staging requires free disk space and writes a temporary plaintext copy on your computer. Keep the tab open until the file manager finishes copying. A completed staging operation confirms the download to temporary storage only. For changing files, use **Download** to obtain a fresh copy.
+
+## Edit remote text
+
+Select one UTF-8 file up to 256 KiB and press **F4**, or right-click **Edit text…**. **Shift+F4** creates a new file in the current server folder. The editor keeps the draft in memory. It shows the SSH account, tab and full path. Use Ctrl on Windows and Linux, or ⌘ on macOS.
+
+- **Ctrl+F** opens case-sensitive find and replace. Press Enter or **F3** to find the next occurrence. **Replace all** edits the draft. The server sees changes only after you save.
+- **LF**, **CRLF** and **CR** select line endings. The editor detects the original convention. If the file mixes endings, choose one explicitly. Save size includes the resulting line endings.
+- **Ctrl+S** saves in place. **Save a copy…** creates a sibling under a different name. **Close** asks before discarding unsaved edits. Copy the text elsewhere before closing if the session disconnects.
+- Right-click **Copy path** to copy the absolute server path as text. **Copy file** still stages a local copy for a file manager.
+
+The [save worker](../crates/hopterm-ssh/src/files/editor.rs) writes a draft in a private directory, reads the bytes back and checks the original contents, size, modification time, owner, group and mode before replacement. Saving in place needs the [OpenSSH POSIX rename extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). It never deletes the original to emulate replacement. If the original changes or atomic replacement is unavailable, keep your edits with **Save a copy…**. New files use mode `0600` and a no-overwrite rename. Ordinary transfers still refuse occupied names.
+
+Use trusted folders. SFTP v3 cannot prevent another process replacing a file between the final check and a rename or removal. Replacing a file changes its inode. Other hard links, ACLs and extended attributes may no longer match. Use a new name if you need to preserve those properties. A connection failure can leave a hidden `.hopterm-….part` working directory on the server. Check the destination before retrying.
+
+## Change permissions or remove an item
+
+Right-click **Permissions…** or press **Alt+Enter**. Review the UID, GID and current octal mode. Set read, write and execute bits for owner, group and others, or choose a preset. Check the proposed mode on **Apply**. The server must allow opening the item and setting permissions on its handle. Special mode bits are unsupported.
+
+Right-click **Delete…** or press **Delete**. Check the account, tab and path before choosing **Delete file** or **Delete empty folder**. Removal is permanent. A folder with contents is never removed recursively. Both operations reject links, special files and changed metadata. They act on a single inspected item.
+
+## Compare two remote folders
+
+1. Navigate to the two folders in separate trusted SSH tabs. Focus the sending tab and click the **Name / Size** header → **Compare folders…** or press **Ctrl+Shift+M** (⌘+Shift+M on Mac).
+2. Select the target tab. **Refresh both** requests new listings. The comparison covers the immediate entries, using exact names, file types, sizes and modification times. Files marked **Same metadata** may still contain different bytes. Turn on **Show matches** or **Hidden** as needed.
+3. Select source files absent from the target. **Select missing** checks up to 64 visible candidates. Changing the filter or target clears the selection. **Review copy** opens the existing copy dialog. Verify the account and destination before confirming.
+
+This comparison does not merge directory trees, overwrite files with the same name or remove extra files.
 
 ## Copy directly to another SSH tab
 

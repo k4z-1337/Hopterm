@@ -70,6 +70,7 @@ pub enum Method {
     Agent,
     Password,
     Key,
+    Interactive,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +81,10 @@ pub struct Address {
     pub user: String,
     pub port: u16,
     pub method: Method,
+    /// Exact account and endpoint of a required live SSH gateway. This is a
+    /// routing constraint only. Imported settings never establish host trust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     pub monitor: bool,
     pub bash: bool,
 }
@@ -125,6 +130,21 @@ impl Address {
                 return Err("Check the length and characters in the profile.");
             }
         }
+        if let Some(via) = &self.via {
+            const BAD_JUMP: &str = "Select another jump host or choose Direct.";
+            let (user, endpoint) = via.rsplit_once('@').ok_or(BAD_JUMP)?;
+            let (host, port) = endpoint.rsplit_once(':').ok_or(BAD_JUMP)?;
+            let mut gateway = Self {
+                user: user.into(),
+                host: host.into(),
+                port: port.parse().map_err(|_| BAD_JUMP)?,
+                ..Default::default()
+            };
+            gateway.normalize().map_err(|_| BAD_JUMP)?;
+            if gateway.target() != *via || self.target() == *via {
+                return Err(BAD_JUMP);
+            }
+        }
         self.name = self.name.trim().into();
         self.group = self.group.trim().into();
         if self.name.is_empty() {
@@ -146,6 +166,17 @@ pub struct Profile {
     pub address: Address,
     pub key: PathBuf,
     pub credential: Option<Credential>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<crate::tunnels::Preset>,
+}
+impl Profile {
+    pub fn same_route(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.address.user == other.address.user
+            && self.address.host == other.address.host
+            && self.address.port == other.address.port
+            && self.address.via == other.address.via
+    }
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -159,6 +190,7 @@ impl Default for Profile {
             },
             key: Default::default(),
             credential: None,
+            presets: Vec::new(),
         }
     }
 }
@@ -274,6 +306,9 @@ impl Credential {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
+    // Local security preference. Never import it from sync or a backup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_vault_on_switch: bool,
     // This local binding never goes into a portable snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_binding: Option<Uuid>,
@@ -303,6 +338,7 @@ impl Workspace {
                 || address.normalize().is_err()
                 || address.host != profile.address.host
                 || address.user != profile.address.user
+                || !crate::tunnels::Preset::valid_list(&profile.presets)
             {
                 return Err(invalid());
             }
@@ -412,8 +448,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn save_profile(&self, w: &mut Workspace, p: Profile) -> Result<Option<&'static str>> {
+    pub fn save_profile(&self, w: &mut Workspace, mut p: Profile) -> Result<Option<&'static str>> {
         let index = w.hosts.iter().position(|h| h.id == p.id);
+        // Editors and live tabs can hold an older profile snapshot. Preserve
+        // the latest preset list only while its complete route still matches.
+        p.presets = index
+            .map(|i| &w.hosts[i])
+            .filter(|old| old.same_route(&p))
+            .map(|old| old.presets.clone())
+            .unwrap_or_default();
         let old = if let Some(i) = index {
             Some(std::mem::replace(&mut w.hosts[i], p))
         } else {

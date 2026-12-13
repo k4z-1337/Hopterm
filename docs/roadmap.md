@@ -2,11 +2,11 @@
 
 Our acceptance test follows one everyday task. Connect to two hosts, identify the busy one, fetch a log, send a replacement file and return to the same shell. A user should always know which machine will receive a command or file.
 
-## Desktop 1.0.0
+## Desktop 1.1.0
 
 [Installers and portable downloads](compatibility.md) cover Windows x64, Ubuntu 24.04 x64 and both Mac architectures. The [native terminal](architecture.md) supports local shells, SSH tabs, split panes, [live resources](resources.md), a [remote file explorer](transfers.md), resumable file uploads, [workspace recovery](workspace.md) and [SSH tunnels](tunnels.md). The [password vault](../crates/hopterm-vault), [database sync](backup.md) and [agent tools](mcp.md) are optional.
 
-The [release workflow](releases.md) requires successful automated builds and tests on the same commit for all four targets. Version 1.0.0 ships with checksums and without publisher signatures. The manual checks below remain open.
+The [release workflow](releases.md) requires successful automated builds and tests on the same commit for all four targets. Version 1.1.0 ships with checksums and without publisher signatures. The manual checks below remain open.
 
 The [interactive preview](../design/index.html) remains an independent design study. The [resource calculations](../crates/hopterm-resources) and [transfer planner](../crates/hopterm-transfers) have isolated tests. Native gesture acceptance still needs Explorer, Finder, GNOME Files and Dolphin on real desktops. Test Linux X11 and Wayland separately, and record which combinations require a file dialog.
 
@@ -51,9 +51,9 @@ These are engineering targets. Record OS, CPU, memory, display scale, renderer, 
 
 Use the [MobaXterm comparison](mobaxterm.md) to track coverage and remaining gaps. Keep the basic SSH workflow visible. Expose additional protocols through the session picker, session tools through the Tools menu and every action through command search. Treat cross-platform testing, permission checks and clear disconnect behavior as part of each feature.
 
-1. **Connection reliability.** Add jump hosts and keyboard-interactive MFA. Keep verification and login prompts specific to each hop. Extend forwarding with saved configurations and explicit reconnect choices.
+1. **Connection reliability.** Expand compatibility testing for jump chains, keyboard-interactive MFA, and saved local forwards. Test interrupted connections and server-side limits at each hop.
 2. **Resume work.** The [workspace recovery](workspace.md) flow distinguishes a fresh shell from an existing tmux session. Expand compatibility tests to laptop sleep, VPN changes and expired SSH agents. Never replay command history.
-3. **Editing and automation.** Add a remote editor with conflict checks, file comparison, previewed macros, opt-in logging and clearly selected multi-session actions. Require review of the target tabs.
+3. **Editing and automation.** Extend conflict-aware editing to more encodings, improve comparisons of large directories and test reviewed broadcasts in mixed local and SSH layouts.
 4. **Additional sessions.** Test serial, Mosh, remote desktops, X11 and the other protocols in the comparison independently. Keep legacy protocols, graphical components, bundled services and managed deployment tools optional. Never enable a network service by default.
 
-These are project goals. The comparison lists what is available in Desktop 1.0.0. The local workflow requires no subscription or hosted account.
+These are project goals. The comparison lists what is available in Desktop 1.1.0. The local workflow requires no subscription or hosted account.

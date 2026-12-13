@@ -1,18 +1,18 @@
-# HopTerm Desktop 1.0.0
+# HopTerm Desktop 1.1.0
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.0.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.0.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.1.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.0.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.0.0-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.0.0-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.1.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.1.0-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.1.0-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 
@@ -56,10 +56,38 @@ Logs,logs.example.org,alex,2222,Operations
 
 The [Mobatek CSV example](https://blog.mobatek.net/post/mobaxterm-import-csv/) uses `Session type,Remote Host,Username,Port`. Only SSH rows are supported. Remove other session types, passwords, commands, key paths, fingerprint columns and unrelated fields before importing. Never put secrets into a CSV. HopTerm rejects the whole file if a record is invalid. A matching name or host and port skips that row, even with a different username. Use files up to 4 MiB and 10,000 data lines. The workspace holds up to 4,096 saved profiles.
 
+### PuTTY on Windows
+
+Open **Session → Import SSH hosts…** and choose **Preview PuTTY**. If several sessions have no saved username, type a login in **Login for blank PuTTY usernames** first. Review names, accounts and ports, then choose **Import hosts**. Imported entries appear in the **PuTTY** group and ask for a password on first use. Edit a host to choose a different login method.
+
+HopTerm reads the session names and five values from the current account’s [PuTTY session keys](https://www.puttyssh.org/0.83/htmldoc/AppendixA.html). These are `Protocol`, `ProxyMethod`, `HostName`, `UserName` and `PortNumber`. It skips duplicates, defaults, non-SSH sessions, proxied connections, ambiguous accounts and records with missing or invalid metadata. A session with a registry value larger than 8 KiB is also skipped. No key paths, passwords, startup commands or trust records are copied. The original sessions stay untouched.
+
+## Organize saved hosts
+
+Right-click a folder in the sidebar or use its **…** button. When the sidebar is filtered, only matching hosts start checked. The review shows every host in the folder so you can change the selection.
+
+- **Move or rename group…** moves checked hosts to a new or existing group. Choose **Select all** to rename the whole folder. Clear the destination to return hosts to **Saved hosts**. Names are case sensitive. The change saves in one operation and keeps existing logins.
+- **Open group in tabs…** shows the selected account, endpoint and any required jump host. Choose **Open tabs** to start independent SSH sessions. Group launches allow up to 32 total tabs in the window. Start required jump hosts first. Verify unfamiliar host keys separately. If a tab needs a password, master key or another login step, choose **Reconnect** on that tab.
+
+## Shells and installed clients
+
+Choose **Session → Shells & other clients**. HopTerm checks standard installation paths and shows the executable before launch. Terminal programs run in a tab with arguments passed directly to the program. Graphical clients open separate windows. Each installed program uses its own settings, trust records and authentication. HopTerm passes no vault password or key. Verify the destination in that client.
+
+| Task | Windows | Linux and macOS |
+| --- | --- | --- |
+| Local shell options | PowerShell 7, Command Prompt, WSL default distribution | Bash, Zsh, Fish |
+| Remote desktop | [Microsoft Remote Desktop](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/mstsc) | FreeRDP `xfreerdp` or `xfreerdp3`, with an X display |
+| VNC | [TigerVNC](https://tigervnc.org/doc/vncviewer.html) | TigerVNC |
+| X11 | [OpenSSH](https://man.openbsd.org/ssh.1) with X11 support and a configured local X server | OpenSSH with X11 support and a configured local X server |
+| Serial | PuTTY, e.g. `COM3` | GNU Screen, e.g. `/dev/ttyUSB0` |
+| Additional terminal programs | Telnet | Mosh, Telnet, FTP or implicit FTPS through lftp |
+
+Install clients separately. Availability depends on build options and host configuration. Prefer native SSH and SFTP for saved logins, file browsing, verified jump hosts and live graphs. Telnet and ordinary FTP expose credentials and traffic. HopTerm requires confirmation for those protocols.
+
 ## Known limits
 
 - Upload recovery applies to regular files submitted individually or as a multiple-file selection. A folder tree, download or temporary clipboard copy has to start again. Verifying a large partial can take time because HopTerm reads back the saved bytes. A partial left after an interruption consumes space on the server. See [Resume an upload](transfers.md#resume-an-upload).
-- Bash integration or a compatible OSC 7 prompt is needed for directory following. Linux hosts provide supported resource readings. The SSH agent option tries its first identity. Interactive multi-factor prompts remain unsupported.
+- Bash integration or a compatible OSC 7 prompt is needed for directory following. Linux hosts provide supported resource readings. For keyboard-interactive authentication and jumps through open SSH tabs, see [SSH sign-in and jump hosts](security.md#ssh-sign-in-and-jump-hosts). Interactive second factors must use keyboard-interactive prompts.
 - Native outgoing drag uses a staged copy on Windows, macOS and supported Wayland desktops. Use **Copy file** or **Download** on X11. The terminal relies on platform fonts. Text rendering, keyboard layouts and accessibility support need more hardware testing.
 - The vault protects saved passwords. Profile metadata, upload paths, logs in scrollback and temporary downloaded files can remain readable to your OS account. Database sync is automatic once configured. Separate encrypted file backups are manual. The agent policy is separate from the app.
 - Before using production credentials, complete an independent security review, test sleep and screen lock on each target, and verify a backup restore on a clean computer. The [roadmap](roadmap.md) lists manual acceptance tests. Automated builds cannot establish every desktop gesture or signing requirement.

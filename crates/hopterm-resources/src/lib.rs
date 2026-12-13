@@ -5,6 +5,8 @@
 //! after a pause, or when the monitored interface changes.
 
 mod network;
+mod storage;
+pub use storage::{FileHandles, Mount, mounts};
 
 pub use network::{Network, Rates};
 

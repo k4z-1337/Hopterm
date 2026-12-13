@@ -48,6 +48,36 @@ fn handles_cwd_with_or_without_host_and_discards_stale_hints() {
 }
 
 #[test]
+fn clipboard_requests_are_opt_in_write_only_and_do_not_replace_a_preview() {
+    let mut t = Terminal::new(40, 5);
+    let request = b"\x1b]52;c;SGVsbG8=\x07";
+    t.feed(request);
+    assert!(t.clipboard_offer().is_none());
+    t.allow_clipboard_requests(true);
+    for bad in ["c;?", "c;", "c;invalid%", "c;AA==", "c;4oCu", "p;SGVsbG8="] {
+        t.feed(format!("\x1b]52;{bad}\x07").as_bytes());
+        assert!(t.clipboard_offer().is_none());
+    }
+    t.feed(b"\x1b]52;c;");
+    t.feed(&[b'A'; 6000]);
+    t.feed(b"\x07");
+    assert!(t.clipboard_offer().is_none());
+    for b in request {
+        t.feed(&[*b]);
+    }
+    assert!(t.announce_offer());
+    assert!(!t.announce_offer());
+    t.feed(b"\x1b]52;;V29ybGQ\x1b\\");
+    assert_eq!(t.clipboard_offer(), Some("Hello"));
+    t.discard_offer();
+    t.feed(b"\x1b]52;;V29ybGQ\x1b\\");
+    assert_eq!(t.clipboard_offer(), Some("World"));
+    t.allow_clipboard_requests(false);
+    assert!(t.clipboard_offer().is_none());
+    assert!(t.drain_events().is_empty());
+}
+
+#[test]
 fn rejects_malformed_unsafe_and_unbounded_osc() {
     let mut term = Terminal::new(40, 5);
     for path in [

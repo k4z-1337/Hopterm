@@ -3,15 +3,20 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
 };
+mod auth;
 mod backup;
 mod connection;
 mod files;
+mod keygen;
 mod monitor;
 mod persistent;
 mod tunnels;
+pub use auth::{AuthQuestion, AuthRequest, Identity, Prompt};
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
-pub use connection::{connect, connect_persistent};
-pub use files::copy_between;
+pub use connection::{Gateway, connect, connect_files, connect_persistent, connect_via};
+pub use files::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, copy_between};
+pub use hopterm_resources::{FileHandles, Mount, Rates};
+pub use keygen::{GeneratedKey, generate_ed25519};
 pub use persistent::PersistentShell;
 pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 
@@ -30,6 +35,7 @@ struct Waker {
 
 #[derive(Clone)]
 struct Events {
+    authenticated: Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     waker: Arc<Mutex<Waker>>,
     relays: Arc<tokio::sync::Semaphore>,
@@ -88,6 +94,7 @@ pub struct Config {
 
 pub enum Auth {
     Agent,
+    Interactive,
     KeyFile {
         path: PathBuf,
         passphrase: Option<String>,
@@ -96,6 +103,8 @@ pub enum Auth {
 }
 
 pub struct Session {
+    authenticated: Arc<std::sync::atomic::AtomicBool>,
+    gateway: Arc<std::sync::OnceLock<Gateway>>,
     pub tx: mpsc::Sender<Command>,
     pub rx: mpsc::Receiver<Event>,
     waker: Arc<Mutex<Waker>>,
@@ -109,12 +118,15 @@ impl Session {
         let waker = Arc::default();
         let relays = Arc::new(tokio::sync::Semaphore::new(0));
         let sender = Events {
+            authenticated: Arc::default(),
             tx: events,
             waker: Arc::clone(&waker),
             relays: relays.clone(),
         };
         (
             Self {
+                authenticated: Arc::clone(&sender.authenticated),
+                gateway: Arc::default(),
                 tx,
                 rx,
                 waker,
@@ -123,6 +135,17 @@ impl Session {
             commands,
             sender,
         )
+    }
+
+    /// Authentication and the later shell request are separate SSH steps.
+    pub fn authenticated(&self) -> bool {
+        self.authenticated
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Available only after the server has accepted this authenticated session.
+    pub fn gateway(&self) -> Option<Gateway> {
+        self.gateway.get().filter(|g| g.active()).cloned()
     }
 
     /// Install or replace the notification used to wake an event-driven UI.
@@ -150,6 +173,7 @@ pub enum Command {
         rows: u32,
     },
     Monitor(bool),
+    MonitorNetwork(bool),
     /// IDs are scoped to this authenticated tab and must be unique.
     StartTunnel {
         id: u64,
@@ -160,6 +184,8 @@ pub enum Command {
     Relay(Box<files::Relay>),
     Backup(BackupRequest),
     List(String),
+    #[doc(hidden)]
+    FileTool(Box<files::FileRequest>),
     /// Create a new remote directory. The parent must already exist.
     Mkdir(String),
     /// Rename an existing regular file or directory within its parent.
@@ -200,6 +226,8 @@ pub enum Event {
         fingerprint: String,
         algorithm: String,
     },
+    /// A single-use prompt, emitted only after SSH server verification.
+    Authentication(AuthRequest),
     Connected,
     /// Current pane's directory from the authenticated tmux session.
     PersistentDirectory(String),
@@ -244,6 +272,9 @@ pub struct Metrics {
     pub total_kib: Option<u64>,
     pub disk: Option<u64>,
     pub disk_total_kib: Option<u64>,
+    pub handles: Option<FileHandles>,
+    pub mounts: Arc<[Mount]>,
+    pub devices: Arc<[(String, Option<Rates>)]>,
     pub interface: Option<String>,
     pub rx: Option<f64>,
     pub tx: Option<f64>,

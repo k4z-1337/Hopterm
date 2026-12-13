@@ -299,6 +299,29 @@ fn navigation_skips_links_and_extends_visible_ranges_without_typing_in_the_shell
 }
 
 #[test]
+fn file_tools_require_a_review_and_keep_keys_out_of_the_terminal() {
+    let mut ui = Harness::new();
+    ui.click(341., Modifiers::NONE);
+    ui.key(Key::End, Modifiers::NONE);
+    for (key, modifiers, kind) in [
+        (Key::F4, Modifiers::NONE, files::Kind::Edit),
+        (Key::Enter, Modifiers::ALT, files::Kind::Permissions),
+        (Key::Delete, Modifiers::NONE, files::Kind::Delete),
+    ] {
+        assert!(
+            matches!(ui.key(key, modifiers), Some(files::Request::Tool(k, Some(name))) if k == kind && name == "c.txt")
+        );
+    }
+    assert!(matches!(
+        ui.key(Key::F4, Modifiers::SHIFT),
+        Some(files::Request::Tool(files::Kind::Create, None))
+    ));
+    ui.key(Key::L, Modifiers::COMMAND);
+    assert!(ui.key(Key::Delete, Modifiers::NONE).is_none());
+    assert!(ui.terminal_bytes.is_empty() && ui.tab.files.jobs.is_empty());
+}
+
+#[test]
 fn keyboard_path_and_filter_edits_do_not_select_files_or_leak_input() {
     let mut ui = Harness::new();
     ui.click(341., Modifiers::NONE);

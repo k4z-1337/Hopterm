@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 /// Idle time since the last trusted user interaction.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(300);
+pub const MIN_PASSPHRASE: usize = 8;
 pub const MAX_SECRET: usize = 16 * 1024;
 type Key = Zeroizing<Vec<u8>>;
 
@@ -47,7 +48,7 @@ pub struct Vault {
 
 impl Vault {
     /// Create an unlocked vault with an independent random key and identifier.
-    /// Passphrases require 15 Unicode scalar values, at most 1,024 UTF-8
+    /// Passphrases require 8 Unicode scalar values, at most 1,024 UTF-8
     /// bytes and at least one non-whitespace character. No normalization.
     pub fn create(passphrase: String) -> Result<Self, Error> {
         let passphrase = Zeroizing::new(passphrase);

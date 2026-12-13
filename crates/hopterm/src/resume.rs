@@ -1,5 +1,6 @@
 //! Local layout recovery. Saved profiles remain the only source of identities,
 //! credentials and trust. Never replay terminal input or restart a tunnel.
+pub(crate) mod collections;
 mod store;
 
 use crate::{
@@ -26,6 +27,10 @@ pub(super) struct Layout {
     pub active: usize,
     pub other: Option<usize>,
     pub other_first: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stacked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<[usize; 4]>,
     pub files: bool,
     pub sidebar: bool,
     pub collapsed: bool,
@@ -42,6 +47,8 @@ pub(super) enum Item {
         target: String,
         fingerprint: String,
         shell: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files_only: bool,
         pinned: Option<String>,
     },
 }
@@ -64,6 +71,9 @@ impl Item {
     }
 
     fn from_tab(tab: &Tab, work: &Workspace) -> Option<Self> {
+        if tab.program.is_some() {
+            return None;
+        }
         let Some(p) = tab.profile.as_ref() else {
             return Some(Self::Local {
                 start: tab.start_folder.clone(),
@@ -74,6 +84,7 @@ impl Item {
             target: p.address.target(),
             fingerprint: tab.key.clone()?,
             shell: tab.shell_id,
+            files_only: tab.files_only,
             pinned: tab.pinned_folder(),
         };
         // Retain the manual tmux reference even after a profile edit.
@@ -91,6 +102,10 @@ impl Layout {
         let mut ids = std::collections::HashSet::new();
         count <= LIMIT
             && self.active < count.max(1)
+            && (!self.stacked || self.other.is_some())
+            && self.grid.as_ref().is_none_or(|slots| {
+                self.other.is_none() && crate::panes::valid(slots, self.active, count)
+            })
             && self.other.is_none_or(|n| n < count && n != self.active)
             && self.tabs.iter().all(|item| match item {
                 Item::Local { start } => start
@@ -101,9 +116,11 @@ impl Layout {
                     target,
                     fingerprint,
                     shell,
+                    files_only,
                     pinned,
                 } => {
-                    !profile.is_nil()
+                    (!files_only || shell.is_none())
+                        && !profile.is_nil()
                         && !target.is_empty()
                         && target.len() <= 1024
                         && !target.contains(char::is_control)
@@ -127,10 +144,17 @@ impl Layout {
             other_first: app.other_first,
             ..Default::default()
         };
+        let mut map = [None; 4];
         for (idx, tab) in app.tabs.iter().enumerate() {
             let Some(item) = Item::from_tab(tab, &app.work) else {
                 continue;
             };
+            if let Some(n) = app
+                .grid
+                .and_then(|slots| slots.iter().position(|i| *i == idx))
+            {
+                map[n] = Some(layout.tabs.len());
+            }
             if idx == app.active {
                 layout.active = layout.tabs.len();
             }
@@ -142,6 +166,10 @@ impl Layout {
         if layout.other == Some(layout.active) {
             layout.other = None;
         }
+        if let [Some(a), Some(b), Some(c), Some(d)] = map {
+            layout.grid = Some([a, b, c, d]);
+        }
+        layout.stacked = app.stacked && layout.other.is_some();
         layout
     }
 
@@ -279,6 +307,7 @@ impl App {
             target: p.address.target(),
             fingerprint: fingerprint.to_owned(),
             shell: Some(token),
+            files_only: false,
             pinned: None,
         });
         self.recovery.save(layout)
@@ -340,6 +369,7 @@ impl App {
                 }
                 Item::Ssh {
                     shell,
+                    files_only,
                     pinned,
                     fingerprint,
                     ..
@@ -355,6 +385,8 @@ impl App {
                     tab.state = State::Closed;
                     tab.key = Some(fingerprint.clone());
                     tab.shell_id = *shell;
+                    tab.files_only = *files_only;
+                    editor.files_only = *files_only;
                     tab.restore_folder = pinned.clone();
                     self.add(tab);
                     editor.reconnect = Some(id);
@@ -374,10 +406,20 @@ impl App {
             .or_else(|| map.iter().flatten().copied().next())
         {
             self.split = None;
+            self.grid = None;
             self.select(active);
             self.split = layout.other.and_then(|n| map[n]).filter(|i| *i != active);
             self.other_first = layout.other_first;
-            self.files = layout.files && self.tabs[active].profile.is_some();
+            self.stacked = layout.stacked && self.split.is_some();
+            if let Some(slots) = layout.grid
+                && let [Some(a), Some(b), Some(c), Some(d)] = slots.map(|n| map[n])
+                && [a, b, c, d].contains(&active)
+            {
+                self.grid = Some([a, b, c, d]);
+            }
+            self.files = layout.files
+                && self.tabs[active].profile.is_some()
+                && !self.tabs[active].files_only;
             self.sidebar = layout.sidebar;
             self.collapsed = layout.collapsed;
         }
@@ -439,13 +481,20 @@ impl App {
                             .map_or_else(|| "Local terminal".into(), |p| p.display().to_string()),
                         "Fresh shell",
                     ),
-                    Item::Ssh { target, shell, .. } => (
+                    Item::Ssh {
+                        target,
+                        shell,
+                        files_only,
+                        ..
+                    } => (
                         item.profile(&self.work).map_or_else(
                             || target.clone(),
                             |p| format!("{}   ·   {target}", p.address.name),
                         ),
                         if item.profile(&self.work).is_none() {
                             "Unavailable"
+                        } else if *files_only {
+                            "SFTP only"
                         } else if shell.is_some() {
                             "Check & reattach"
                         } else {

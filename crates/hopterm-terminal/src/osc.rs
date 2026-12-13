@@ -1,6 +1,9 @@
 //! Frame OSC strings separately so unbounded or malformed remote metadata
-//! cannot grow the parser buffer. Only directory hints and color queries pass.
-use crate::TerminalEvent;
+//! cannot grow the parser buffer. Clipboard suggestions are opt-in and
+//! retained here for user review. Never expose a clipboard read primitive.
+use crate::{Terminal, TerminalEvent};
+use base64ct::{Base64, Base64Unpadded, Encoding};
+use zeroize::{Zeroize, Zeroizing};
 
 const LIMIT: usize = 8192;
 
@@ -10,6 +13,9 @@ pub(super) struct Framer {
     in_string: bool,
     discarded: bool,
     contents: Vec<u8>,
+    enabled: bool,
+    clipboard: Option<Zeroizing<String>>,
+    announced: bool,
 }
 
 impl Framer {
@@ -33,7 +39,7 @@ impl Framer {
                 if b == b']' {
                     self.in_string = true;
                     self.discarded = false;
-                    self.contents.clear();
+                    self.contents.zeroize();
                     data = rest;
                     continue;
                 }
@@ -68,7 +74,7 @@ impl Framer {
         cwd
     }
 
-    fn finish(&self, cwd: &mut Option<TerminalEvent>, emit: &mut impl FnMut(&[u8])) {
+    fn finish(&mut self, cwd: &mut Option<TerminalEvent>, emit: &mut impl FnMut(&[u8])) {
         if self.discarded {
             return;
         }
@@ -78,6 +84,15 @@ impl Framer {
                 emit(&self.contents);
                 emit(b"\x07");
             }
+            value if value.starts_with(b"52;") => {
+                // Keep the reviewed value stable even if more requests arrive
+                // before the user clicks. No requests are accepted by default.
+                if self.enabled && self.clipboard.is_none() {
+                    self.clipboard = clipboard(value);
+                    self.announced = false;
+                }
+                self.contents.zeroize();
+            }
             value if value.starts_with(b"7;") => {
                 if let Some(hint) = directory(value) {
                     *cwd = Some(hint);
@@ -85,6 +100,61 @@ impl Framer {
             }
             _ => {}
         }
+    }
+}
+
+fn clipboard(value: &[u8]) -> Option<Zeroizing<String>> {
+    // Empty target and "c" refer to the ordinary system clipboard. Never
+    // handle "?"/read requests, pasteboards, or clearing the clipboard.
+    let data = value
+        .strip_prefix(b"52;c;")
+        .or_else(|| value.strip_prefix(b"52;;"))?;
+    if data.is_empty() || data.len() > 5464 || data == b"?" {
+        return None;
+    }
+    let data = std::str::from_utf8(data).ok()?;
+    let raw = Zeroizing::new(
+        Base64::decode_vec(data)
+            .or_else(|_| Base64Unpadded::decode_vec(data))
+            .ok()?,
+    );
+    let text = std::str::from_utf8(&raw).ok()?;
+    if text.len() > 4096
+        || text.trim().is_empty()
+        || text.chars().any(|c| {
+            (c.is_control() && c != '\n')
+                || matches!(c, '\u{ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+    {
+        return None;
+    }
+    Some(Zeroizing::new(text.to_owned()))
+}
+
+impl Terminal {
+    pub fn clipboard_requests(&self) -> bool {
+        self.osc.enabled
+    }
+
+    pub fn allow_clipboard_requests(&mut self, enabled: bool) {
+        self.osc.enabled = enabled;
+        if !enabled {
+            self.osc.clipboard = None;
+            self.osc.announced = false;
+        }
+    }
+
+    pub fn clipboard_offer(&self) -> Option<&str> {
+        self.osc.clipboard.as_ref().map(|s| s.as_str())
+    }
+
+    pub fn announce_offer(&mut self) -> bool {
+        self.osc.clipboard.is_some() && !std::mem::replace(&mut self.osc.announced, true)
+    }
+
+    pub fn discard_offer(&mut self) {
+        self.osc.clipboard = None;
     }
 }
 

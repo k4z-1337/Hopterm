@@ -23,6 +23,11 @@ pub(super) enum Action {
     Refresh,
     NewFolder,
     Rename,
+    Edit,
+    NewFile,
+    Delete,
+    Permissions,
+    Compare,
     Upload,
     Download,
     Relay,
@@ -50,6 +55,7 @@ pub(super) fn read(ui: &Ui, editing: bool) -> Option<Action> {
                 Key::Enter if m.is_none() => Action::Enter,
                 _ if editing => return None,
                 Key::ArrowUp if m.alt && !m.command => Action::Parent,
+                Key::Enter if m.alt && !m.command && !m.shift => Action::Permissions,
                 Key::F10 if m.shift && !m.command => Action::Options,
                 _ if m.alt || (m.ctrl && !m.command) => return None,
                 Key::A if m.command && !m.shift => Action::SelectAll,
@@ -59,6 +65,7 @@ pub(super) fn read(ui: &Ui, editing: bool) -> Option<Action> {
                 Key::U if m.command && !m.shift => Action::Upload,
                 Key::D if m.command && !m.shift => Action::Download,
                 Key::S if m.command && m.shift => Action::Relay,
+                Key::M if m.command && m.shift => Action::Compare,
                 _ if m.command => return None,
                 Key::ArrowUp
                 | Key::ArrowDown
@@ -69,6 +76,9 @@ pub(super) fn read(ui: &Ui, editing: bool) -> Option<Action> {
                 Key::Backspace | Key::ArrowLeft if !m.shift => Action::Parent,
                 Key::ArrowRight if !m.shift => Action::Open,
                 Key::F2 if !m.shift => Action::Rename,
+                Key::F4 if m.shift => Action::NewFile,
+                Key::F4 => Action::Edit,
+                Key::Delete if !m.shift => Action::Delete,
                 Key::F5 if !m.shift => Action::Refresh,
                 _ => return None,
             };

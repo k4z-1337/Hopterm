@@ -318,6 +318,14 @@ fn modal_growth_keeps_controls_visible_and_theme_choices_clickable() {
         h.app.run(Cmd::New, &h.ctx);
         h.activate("Key file");
         h.button("Browse…");
+        h.activate("Generate…");
+        h.activate("Generate key");
+        h.button("Choose a new private key file first.");
+        h.activate("Cancel");
+        h.activate("Interactive");
+        assert!(
+            matches!(&h.app.dialog,Some(Dialog::Editor(e)) if e.profile.address.method == Method::Interactive)
+        );
         h.activate("Password");
         h.activate("System keychain");
         assert!(
@@ -460,6 +468,45 @@ fn tunnels_are_bound_to_the_selected_tab_at_minimum_size() {
     assert!(h.app.dialog.is_none());
 }
 
+#[test]
+fn saving_a_tunnel_preset_requires_explicit_open_and_survives_stop() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    let p = h.app.tabs[0].profile.clone().unwrap();
+    let hash = format!("SHA256:{}", "A".repeat(43));
+    h.app.tabs[0].key = Some(hash.clone());
+    h.app.work.trust.insert(p.address.endpoint(), hash);
+    h.app.work.hosts.push(p);
+    h.app.run(actions::CommandId::Tunnels, &h.ctx);
+    h.activate("Common ports");
+    h.activate("PostgreSQL    5432");
+    h.activate("Save preset");
+    h.button("Saved local tunnels");
+    assert_eq!(h.app.work.hosts[0].presets.len(), 1);
+    assert_eq!(h.app.tabs[0].tunnels.count(), 0);
+    h.activate("Done");
+    h.app.run(actions::CommandId::Tunnels, &h.ctx);
+    h.activate("Open");
+    assert_eq!(h.app.tabs[0].tunnels.count(), 1);
+    assert_eq!(h.app.tabs[1].tunnels.count(), 0);
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Listening(41225));
+    h.activate("Stop");
+    h.button("Stopping…");
+    h.app.tabs[0]
+        .tunnels
+        .event(1, hopterm_ssh::TunnelState::Stopped);
+    h.activate("Open");
+    assert_eq!(h.app.tabs[0].tunnels.count(), 1);
+    h.app.tabs[0]
+        .tunnels
+        .event(2, hopterm_ssh::TunnelState::Stopped);
+    h.activate("Forget");
+    assert!(h.app.work.hosts[0].presets.is_empty());
+    assert_eq!(h.app.tabs[0].tunnels.count(), 0);
+}
+
 fn arrange_resume(h: &mut Harness) {
     h.app.tabs[0].shell_id = Some(uuid::Uuid::new_v4());
     for (n, tab) in h.app.tabs.iter_mut().enumerate() {
@@ -570,4 +617,302 @@ fn changed_key_skips_old_session_and_missing_password_leaves_recovery_off() {
     assert_eq!(h.app.tabs[0].name, "test-2");
     assert_eq!(h.app.tabs[0].shell_id, None);
     assert!(h.app.split.is_none());
+}
+
+#[test]
+fn tab_close_uses_the_right_edge_for_every_title() {
+    for name in [
+        "Local",
+        "a",
+        "a-very-long-production-tab-that-must-truncate",
+    ] {
+        let mut h = Harness::new();
+        h.app.tabs[0].name = name.into();
+        h.app.tabs[0].profile = None;
+        // Use the second label as a landmark to avoid platform-specific titlebar heights.
+        let next = h.button("test-2");
+        let right = next.left() - 30. - 3.;
+        h.click(right - 90., next.center().y);
+        assert!(h.app.dialog.is_none());
+        h.click(right - 18., next.center().y);
+        assert!(matches!(h.app.dialog, Some(Dialog::Close(0))), "{name}");
+    }
+}
+
+#[test]
+fn hover_close_targets_the_inactive_tab_without_selecting_it() {
+    let mut h = Harness::new();
+    let second = h.button("test-2");
+    h.click(second.left() - 30. + 195. - 18., second.center().y);
+    assert!(matches!(h.app.dialog, Some(Dialog::Close(1))));
+    assert_eq!(h.app.active, 0);
+}
+
+fn saved_row() -> (Harness, Rect, uuid::Uuid) {
+    let mut h = Harness::new();
+    let mut p = Profile::default();
+    p.address.host = "unit.test".into();
+    p.address.user = "fixture".into();
+    p.address.method = Method::Password;
+    p.address.name = "Build host".into();
+    let id = p.id;
+    h.app.work.hosts.push(p);
+    h.app.run(actions::CommandId::Hosts, &h.ctx);
+    let rect = h.button("Build host");
+    (h, rect, id)
+}
+
+#[test]
+fn saved_host_single_click_selects_and_double_click_opens_login() {
+    let (mut h, rect, id) = saved_row();
+    let pos = rect.center();
+    h.draw(vec![Input::PointerMoved(pos)]);
+    for n in 0..2 {
+        for pressed in [true, false] {
+            h.draw(vec![Input::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(h.app.selected_host, Some(id));
+        if n == 0 {
+            assert!(h.app.dialog.is_none());
+        }
+    }
+    let Some(Dialog::Editor(e)) = &h.app.dialog else {
+        panic!("Missing login");
+    };
+    assert_eq!(e.profile.id, id);
+    assert_eq!(h.app.tabs.len(), 2);
+}
+
+#[test]
+fn saved_host_right_click_and_more_offer_safe_actions() {
+    for more in [false, true] {
+        let (mut h, rect, id) = saved_row();
+        let pos = if more {
+            pos2(275., rect.center().y)
+        } else {
+            rect.center()
+        };
+        let button = if more {
+            PointerButton::Primary
+        } else {
+            PointerButton::Secondary
+        };
+        h.draw(vec![Input::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            h.draw(vec![Input::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(h.app.selected_host, Some(id));
+        assert!(h.app.dialog.is_none());
+        h.button("Connect in new tab");
+        h.button("Copy address");
+        h.button("Remove host…");
+        h.activate("Duplicate host…");
+        let Some(Dialog::Editor(e)) = &h.app.dialog else {
+            panic!("missing duplicate editor");
+        };
+        assert_ne!(e.profile.id, id);
+        assert!(e.profile.credential.is_none() && e.profile.key.as_os_str().is_empty());
+        assert_eq!(h.app.work.hosts.len(), 1);
+    }
+}
+
+#[test]
+fn four_panes_keep_their_position_when_focus_changes() {
+    let mut h = Harness::new();
+    for n in 3..=5 {
+        h.app.add(Tab::empty(n, format!("pane {n}")));
+    }
+    h.app.select(0);
+    h.app.four_panes(&h.ctx);
+    assert_eq!(h.app.visible_tabs(), [0, 1, 2, 3]);
+    h.click(1100., 530.);
+    assert_eq!(h.app.active, 3);
+    assert_eq!(h.app.visible_tabs(), [0, 1, 2, 3]);
+    h.app.select(4);
+    assert_eq!(h.app.visible_tabs(), [0, 1, 2, 4]);
+    h.app.close_tab(1, &h.ctx);
+    assert_eq!(h.app.visible_tabs(), [0, 2, 1, 3]);
+    h.app.stack_panes(&h.ctx);
+    assert!(h.app.stacked && h.app.split.is_some());
+    assert_eq!(h.app.visible_tabs().len(), 2);
+}
+
+#[test]
+#[ignore = "requires HOPTERM_TEST_PYTHON with AsyncSSH"]
+fn saved_login_survives_pty_denial_and_reconnects_on_unlock() {
+    use std::{
+        io::{BufRead, BufReader},
+        path::Path,
+        process::{Command, Stdio},
+    };
+    let mut h = Harness::new();
+    let pw = uuid::Uuid::new_v4().to_string();
+    let mut server = Command::new(std::env::var_os("HOPTERM_TEST_PYTHON").unwrap())
+        .args(["-u", "-W", "ignore"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ssh-smoke.py"))
+        .env("HOPTERM_TEST_PASSWORD", &pw)
+        .env("HOPTERM_TEST_SFTP_FAULT", "window-first,deny-first-pty")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+
+    let mut p = Profile::default();
+    p.address.host = "127.0.0.1".into();
+    p.address.port = ready["port"].as_u64().unwrap() as u16;
+    p.address.user = "mira".into();
+    p.address.method = Method::Password;
+    h.app.work.trust.insert(
+        p.address.endpoint(),
+        ready["fingerprint"].as_str().unwrap().into(),
+    );
+    let v = Vault::create("vault888".into()).unwrap();
+    h.app
+        .store
+        .as_ref()
+        .unwrap()
+        .save_vault(&mut h.app.work, &v)
+        .unwrap();
+    h.app.vault = Some(v);
+    h.app.unlocked = true;
+    let mut edit = Editor::new(p);
+    edit.pass = Secret::new(pw.clone());
+    edit.remember = Remember::Vault;
+    h.app.connect(&mut edit).unwrap();
+    let until = |h: &mut Harness, state: State| {
+        let start = Instant::now();
+        while h.app.active == 0 || h.app.tabs[h.app.active].state != state {
+            let _ = h.ctx.run(
+                RawInput {
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| h.app.poll(ctx),
+            );
+            h.draw(vec![]);
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "connection timed out, {:?}",
+                h.app.tabs[h.app.active].error
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until(&mut h, State::Closed);
+    assert!(
+        h.app.tabs[h.app.active]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("(PTY)")
+    );
+    let cred = h.app.work.hosts[0].credential.as_ref().unwrap();
+    assert!(cred.sealed.is_some());
+    let id = cred.id;
+    assert!(
+        !std::fs::read_to_string(h.dir.path().join("workspace.json"))
+            .unwrap()
+            .contains(&pw)
+    );
+
+    let Harness { ctx, dir, app, .. } = h;
+    drop(app);
+    let mut app = App::open(&ctx, Some(dir.path().to_owned()));
+    app.add(Tab::empty(1, "Local".into()));
+    assert!(!app.unlocked);
+    app.open_profile(app.work.hosts[0].clone());
+    assert!(matches!(app.dialog, Some(Dialog::Master(_))));
+    let mut h = Harness {
+        ctx,
+        dir,
+        app,
+        clock: 10.,
+        dimensions: [860., 560.],
+        visible: vec![],
+    };
+    h.button("Unlock");
+    h.draw(vec![Input::Text("vault888".into())]);
+    h.activate("Unlock");
+    until(&mut h, State::Live);
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.work.hosts[0].credential.as_ref().unwrap().id, id);
+    h.app.open_profile(h.app.work.hosts[0].clone());
+    assert_eq!(h.app.tabs.len(), 3);
+    until(&mut h, State::Live);
+    assert!(h.app.dialog.is_none());
+    h.app.work.keep_vault_on_switch = true;
+    h.app.guard_secrets(false, false, SystemTime::now());
+    assert!(h.app.unlocked);
+    h.app
+        .guard_secrets(true, true, SystemTime::now() + Duration::from_secs(16));
+    assert!(!h.app.unlocked);
+    drop(h);
+    drop(server.stdin.take());
+    server.wait().unwrap();
+}
+
+#[test]
+fn installed_shell_picker_and_named_workspaces_at_minimum_size() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(actions::CommandId::Clients, &h.ctx);
+    #[cfg(windows)]
+    h.activate("Command Prompt");
+    #[cfg(unix)]
+    h.activate("Bash");
+    h.activate("Open tab");
+    assert!(h.app.dialog.is_none());
+    assert!(h.app.tabs[2].program.is_some() && h.app.tabs[2].state == State::Live);
+    h.app.duplicate(2, &h.ctx);
+    assert!(h.app.tabs[3].program.is_some() && h.app.tabs[3].state == State::Live);
+    h.app.run(actions::CommandId::Collections, &h.ctx);
+    h.activate("Close");
+    assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn keyboard_sftp_and_edit_actions_use_selected_host() {
+    let (mut h, r, id) = saved_row();
+    h.click(r.center().x, r.center().y);
+    h.draw(vec![Input::Key {
+        key: Key::F2,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!(matches!(h.app.dialog.as_ref(),Some(Dialog::Editor(e)) if e.profile.id==id));
+    h.activate("Cancel");
+    for _ in 0..4 {
+        h.draw(vec![]);
+    }
+    let pos = r.center();
+    h.draw(vec![Input::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        h.draw(vec![Input::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    h.activate("Open SFTP only");
+    assert!(
+        matches!(h.app.dialog.as_ref(),Some(Dialog::Editor(e)) if e.files_only && e.profile.id==id)
+    );
 }

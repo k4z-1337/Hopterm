@@ -1,12 +1,15 @@
 //! One non-interactive SSH channel per visible monitor. Each request yields
-//! exactly one delimited snapshot. Input is limited to two fixed tokens.
+//! exactly one delimited snapshot. Input is limited to three fixed tokens.
 use crate::{
     Event, Events, Metrics, Outcome,
     connection::{self, Stream, Transport},
 };
-use hopterm_resources::{Cpu, Memory, Network, root_used_percent};
+use hopterm_resources::{Cpu, FileHandles, Memory, Mount, Network, mounts, root_used_percent};
 use russh::ChannelMsg;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{
     sync::oneshot,
     time::{self, timeout},
@@ -23,8 +26,24 @@ while read -r request; do
     cat /proc/uptime
     echo NET
     cat /proc/net/dev
+    echo FILES
+    cat /proc/sys/fs/file-nr 2>/dev/null
     echo DISK
-    if [ "$request" = all ]; then df -Pk /; fi
+    if [ "$request" != tick ]; then
+        df -Pk /
+        echo MOUNTS
+        if command -v timeout >/dev/null 2>&1; then
+            if [ "$request" = all-net ]; then
+                timeout -k 1 2 df -PkT 2>/dev/null | head -c 24576
+            else
+                timeout -k 1 2 df -PkT -l 2>/dev/null | head -c 24576
+            fi
+        fi
+        echo
+        echo NFS
+        grep -E " nfs4? " /proc/mounts 2>/dev/null | cut -d" " -f2,3 | head -c 4096
+        echo
+    fi
     echo END
 done'"#;
 const DEADLINE: Duration = Duration::from_secs(6);
@@ -34,6 +53,7 @@ pub(crate) struct Sampler {
     transport: Transport,
     events: Events,
     stop: Option<oneshot::Sender<()>>,
+    network: bool,
 }
 
 impl Sampler {
@@ -42,6 +62,17 @@ impl Sampler {
             transport,
             events,
             stop: None,
+            network: false,
+        }
+    }
+
+    pub(crate) fn set_network(&mut self, enabled: bool) {
+        if self.network != enabled {
+            self.network = enabled;
+            if self.stop.as_ref().is_some_and(|s| !s.is_closed()) {
+                self.set_enabled(false);
+                self.set_enabled(true);
+            }
         }
     }
 
@@ -57,13 +88,14 @@ impl Sampler {
         self.stop = Some(stop);
         let transport = self.transport.clone();
         let events = self.events.clone();
+        let network = self.network;
         tokio::spawn(async move {
             let opened = timeout(DEADLINE, transport.channel_open_session()).await;
             let result = if let Ok(Ok(mut channel)) = opened {
                 let status = tokio::select! {
                     biased;
                     _=&mut stopped=>Ok(()),
-                    result=collect(&mut channel,&events)=>result,
+                    result=collect(&mut channel,&events, network)=>result,
                 };
                 let _ = channel.eof().await;
                 let _ = channel.close().await;
@@ -82,7 +114,7 @@ impl Sampler {
     }
 }
 
-async fn collect(channel: &mut Stream, events: &Events) -> Outcome<()> {
+async fn collect(channel: &mut Stream, events: &Events, network: bool) -> Outcome<()> {
     channel.exec(true, PROBE).await.map_err(|_| OFFLINE)?;
     timeout(DEADLINE, connection::accepted(channel))
         .await
@@ -95,7 +127,7 @@ async fn collect(channel: &mut Stream, events: &Events) -> Outcome<()> {
         every.tick().await;
         let disk = index == 0;
         let started = Instant::now();
-        let raw = timeout(DEADLINE, sample(channel, disk))
+        let raw = timeout(DEADLINE, sample(channel, disk, network))
             .await
             .map_err(|_| OFFLINE)??;
         let received = Instant::now();
@@ -107,9 +139,15 @@ async fn collect(channel: &mut Stream, events: &Events) -> Outcome<()> {
     }
 }
 
-async fn sample(channel: &mut Stream, disk: bool) -> Outcome<String> {
+async fn sample(channel: &mut Stream, disk: bool, network: bool) -> Outcome<String> {
     channel
-        .data_bytes(if disk { "all\n" } else { "tick\n" })
+        .data_bytes(if !disk {
+            "tick\n"
+        } else if network {
+            "all-net\n"
+        } else {
+            "all\n"
+        })
         .await
         .map_err(|_| OFFLINE)?;
     let mut output = Vec::new();
@@ -123,7 +161,9 @@ async fn sample(channel: &mut Stream, disk: bool) -> Outcome<String> {
                 }
                 output.extend_from_slice(&data);
                 if output.ends_with(b"\nEND\n") {
-                    return String::from_utf8(output).map_err(|_| OFFLINE);
+                    // Linux mount names are byte strings. A single invalid UTF-8
+                    // path should not take CPU and memory monitoring offline.
+                    return Ok(String::from_utf8_lossy(&output).into_owned());
                 }
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
@@ -145,6 +185,7 @@ struct History {
     net: String,
     disk: Option<u64>,
     disk_total_kib: Option<u64>,
+    mounts: Arc<[Mount]>,
 }
 impl History {
     fn parse(&mut self, raw: &str, disk: bool) -> Option<Metrics> {
@@ -153,6 +194,9 @@ impl History {
         let (mem, rest) = rest.split_once("\nUP\n")?;
         let (up, rest) = rest.split_once("\nNET\n")?;
         let (net, df) = rest.split_once("\nDISK")?;
+        let (net, handles) = net.split_once("\nFILES").unwrap_or((net, ""));
+        let (df, extra) = df.split_once("\nMOUNTS\n").unwrap_or((df, ""));
+        let (table, nfs) = extra.split_once("\nNFS\n").unwrap_or((extra, ""));
         let now = Cpu::parse(stat);
         let cpu = now
             .zip(self.cpu)
@@ -163,6 +207,7 @@ impl History {
             return None;
         }
         if disk {
+            self.mounts = mounts(table, nfs).into();
             self.disk = root_used_percent(df);
             // df -Pk reports total 1024-byte blocks five fields from the end.
             // Read from the right only after validating the entire root record.
@@ -176,9 +221,24 @@ impl History {
                     .ok()
             });
         }
-        let rates = if let (Some(current), Some(previous)) =
-            (Network::parse(up, net), Network::parse(&self.up, &self.net))
-        {
+        let current = Network::parse(up, net);
+        let previous = Network::parse(&self.up, &self.net);
+        let devices = current
+            .as_ref()
+            .map(|network| {
+                network
+                    .interfaces()
+                    .take(128)
+                    .map(|name| {
+                        (
+                            name.to_owned(),
+                            previous.as_ref().and_then(|p| network.rates_since(p, name)),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let rates = if let (Some(current), Some(previous)) = (current, previous) {
             self.interface = current
                 .select_since(&previous, self.interface.as_deref())
                 .map(str::to_owned);
@@ -197,6 +257,9 @@ impl History {
             disk: self.disk,
             disk_total_kib: self.disk_total_kib,
             interface: self.interface.clone(),
+            devices: devices.into(),
+            handles: FileHandles::parse(handles),
+            mounts: self.mounts.clone(),
             rx: rates.map(|r| r.rx_bytes_per_second),
             tx: rates.map(|r| r.tx_bytes_per_second),
             ..Metrics::default()
@@ -207,6 +270,26 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_file_stats_and_unreadable_paths_leave_other_counters_intact() {
+        let frame = "HT1\ncpu 1 2 3 4 5 6 7 8\nMEM\nMemTotal: 16 kB\nMemAvailable: 4 kB\nUP\n10.00 0.00\nNET\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\nFILES\nDISK\nroot 10 5 5 50% /\nMOUNTS\nroot ext4 10 5 5 50% /\nbad xfs 20 5 15 25% /bad\u{fffd}\n\nNFS\n/mnt/logs nfs4\n\nEND\n";
+        let mut history = History::default();
+        let first = history.parse(frame, true).unwrap();
+        assert_eq!(first.handles, None);
+        assert_eq!(first.devices.len(), 1);
+        assert_eq!(first.mounts.len(), 2);
+        let tick = frame
+            .split_once("\nDISK")
+            .unwrap()
+            .0
+            .replace("10.00", "12.00");
+        let second = history
+            .parse(&format!("{tick}\nDISK\nEND\n"), false)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first.mounts, &second.mounts));
+        assert_eq!(second.devices[0].1.unwrap().rx_bytes_per_second, 0.);
+    }
+
     #[test]
     fn rates_use_remote_elapsed_time_and_disk_is_cached() {
         let frame = "HT1\ncpu 1 2 3 4 5 6 7 8\nMEM\nMemTotal: 16 kB\nMemAvailable: 4 kB\nUP\n10.00 0.00\nNET\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\nDISK\nroot 10 5 5 50% /\nEND\n";

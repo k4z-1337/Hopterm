@@ -2,16 +2,20 @@
 mod actions;
 mod backup;
 mod chrome;
+mod clients;
 mod dialogs;
 #[cfg(windows)]
 mod explorer;
 mod files;
+mod host_menu;
 mod import;
 mod launch;
 #[cfg(target_os = "linux")]
 mod linux_drag;
 mod metrics;
 mod model;
+mod panes;
+mod productivity;
 mod relay;
 mod resume;
 mod session;
@@ -79,6 +83,9 @@ struct App {
     explorer_status: Option<Result<bool>>,
     journal: Option<uploads::Journal>,
     work: Workspace,
+    productivity: productivity::Tools,
+    stacked: bool,
+    grid: Option<[usize; 4]>,
     sync: sync::Controller,
     vault: Option<Vault>,
     unlocked: bool,
@@ -96,6 +103,7 @@ struct App {
     collapsed: bool,
     scroll_tab: bool,
     filter: String,
+    selected_host: Option<uuid::Uuid>,
     dialog: Option<Dialog>,
     notice: Option<(String, Instant)>,
     fatal: Option<String>,
@@ -182,6 +190,9 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         Self {
+            productivity: productivity::Tools::open(dir.as_deref().filter(|_| fatal.is_none())),
+            stacked: false,
+            grid: None,
             sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
             listener: None,
@@ -206,6 +217,7 @@ impl App {
             collapsed: false,
             scroll_tab: true,
             filter: String::new(),
+            selected_host: None,
             dialog: None,
             notice,
             fatal,
@@ -279,18 +291,20 @@ impl App {
             return;
         }
         self.tabs[self.active].files.invalidate();
+        self.focus_slot(i);
         if self.split == Some(i) {
             self.split = Some(self.active);
             self.other_first = !self.other_first;
         }
         self.active = i;
         self.scroll_tab = true;
-        self.files_focus = false;
-        self.files = self.tabs[i].profile.is_some();
+        self.files_focus = self.tabs[i].files_only;
+        self.files = self.tabs[i].profile.is_some() && !self.tabs[i].files_only;
         self.tabs[i].terminal.request_focus();
     }
     fn toggle_split(&mut self, ctx: &Context) {
-        if self.split.take().is_none() {
+        self.stacked = false;
+        if self.grid.take().is_none() && self.split.take().is_none() {
             if self.tabs.len() < 2 {
                 self.local(ctx);
             }
@@ -302,13 +316,15 @@ impl App {
     }
     fn close_tab(&mut self, i: usize, ctx: &Context) {
         self.tabs[i].checkpoint();
+        let grid_next = self.remove_slot(i);
         let target = if i == self.active {
-            self.split.unwrap_or(i)
+            self.split.or(grid_next).unwrap_or(i)
         } else {
             self.active
         };
         if self.split == Some(i) || self.active == i {
             self.split = None;
+            self.stacked = false;
         }
         self.split = self.split.map(|s| if s > i { s - 1 } else { s });
         self.tabs.remove(i);
@@ -344,13 +360,19 @@ impl App {
         Ok(())
     }
     fn open_profile(&mut self, profile: Profile) {
-        let mut edit = Editor::new(profile);
+        self.connect_or_unlock(Editor::new(profile))
+    }
+    fn connect_or_unlock(&mut self, mut edit: Editor) {
+        if edit.requires_vault() && !self.unlocked && self.vault.is_some() {
+            self.dialog = Some(Dialog::Master(dialogs::Master::for_connect(Box::new(edit))));
+            return;
+        }
         if let Err(e) = self.connect(&mut edit) {
             edit.message = e.to_string();
             self.dialog = Some(Dialog::Editor(Box::new(edit)));
         }
     }
-    fn reopen_session(&mut self, mut original: Profile, reconnect: Option<u64>) {
+    fn reopen_session(&mut self, mut original: Profile, reconnect: Option<u64>, files_only: bool) {
         let saved = self
             .work
             .hosts
@@ -368,13 +390,12 @@ impl App {
             edit
         };
         editor.reconnect = reconnect;
+        editor.files_only = files_only;
         if editor.save {
-            match self.connect(&mut editor) {
-                Ok(()) => return,
-                Err(msg) => editor.message = msg.into(),
-            }
+            self.connect_or_unlock(editor);
+        } else {
+            self.dialog = Some(Dialog::Editor(Box::new(editor)));
         }
-        self.dialog = Some(Dialog::Editor(Box::new(editor)));
     }
     fn reconnect(&mut self, index: usize, ctx: &Context) {
         if self.tabs[index].state != State::Closed {
@@ -382,16 +403,21 @@ impl App {
         }
         let Some(p) = self.tabs[index].profile.clone() else {
             self.serial += 1;
-            self.tabs[index] = Tab::local(self.serial, ctx, self.tabs[index].start_folder.clone());
+            self.tabs[index] = if let Some(program) = self.tabs[index].program.clone() {
+                Tab::client(self.serial, ctx, program)
+            } else {
+                Tab::local(self.serial, ctx, self.tabs[index].start_folder.clone())
+            };
             self.select(index);
             return;
         };
-        self.reopen_session(p, Some(self.tabs[index].id));
+        self.reopen_session(p, Some(self.tabs[index].id), self.tabs[index].files_only);
     }
     fn connect(&mut self, e: &mut Editor) -> Result<()> {
         e.check_login(&self.work)?;
         let mut p = e.profile.clone();
         p.address.normalize()?;
+        let gateway = e.gateway(&self.tabs, &self.work)?;
         let a = &p.address;
         let key = self.work.trust.get(&a.endpoint()).cloned();
         let prior = self
@@ -428,9 +454,13 @@ impl App {
             } else {
                 None
             };
+        if e.files_only && shell.is_some() {
+            return Err("An SFTP-only tab cannot attach to a shell.");
+        }
         let mut pending = None;
         let auth = match a.method {
             Method::Agent => Auth::Agent,
+            Method::Interactive => Auth::Interactive,
             Method::Key => {
                 if !p.key.is_file() {
                     return Err("Choose the local private key for this profile.");
@@ -452,7 +482,7 @@ impl App {
                     }
                     Auth::Password(c.read(a, &mut self.vault)?.to_string())
                 } else {
-                    if e.remember == Remember::Vault && !self.unlocked {
+                    if e.save && e.remember == Remember::Vault && !self.unlocked {
                         return Err("Unlock or create the master key first.");
                     }
                     if e.remember != Remember::Never && e.save {
@@ -489,7 +519,15 @@ impl App {
         {
             self.reserve_shell(&p, fingerprint, token)?;
         }
-        let mut fresh = Tab::ssh(self.serial + 1, p, key, auth, pending, shell);
+        let mut fresh = Tab::ssh_via(
+            self.serial + 1,
+            p,
+            key,
+            auth,
+            pending,
+            shell,
+            (gateway, e.files_only),
+        );
         fresh.restore_folder = folder;
         fresh.show_recovery = e.show_recovery;
         if let Some(i) = self.tabs.iter().position(|old| {
@@ -591,8 +629,19 @@ impl App {
         match Credential::store(&p.address, key, &secret.value, vault) {
             Ok(c) => {
                 p.credential = Some(c);
+                let previous_notice = self.notice.as_ref().map(|(_, when)| *when);
                 match self.save_profile(p.clone()) {
-                    Ok(()) => self.tabs[i].profile = Some(p),
+                    Ok(()) => {
+                        let location = if secret.save == Remember::Vault {
+                            "vault"
+                        } else {
+                            "system keychain"
+                        };
+                        self.tabs[i].profile = Some(p);
+                        if self.notice.as_ref().map(|(_, when)| *when) == previous_notice {
+                            self.tell(format!("Login saved to the {location}"));
+                        }
+                    }
                     Err(e) => self.tell(e),
                 }
             }
@@ -609,8 +658,12 @@ impl App {
             .map_or(true, |d| d >= Duration::from_secs(15));
         let idle = self.last_activity.elapsed() >= hopterm_vault::IDLE_LIMIT;
         if !focused || interrupted || idle {
-            self.lock();
+            if interrupted || idle || !self.work.keep_vault_on_switch {
+                self.lock();
+            }
             match &mut self.dialog {
+                Some(Dialog::SignIn(login)) => login.clear(),
+                Some(Dialog::Generate(form)) => form.clear(),
                 Some(Dialog::Master(master)) => master.cancel_unlock(),
                 Some(Dialog::Editor(editor)) if idle || interrupted => {
                     editor.pass = Secret::default()
@@ -677,6 +730,7 @@ impl App {
         {
             self.dialog = Some(Dialog::Trust(i));
         }
+        self.prompt_for_login();
         if self.dialog.is_none() && !self.tabs.is_empty() {
             let t = &mut self.tabs[self.active];
             if t.state == State::Live
@@ -756,6 +810,7 @@ impl eframe::App for App {
             self.tell("Files on clipboard. Click the server file list, then paste.");
         }
         self.window(ctx, frame);
+        self.sync_terminal_tools(ctx);
         self.dialogs(ctx);
         // Dispatch all input to the tab it was intended for before an
         // external launch can change focus to a new local shell.

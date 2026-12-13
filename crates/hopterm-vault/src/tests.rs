@@ -12,7 +12,13 @@ const HOST: Binding<'static> = Binding {
 
 #[test]
 fn rejects_bad_inputs_before_derivation() {
-    for phrase in ["short", "                     ", &"x".repeat(1025)] {
+    for phrase in [
+        "short",
+        "abcdefg",
+        "🗝🗝🗝🗝🗝🗝🗝",
+        "                     ",
+        &"x".repeat(1025),
+    ] {
         assert!(matches!(
             Vault::create(phrase.into()),
             Err(Error::InvalidPassphrase)
@@ -155,4 +161,20 @@ fn os_signals_and_expiry_remove_the_key() {
         assert!(session.key.is_none());
         assert_eq!(session.seal(&HOST, vec![1]), Err(Error::Locked));
     }
+}
+
+#[test]
+fn exactly_eight_characters_work_for_creation_and_rotation() {
+    let mut v = Vault::create("vault888".into()).unwrap();
+    let sealed = v.seal(&HOST, b"test".to_vec()).unwrap();
+    assert!(
+        v.change_passphrase("vault888".into(), "vault77".into())
+            .is_err()
+    );
+    let next = "鍵1234567";
+    v.change_passphrase("vault888".into(), next.into()).unwrap();
+    v.lock();
+    v.unlock(next.into()).unwrap();
+    v.with_password(&HOST, &sealed, |p| assert_eq!(p, b"test"))
+        .unwrap();
 }

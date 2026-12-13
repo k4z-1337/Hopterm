@@ -10,7 +10,13 @@ description = "HopTerm terminal emulation, egui view and local shell transport"
 hopterm-ui = { path = "../hopterm-ui" }
 alacritty_terminal = "0.26"
 egui = "0.33.3"
+regex = "1"
+base64ct = { version = "1.8", features = ["alloc"] }
+zeroize = "1"
 portable-pty = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

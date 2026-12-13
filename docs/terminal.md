@@ -1,0 +1,44 @@
+# Terminal tools
+
+Open **Tools** or press **Ctrl+K** and type the name of a tool. Use ⌘ on macOS.
+
+## Move a terminal to another window
+
+Choose **View → Detach or return terminal** on a connected tab. Move the new window to another display or resize it independently. The main workspace keeps the tab, server explorer, file transfers and resource graphs. Use **Show window** in the original pane to bring the terminal forward.
+
+Choose **Return to tab** in either window or close the detached window. The connection and history stay open. Closing the original tab ends the session. Disconnected terminals return to the main window for reconnect. Detached windows stay separate from synchronized scrolling and are not recreated on restart.
+
+## Send a command to several tabs
+
+1. Open the terminals and check that each is at a shell prompt. Avoid sending text into a password prompt or an interactive editor.
+2. Choose **Tools → Macros & broadcast**. Type a command such as `pwd`, or select a saved macro.
+3. Check the destination tabs. Only the current tab starts selected when it is ready. Check **Press Enter after the last line** if you want to submit it. Each earlier line break sends Enter.
+4. Click **Review input**. Check the text and every tab number, hostname and account. Confirm the checkbox if shown, then choose **Send once**.
+
+The app sends one block to each chosen tab. Further keystrokes go only to the focused terminal. It rechecks every target before sending. A session that closed, reconnected or lost its trusted key requires another review. Delivery can fail partway through a group. Check the output in each terminal before retrying. The app cannot confirm a command succeeded.
+
+**Save** stores the named text locally in plain text. It never saves targets or the final Enter choice. Choose **New text** before creating a separate macro. Select an existing macro to update it, or choose **Delete** and confirm. Keep credentials out of the editor. Each macro supports up to 256 lines and 16 KiB. Tabs, control characters and a final line break are refused.
+
+## Save terminal output
+
+In **Tools → Terminal transcript**, acknowledge that output can include secrets, then pick a new filename in a private folder.
+
+- **Start recording** writes subsequent output from this tab. Return to the same panel and choose **Stop recording** to finish. Recording stops on disconnect or tab close.
+- **Save scrollback** exports the current screen and available history. Older history can expire.
+- **Save selection** exports the selected terminal text.
+
+Recording captures printed text, including commands echoed by the shell. It excludes raw keyboard events and control sequences. Full-screen programs and progress bars can produce repeated output. Recording stops if the destination cannot keep up. Existing files are never overwritten. Check the saved file before sharing it. Logs are separate from the password vault and database sync.
+
+## Highlight important text
+
+Choose **Tools → Highlight & scrolling**. Load the example rules or choose **Add rule** and enter a word. Select a color and choose **Apply**. Enable **Case** for case-sensitive matching. Enable **Regex** for regular expressions such as `\b5[0-9]{2}\b` to highlight three-digit codes starting with 5. Rules match one displayed row at a time. The first matching color wins. Up to eight rules apply to all tabs.
+
+Enable **Scroll visible terminal panes together** to mirror the mouse wheel or Shift+Page Up and Shift+Page Down across split panes. Each pane stops at the limits of its own history. Programs that handle their own mouse input or use an alternate screen can handle scrolling separately.
+
+Macros and display preferences stay on this computer in `terminal-tools.json`. They are excluded from database sync and encrypted profile backups.
+
+## Review a clipboard request
+
+Some terminal programs use OSC 52 to send text to a local clipboard. **Tools → Clipboard requests** lets you enable this for the current tab until disconnect. It starts off. Each suggestion requires a separate review. Return to the panel and click **Copy once** or **Discard**. A later suggestion cannot replace a pending one.
+
+Clipboard reads are always blocked. Suggestions support up to 4 KiB of UTF-8 text. Check for line breaks before pasting into another shell.

@@ -1,5 +1,13 @@
 # Resume workspace
 
+## Named workspaces
+
+Choose **Session → Saved workspaces**, enter a name and save. Select a workspace to preview all destinations, then **Open in new tabs**. Local folders, saved SSH and SFTP-only sessions with verified server keys, selected panes and sidebar choices are stored in `workspaces-v1.json` on this device. Use up to 64 names and 32 tabs per workspace. Give each snapshot a unique name. Removing one leaves open tabs alone.
+
+HopTerm opens fresh sessions. External clients, unsaved hosts, credentials, shell history, tmux tokens and tunnels stay out of this file. Accounts and keys must still match. If a tab needs authentication, choose **Reconnect**. To reattach an existing tmux shell use startup recovery instead.
+
+## Startup recovery
+
 Use **Session → Resume workspace…** or **Settings → Offer to resume my workspace on startup**. The option starts off. Opening the app presents the previous layout for review. Nothing reconnects until you choose **Resume workspace**.
 
 ![Resume workspace in the Windows app with sample tabs](../design/resume.png)

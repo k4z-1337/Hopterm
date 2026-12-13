@@ -8,12 +8,16 @@ use super::{
 };
 use egui::*;
 use hopterm_vault::Vault;
+pub(crate) mod groups;
+mod keygen;
+mod login;
 mod recovery;
 use std::{sync::mpsc, time::Instant};
 use uuid::Uuid;
 
 pub enum Dialog {
     Picker(crate::actions::Picker),
+    TerminalTools(Box<crate::productivity::Panel>),
     Help,
     Retry {
         tab: u64,
@@ -24,15 +28,22 @@ pub enum Dialog {
     Sync(Box<crate::sync::Setup>),
     Backup(Box<Backup>),
     Trust(usize),
+    SignIn(Box<login::SignIn>),
+    Generate(Box<keygen::Generate>),
     Close(usize),
     Quit,
     Transfers,
     Resume,
+    Clients(Box<crate::clients::Panel>),
+    Collections(Box<crate::resume::collections::Panel>),
     Relay(Box<crate::relay::Review>),
     Tunnels(u64),
     Import(Box<crate::import::Import>),
+    Group(Box<groups::Review>),
     Recover(Option<Uuid>),
     Upload(files::Review, bool),
+    FileTool(Box<files::Tool>),
+    Compare(Box<crate::relay::Compare>),
     Manage {
         tab: u64,
         path: String,
@@ -52,30 +63,52 @@ pub struct Editor {
     pub pass: Secret,
     pub save: bool,
     pub keep_shell: bool,
+    pub files_only: bool,
     pub remember: Remember,
     pub message: String,
     original: Address,
     original_login: Option<Uuid>,
+    jump_tab: Option<u64>,
     path: String,
 }
 impl Editor {
     pub fn new(profile: Profile) -> Self {
         let original = profile.address.clone();
+        let remember = match profile.credential.as_ref() {
+            Some(c) if c.sealed.is_some() => Remember::Vault,
+            Some(_) => Remember::System,
+            None => Remember::Never,
+        };
         let path = profile.key.to_string_lossy().into_owned();
         Self {
             original,
             original_login: profile.credential.as_ref().map(|c| c.id),
+            jump_tab: None,
             reconnect: None,
             show_recovery: false,
             keep_shell: false,
+            files_only: false,
             first: true,
             path,
             profile,
             pass: Secret::default(),
             save: true,
-            remember: Remember::Never,
+            remember,
             message: String::new(),
         }
+    }
+    pub(super) fn requires_vault(&self) -> bool {
+        self.profile.address.method == Method::Password
+            && if self.pass.is_empty() {
+                self.unchanged()
+                    && self
+                        .profile
+                        .credential
+                        .as_ref()
+                        .is_some_and(|c| c.sealed.is_some())
+            } else {
+                self.save && self.remember == Remember::Vault
+            }
     }
     pub fn unchanged(&self) -> bool {
         self.original.target() == self.profile.address.target()
@@ -105,8 +138,17 @@ pub struct Master {
     message: String,
     worker: Option<mpsc::Receiver<Result<Vault>>>,
     resume: Option<Box<Editor>>,
+    connect_after: bool,
+    focused_once: bool,
 }
 impl Master {
+    pub(super) fn for_connect(editor: Box<Editor>) -> Self {
+        Self {
+            resume: Some(editor),
+            connect_after: true,
+            ..Default::default()
+        }
+    }
     pub(super) fn cancel_unlock(&mut self) {
         // Drop the receiver too. A KDF finishing after a lock must never
         // restore access, even if focus returns before the next frame.
@@ -117,17 +159,21 @@ impl Master {
         self.new = Secret::default();
         self.repeat = Secret::default();
         if let Some(e) = &mut self.resume {
+            // Clearing an entered replacement must never silently reuse an old login.
+            if !e.pass.is_empty() {
+                self.connect_after = false;
+            }
             e.pass = Secret::default();
         }
     }
     fn start(&mut self, header: Option<Vec<u8>>) {
         if (header.is_none() || self.rotate)
             && (self.new != self.repeat
-                || self.new.chars().count() < 15
+                || self.new.chars().count() < hopterm_vault::MIN_PASSPHRASE
                 || self.new.len() > 1024
                 || self.new.trim().is_empty())
         {
-            self.message = "Use matching passphrases with at least 15 characters.".into();
+            self.message = "Use matching passphrases with at least 8 characters.".into();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -195,21 +241,27 @@ impl App {
         let action = Modal::new(Id::new(("hopterm-modal", std::mem::discriminant(&dialog))))
             .frame(popup)
             .show(ctx, |ui| {
-                ui.set_width(
-                    if matches!(
-                        dialog,
-                        Dialog::Transfers
-                            | Dialog::Recover(_)
-                            | Dialog::Tunnels(_)
-                            | Dialog::Resume
-                            | Dialog::Relay(_)
-                            | Dialog::Import(_)
-                    ) {
-                        595.
-                    } else {
-                        454.
-                    },
-                );
+                ui.set_width(if let Dialog::FileTool(tool) = &dialog {
+                    tool.width(ctx)
+                } else if matches!(dialog, Dialog::Compare(_)) {
+                    (ctx.content_rect().width() - 96.).clamp(595., 850.)
+                } else if matches!(
+                    dialog,
+                    Dialog::Transfers
+                        | Dialog::Recover(_)
+                        | Dialog::Tunnels(_)
+                        | Dialog::TerminalTools(_)
+                        | Dialog::Clients(_)
+                        | Dialog::Collections(_)
+                        | Dialog::Resume
+                        | Dialog::Relay(_)
+                        | Dialog::Import(_)
+                        | Dialog::Group(_)
+                ) {
+                    595.
+                } else {
+                    454.
+                });
                 ui.spacing_mut().item_spacing.y = if ctx.content_rect().height() < 650. {
                     5.
                 } else {
@@ -259,6 +311,13 @@ impl App {
     fn contents(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> Action {
         let ctx = &ui.ctx().clone();
         match dialog {
+            Dialog::TerminalTools(panel) => {
+                if self.terminal_tools(ui, panel) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
             Dialog::Picker(picker) => {
                 if let Some(command) = picker.show(ui, self) {
                     return Action::Run(command);
@@ -369,6 +428,8 @@ impl App {
                 BackupView::Close => Action::Close,
                 BackupView::Stay => Action::Stay,
             },
+            Dialog::SignIn(login) => login.show(ui, self),
+            Dialog::Generate(form) => form.show(ui),
             Dialog::Trust(i) => {
                 let t = &self.tabs[*i];
                 let Some((alg, key)) = &t.challenge else {
@@ -376,6 +437,9 @@ impl App {
                 };
                 ui.heading("Verify this server");
                 ui.strong(t.title());
+                if let Some(via) = t.profile.as_ref().and_then(|p| p.address.via.as_deref()) {
+                    ui.weak(format!("Through {via}"));
+                }
                 rule(ui);
                 ui.label(
                     "Compare the fingerprint with the server owner or provider before trusting it.",
@@ -495,6 +559,9 @@ impl App {
             }
             Dialog::Remove(id) => {
                 ui.heading("Remove saved connection?");
+                if let Some(p) = self.work.hosts.iter().find(|p| p.id == *id) {
+                    ui.strong(format!("{}  ·  {}", p.address.name, p.address.target()));
+                }
                 ui.label(
                     "This also removes its stored login password. Open sessions stay connected.",
                 );
@@ -628,8 +695,37 @@ impl App {
                 .inner
             }
             Dialog::Transfers => self.transfers(ui),
+            Dialog::Compare(view) => {
+                use crate::relay::Comparison;
+                match view.show(ui, self) {
+                    Comparison::Stay => Action::Stay,
+                    Comparison::Close => Action::Close,
+                    Comparison::Review(copy) => Action::Show(Dialog::Relay(copy)),
+                }
+            }
+            Dialog::FileTool(tool) => {
+                if tool.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
             Dialog::Relay(review) => {
                 if review.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Clients(panel) => {
+                if panel.show(ui, self) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Collections(panel) => {
+                if panel.show(ui, self) {
                     Action::Close
                 } else {
                     Action::Stay
@@ -638,6 +734,13 @@ impl App {
             Dialog::Resume => {
                 if self.workspace_panel(ui) {
                     self.dialog.take().map_or(Action::Close, Action::Show)
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Group(review) => {
+                if review.show(ui, self) {
+                    Action::Close
                 } else {
                     Action::Stay
                 }
@@ -667,7 +770,9 @@ impl App {
     }
     fn editor(&mut self, ui: &mut Ui, e: &mut Box<Editor>) -> Action {
         let existing = self.work.hosts.iter().any(|h| h.id == e.profile.id);
-        ui.heading(if existing {
+        ui.heading(if e.files_only {
+            "SFTP connection"
+        } else if existing {
             "SSH connection"
         } else {
             "New SSH connection"
@@ -703,6 +808,13 @@ impl App {
             );
             choice(ui, &mut a.method, Method::Key, "Key file", Icon::Key);
             choice(ui, &mut a.method, Method::Password, "Password", Icon::Lock);
+            choice(
+                ui,
+                &mut a.method,
+                Method::Interactive,
+                "Interactive",
+                Icon::Key,
+            );
         });
         if previous != a.method {
             // An unlock passphrase must never become a password on a different auth method.
@@ -711,9 +823,13 @@ impl App {
             e.remember = Remember::Never;
         }
         let mut setup = false;
+        let mut generate = false;
         match a.method {
             Method::Agent => {
-                ui.weak("Use a key already loaded in your OpenSSH agent.");
+                ui.weak("Choose a loaded key if your OpenSSH agent has more than one.");
+            }
+            Method::Interactive => {
+                ui.weak("Answer the server's SSH prompts after verifying its key. Answers are never saved.");
             }
             Method::Key => {
                 ui.horizontal(|ui| {
@@ -721,13 +837,14 @@ impl App {
                         TextEdit::singleline(&mut e.path)
                             .margin(Margin::symmetric(6, 5))
                             .hint_text("Private key path")
-                            .desired_width(305.),
+                            .desired_width((ui.available_width() - 222.).max(120.)),
                     );
                     if action_button(ui, "Browse…", Icon::Folder).clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
                         e.path = path.display().to_string();
                     }
+                    generate = action_button(ui, "Generate…", Icon::Key).clicked();
                 });
                 e.profile.key = e.path.clone().into();
                 secret_field(ui, &mut e.pass, "Key passphrase if required", false);
@@ -744,28 +861,44 @@ impl App {
                     },
                     false,
                 );
-                if e.first && !a.host.is_empty() {
+                if e.first && !saved && !a.host.is_empty() {
                     password.request_focus();
                 }
                 if e.save {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Save login");
-                        choice(
-                            ui,
-                            &mut e.remember,
-                            Remember::Never,
-                            "Ask each time",
-                            Icon::Terminal,
+                    if saved && e.pass.is_empty() {
+                        let sealed = e
+                            .profile
+                            .credential
+                            .as_ref()
+                            .is_some_and(|c| c.sealed.is_some());
+                        ui.colored_label(
+                            accent(ui),
+                            if sealed {
+                                "Saved in vault"
+                            } else {
+                                "Saved in system keychain"
+                            },
                         );
-                        choice(
-                            ui,
-                            &mut e.remember,
-                            Remember::System,
-                            "System keychain",
-                            Icon::Key,
-                        );
-                        choice(ui, &mut e.remember, Remember::Vault, "Vault", Icon::Lock);
-                    });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Save login");
+                            choice(
+                                ui,
+                                &mut e.remember,
+                                Remember::Never,
+                                "Ask each time",
+                                Icon::Terminal,
+                            );
+                            choice(
+                                ui,
+                                &mut e.remember,
+                                Remember::System,
+                                "System keychain",
+                                Icon::Key,
+                            );
+                            choice(ui, &mut e.remember, Remember::Vault, "Vault", Icon::Lock);
+                        });
+                    }
                     if !self.unlocked {
                         setup = ui
                             .link(if self.vault.is_some() {
@@ -777,17 +910,27 @@ impl App {
                     }
                     if saved && ui.add(ActionButton::new("Forget saved password")).clicked() {
                         e.profile.credential = None;
+                        e.remember = Remember::Never;
                     }
                 }
             }
         }
+        if generate {
+            let editor = std::mem::replace(e, Box::new(Editor::new(Profile::default())));
+            return Action::Show(Dialog::Generate(Box::new(keygen::Generate::new(editor))));
+        }
+        login::route_picker(ui, self, &mut a.via, &mut e.jump_tab);
         rule(ui);
-        check(ui,&mut a.bash,"Bash integration for automatic folder tracking").on_hover_text("Start interactive Bash with a temporary prompt hook. Turn off to use the account’s default shell.");
-        check(
-            ui,
-            &mut a.monitor,
-            "Monitor Linux CPU, memory, disk and network",
-        );
+        if !e.files_only {
+            check(ui,&mut a.bash,"Bash integration for automatic folder tracking").on_hover_text("Start interactive Bash with a temporary prompt hook. Turn off to use the account’s default shell.");
+            check(
+                ui,
+                &mut a.monitor,
+                "Monitor Linux CPU, memory, disk and network",
+            );
+        } else {
+            ui.weak("Files only. No terminal, shell integration or monitoring commands.");
+        }
         let attaching = self
             .tabs
             .iter()
@@ -797,7 +940,7 @@ impl App {
             ui.weak("A fresh login is available separately from the closed tab.");
         } else {
             check(ui, &mut e.save, "Save connection profile");
-            if e.save {
+            if e.save && !e.files_only {
                 check(ui, &mut e.keep_shell, "Keep shell running on server (tmux)")
                     .on_hover_text("For this connection only. The server needs tmux and must allow SSH command channels.");
                 if e.keep_shell {
@@ -825,8 +968,14 @@ impl App {
         }
         e.first = false;
         warn(ui, &e.message);
-        if e.save && a.method == Method::Password && !e.pass.is_empty() {
-            ui.weak("Save only keeps the profile. A new password can be saved after a successful connection.");
+        let saving_login = e.save
+            && a.method == Method::Password
+            && !e.pass.is_empty()
+            && e.remember != Remember::Never;
+        if saving_login {
+            ui.weak("The password is saved only after the SSH server accepts it.");
+        } else if e.save && a.method == Method::Password && !e.pass.is_empty() {
+            ui.weak("One-time login. Your saved password will not change.");
         }
         if setup {
             return Action::Show(Dialog::Master(Master {
@@ -840,13 +989,26 @@ impl App {
         let mut action = Action::Stay;
         rule(ui);
         ui.horizontal_wrapped(|ui| {
-            if confirm(ui, "Connect", Icon::Play).clicked() {
+            let label = if saving_login {
+                "Connect & save"
+            } else {
+                "Connect"
+            };
+            if confirm(ui, label, Icon::Play).clicked() {
+                if e.requires_vault() && !self.unlocked {
+                    action = Action::Show(Dialog::Master(Master::for_connect(std::mem::replace(
+                        e,
+                        Box::new(Editor::new(Profile::default())),
+                    ))));
+                    return;
+                }
                 match self.connect(e) {
                     Ok(()) => action = Action::Close,
                     Err(s) => e.message = s.into(),
                 }
             }
             if e.save
+                && !saving_login
                 && !attaching
                 && !e.keep_shell
                 && action_button(ui, "Save only", Icon::Save).clicked()
@@ -912,6 +1074,12 @@ impl App {
                     if let Some(mut e) = m.resume.take() {
                         e.remember = Remember::Vault;
                         e.message.clear();
+                        if m.connect_after {
+                            match self.connect(&mut e) {
+                                Ok(()) => return Action::Close,
+                                Err(reason) => e.message = reason.into(),
+                            }
+                        }
                         return Action::Show(Dialog::Editor(e));
                     }
                     return Action::Close;
@@ -930,18 +1098,36 @@ impl App {
                 }
             }
         }
-        ui.label("Vault passwords lock after five idle minutes or when the window loses focus. Active SSH connections stay open.");
+        if m.connect_after
+            && let Some(editor) = &m.resume
+        {
+            ui.strong(editor.profile.address.target());
+            if editor.pass.is_empty() {
+                ui.label("Your SSH password is saved. Enter your master passphrase to connect.");
+            } else {
+                ui.label("Unlock to save the new login after authentication.");
+            }
+        } else {
+            ui.label("The vault locks after five idle minutes. Active SSH sessions stay open.");
+        }
+        let mut enter = false;
         if exists {
-            secret_field(ui, &mut m.old, "Current passphrase", false);
+            let field = secret_field(ui, &mut m.old, "Master passphrase", false);
+            if !m.focused_once {
+                field.request_focus();
+                m.focused_once = true;
+            }
+            enter = !m.rotate && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         }
         if m.rotate || !exists {
             secret_field(
                 ui,
                 &mut m.new,
-                "New passphrase · at least 15 characters",
+                "New passphrase · at least 8 characters",
                 false,
             );
-            secret_field(ui, &mut m.repeat, "Confirm passphrase", false);
+            let repeat = secret_field(ui, &mut m.repeat, "Confirm passphrase", false);
+            enter = repeat.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.weak("There is no passphrase reset. Keep an encrypted backup.");
         }
         warn(ui, &m.message);
@@ -958,10 +1144,14 @@ impl App {
                 Icon::Key,
             )
             .clicked()
+                || enter
             {
                 m.start(self.work.header.clone());
             }
             if cancel(ui) {
+                if m.connect_after && m.resume.as_ref().is_some_and(|e| e.pass.is_empty()) {
+                    return Action::Close;
+                }
                 return m
                     .resume
                     .take()
@@ -1038,6 +1228,17 @@ impl App {
         self.recovery_setting(ui);
         rule(ui);
         ui.strong("Master key");
+        if self.vault.is_some() {
+            let mut lock = !self.work.keep_vault_on_switch;
+            if check(ui, &mut lock, "Lock vault when switching apps")
+                .on_hover_text("Clearing this keeps saved logins available between apps. The five-minute idle lock still applies.").changed() {
+                self.work.keep_vault_on_switch = !lock;
+                if let Err(msg) = self.persist() {
+                    self.work.keep_vault_on_switch = lock;
+                    self.tell(msg);
+                }
+            }
+        }
         ui.weak("Optional. You can also use the system keychain or enter a password each time.");
         ui.horizontal_wrapped(|ui| {
             if self.unlocked {

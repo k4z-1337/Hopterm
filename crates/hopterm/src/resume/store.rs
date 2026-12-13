@@ -23,11 +23,22 @@ fn plain(meta: &fs::Metadata) -> bool {
 }
 
 pub(super) fn read(dir: &Path) -> Result<Option<Layout>, &'static str> {
+    let Some(data) = read_bytes(dir, NAME)? else {
+        return Ok(None);
+    };
+    let layout: Layout = serde_json::from_slice(&data).map_err(|_| INVALID)?;
+    if !layout.valid() {
+        return Err(INVALID);
+    }
+    Ok(Some(layout))
+}
+
+pub(super) fn read_bytes(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, &'static str> {
     let parent = dir.symlink_metadata().map_err(|_| INVALID)?;
     if !plain(&parent) || !parent.is_dir() {
         return Err(INVALID);
     }
-    let path = dir.join(NAME);
+    let path = dir.join(name);
     match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(meta) if plain(&meta) && meta.is_file() && meta.len() <= MAX_BYTES => {}
@@ -61,11 +72,7 @@ pub(super) fn read(dir: &Path) -> Result<Option<Layout>, &'static str> {
     if data.len() as u64 != meta.len() {
         return Err(INVALID);
     }
-    let layout: Layout = serde_json::from_slice(&data).map_err(|_| INVALID)?;
-    if !layout.valid() {
-        return Err(INVALID);
-    }
-    Ok(Some(layout))
+    Ok(Some(data))
 }
 
 pub(super) fn write(dir: &Path, layout: &Layout) -> Result<(), &'static str> {
@@ -73,16 +80,25 @@ pub(super) fn write(dir: &Path, layout: &Layout) -> Result<(), &'static str> {
         return Err("This tab layout cannot be saved.");
     }
     let bytes = serde_json::to_vec(layout).map_err(|_| FAILED)?;
+    let existed = read(dir)?.is_some();
+    write_bytes(dir, NAME, &bytes, existed)
+}
+
+pub(super) fn write_bytes(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    existed: bool,
+) -> Result<(), &'static str> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("The tab layout exceeds 4 MiB.");
     }
-    let existed = read(dir)?.is_some();
     // Same volume for atomic replacement. tempfile defaults to 0600 on Unix.
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| FAILED)?;
-    temp.write_all(&bytes)
+    temp.write_all(bytes)
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|_| FAILED)?;
-    let path = dir.join(NAME);
+    let path = dir.join(name);
     if existed {
         temp.persist(path).map_err(|_| FAILED)?;
     } else {

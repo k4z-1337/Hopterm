@@ -1,8 +1,14 @@
 # Security and stability
 
-**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.0.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
+**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.1.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
 
 Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seconds or a backwards clock jump between frames before applying an unlock. This fallback can trigger during a long native dialog. After idle expiry or a long pause it closes backup previews. An already approved server write may still finish. Check history before retrying. [Upload recovery](transfers.md#resume-an-upload) stores local and remote file paths outside the vault.
+
+## Saved login troubleshooting
+
+Double-click a host. **Unlock vault** means a login is present and HopTerm needs your master passphrase. **SSH password** means there is no usable password for that account and destination. To store one, check **Save connection profile**, select **Vault**, and choose **Connect & save**. Keep the vault unlocked until confirmation appears. A rejected password cannot replace a working one.
+
+Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.1.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
 
 ## Choose how to sign in
 
@@ -12,7 +18,25 @@ Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seco
 | **Skip** | Prompt each time or use an SSH agent. Save no password. |
 | **Use the OS credential store** | Explicitly choose Windows Credential Manager, macOS Keychain or Linux Secret Service. If unavailable, pause saving and offer a one-time prompt. |
 
-The master password is optional. Switching modes must never unlock existing records. Moving them requires the current master password and explicit approval. Use a long, unique passphrase. The vault requires [at least 15 characters](https://pages.nist.gov/800-63-4/sp800-63b.html#passwordver), counted as Unicode scalar values, with at least one non-whitespace character and a maximum of 1,024 UTF-8 bytes. Enter it exactly as created.
+The master password is optional. Switching modes must never unlock existing records. Moving them requires the current master password and explicit approval. Use a long, unique passphrase. The vault requires at least 8 characters, counted as Unicode scalar values, with at least one non-whitespace character and a maximum of 1,024 UTF-8 bytes. Enter it exactly as created.
+
+## SSH sign-in and jump hosts
+
+- **SSH agent.** With one OpenSSH identity, HopTerm uses it directly. With several, compare the algorithm, fingerprint and comment and select a key. HopTerm offers only that identity. Verify the fingerprint independently of the comment. The chooser accepts up to 128 identities. The agent stays local.
+- **Interactive.** Choose this for keyboard-interactive servers. If a server accepts a password, key file or agent identity and then requires a keyboard-interactive second factor, HopTerm prompts automatically. The dialog identifies the destination above the server's message. Check it before responding. Never put a HopTerm vault password, backup code or private key in a server prompt.
+- **Prompt handling.** Replies start masked. A checkbox can reveal only fields the server marks visible. An information-only request requires **Continue**. Answers go to that SSH exchange only. They are never saved in profiles, backups or terminal history. Switching away clears the fields. **Cancel** stops that login. A prompt expires after two minutes and the entire authentication exchange has five minutes. HopTerm accepts up to twelve rounds, eight prompts per round and 4,096 UTF-8 bytes per answer.
+- **Jump host.** Connect to the gateway first and verify its host key. In **Session → New SSH connection**, enter the destination, then pick the open gateway tab under **Jump host**. Verify the destination key separately. HopTerm requests a direct TCP channel over the gateway and starts an independent SSH handshake inside that channel. The gateway resolves the destination name and needs permission to forward the connection. It can see the destination address and port.
+- **Chaining and reconnecting.** A connected destination can serve as the next jump. Keep every upstream tab open. Closing one disconnects its downstream sessions. Saved profiles and encrypted sync preserve the required gateway account and endpoint. Reopen gateways in order before their destinations. If several matching sessions are open, choose the intended tab. HopTerm never retries a denied jump over a direct connection. To remove the requirement, explicitly change **Jump host** to **Direct connection**.
+
+## Generate an SSH key
+
+1. Open **Session → New SSH connection → Key file → Generate…**. Choose a private folder on this computer and a new filename such as `id_ed25519`.
+2. Enter a long, unique passphrase twice. **Create without a passphrase** is optional. Anyone able to read an unencrypted private key can use it. Choose **Generate key**.
+3. Verify the fingerprint. **Copy public key** copies only the public line, which you can supply to your server administrator. **Use key file** selects the new private file for this connection. Enter its passphrase again before connecting.
+
+HopTerm generates an OpenSSH Ed25519 private key and a matching public file with `.pub` appended. Generation runs locally. The private key and its passphrase stay out of profile sync and backups. Keep a separate secure copy of the private key. A forgotten key passphrase cannot be reset with the HopTerm master password.
+
+Use a trusted private directory where no other user can change files during creation. HopTerm checks private staging permissions on Unix and uses the current account's SID to restrict the staging file on Windows. Both names must be unused. If another process claims the private filename during creation, the public file can remain without its private counterpart. Choose another name and generate a fresh pair.
 
 ## What the vault protects
 
@@ -20,7 +44,7 @@ The desktop keeps hostnames, usernames, selected key paths, preferences and loca
 
 - **Key storage.** [OS randomness](https://docs.rs/getrandom/latest/getrandom/) supplies a 256-bit vault key, a 128-bit vault ID and a separate 128-bit salt. [Argon2id v19](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) derives a wrapping key with 64 MiB of memory, three passes and four lanes. The 108-byte v1 header fixes those costs and contains the wrapped vault key.
 - **Password records.** [XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) uses a fresh 24-byte nonce and a 16-byte authentication tag for every encryption. Each password is bound to the format, credential type, vault, record, host, port, username and verified host-key fingerprint. The SSH handshake [checks the host key](https://www.rfc-editor.org/rfc/rfc4251.html#section-4.1) before authentication. Compare first-use fingerprints over an independent channel. A changed identity blocks reuse.
-- **Locking.** The app locks the vault on loss of window focus or after five minutes without input. The vault library discards its unwrapped key on an explicit lock and enforces the idle limit on access. It also accepts screen-lock and suspend events. Until native OS event delivery is verified, lock manually before leaving your machine. [Zeroizing buffers](https://docs.rs/zeroize/latest/zeroize/) reduce exposure in memory. An attacker controlling an unlocked device can still access secrets.
+- **Locking.** By default the app locks the vault on loss of window focus or after five minutes without input. Clear **Settings → Lock vault when switching apps** to keep an unlocked vault available while switching windows. Idle, explicit and interruption locks still apply. The vault library discards its unwrapped key on an explicit lock and enforces the idle limit on access. It also accepts screen-lock and suspend events. Until native OS event delivery is verified, lock manually before leaving your machine. [Zeroizing buffers](https://docs.rs/zeroize/latest/zeroize/) reduce exposure in memory. An attacker controlling an unlocked device can still access secrets.
 - **Rotation and loss.** Changing the passphrase rewraps the same key. Someone with an old header and its old passphrase can still recover that key. Rotate affected SSH passwords after suspected exposure. A forgotten master password has no reset. Only passwords previously selected for an independent [encrypted backup](backup.md) can be restored into a fresh store. A recovery code cannot unlock the original vault.
 
 ## Automation boundary

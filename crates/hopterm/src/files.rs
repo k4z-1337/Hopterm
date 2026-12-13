@@ -9,7 +9,9 @@ use hopterm_transfers::{Focus, Gesture, Offer, PendingUpload};
 use std::path::{Path, PathBuf};
 
 mod keyboard;
+mod tool;
 use keyboard::{Action, ROW};
+pub use tool::{Kind, Tool};
 
 pub struct Review {
     pub tab: u64,
@@ -52,6 +54,8 @@ pub enum Request {
     Notice(String),
     Transfers,
     Manage(Option<String>),
+    Tool(Kind, Option<String>),
+    Compare,
     Relay(Vec<String>),
 }
 fn offer(
@@ -652,6 +656,18 @@ pub fn panel(
                 f.hidden = !f.hidden;
                 select(f, None);
             }
+            Action::Compare if ready => request = Some(Request::Compare),
+            Action::NewFile if ready => request = Some(Request::Tool(Kind::Create, None)),
+            Action::Edit | Action::Delete | Action::Permissions
+                if ready && f.selection.len() == 1 =>
+            {
+                let kind = match action {
+                    Action::Edit => Kind::Edit,
+                    Action::Delete => Kind::Delete,
+                    _ => Kind::Permissions,
+                };
+                request = Some(Request::Tool(kind, f.selected.clone()));
+            }
             Action::NewFolder if ready => request = Some(Request::Manage(None)),
             Action::Rename if ready && f.selection.len() == 1 => {
                 request = Some(Request::Manage(f.selected.clone()))
@@ -751,7 +767,37 @@ pub fn panel(
             refresh = true;
         }
     }
-    let mut change = follow_toggle(ui, at(0., 73., width, 20.), f.following(), ready);
+    let mut change = if t.files_only {
+        let mut tools = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("sftp-actions", t.id))
+                .max_rect(at(0., 66., width, 32.))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if tools
+            .add_enabled(ready, ActionButton::new("New file…").with_icon(Icon::Plus))
+            .clicked()
+        {
+            request = Some(Request::Tool(Kind::Create, None));
+        }
+        if tools
+            .add_enabled(ready, ActionButton::new("Compare…").with_icon(Icon::Folder))
+            .on_hover_text("Compare folders on two connected tabs")
+            .clicked()
+        {
+            request = Some(Request::Compare);
+        }
+        if width >= 365.
+            && tools
+                .add_enabled(live, ActionButton::new("Refresh").with_icon(Icon::Refresh))
+                .clicked()
+        {
+            refresh = true;
+        }
+        None
+    } else {
+        follow_toggle(ui, at(0., 73., width, 20.), f.following(), ready)
+    };
     let w = (width - 6.) / 2.;
     let upload = command(ui, at(0., 101., w, 31.), "upload", "Upload", ready);
     if ready {
@@ -872,16 +918,18 @@ pub fn panel(
             if option(ui, live, "Refresh", "F5") {
                 refresh = true;
             }
-            if option(
-                ui,
-                ready,
-                if f.following() {
-                    "Pin this folder"
-                } else {
-                    "Follow terminal"
-                },
-                "",
-            ) {
+            if !t.files_only
+                && option(
+                    ui,
+                    ready,
+                    if f.following() {
+                        "Pin this folder"
+                    } else {
+                        "Follow terminal"
+                    },
+                    "",
+                )
+            {
                 change = Some(!f.following());
             }
             if option(
@@ -924,8 +972,29 @@ pub fn panel(
                 select(f, Some(Selection::All));
             }
             ui.separator();
+            if option(
+                ui,
+                ready,
+                "Compare folders…",
+                if cfg!(target_os = "macos") {
+                    "Cmd+Shift+M"
+                } else {
+                    "Ctrl+Shift+M"
+                },
+            ) {
+                request = Some(Request::Compare);
+            }
+            if option(ui, ready, "New text file…", "Shift+F4") {
+                request = Some(Request::Tool(Kind::Create, None));
+            }
             if option(ui, ready, "New folder…", "Ctrl+N") {
                 request = Some(Request::Manage(None));
+            }
+            if ready
+                && f.selection.len() == 1
+                && let Some(item) = f.entries.iter().find(|e| f.selection.contains(&e.name))
+            {
+                tool::options(ui, item, &mut request);
             }
             if option(ui, ready && f.selection.len() == 1, "Rename…", "F2") {
                 request = Some(Request::Manage(f.selected.clone()));
@@ -1145,7 +1214,7 @@ pub fn panel(
                         Popup::context_menu(&r)
                             .id(ui.make_persistent_id(("file-item", &f.path, &e.name)))
                             .show(|ui| {
-                                ui.set_width(200.);
+                                ui.set_width(218.);
                                 ui.spacing_mut().item_spacing.y = 1.;
                                 if menu_item(
                                     ui,
@@ -1188,9 +1257,18 @@ pub fn panel(
                                     stage_file = Some((e.name.clone(), false));
                                     ui.close();
                                 }
-                                if menu_item(ui, true, "Rename…", "", "right").clicked() {
+                                if option(ui, true, "Copy path", "") {
+                                    ui.ctx().copy_text(f.child(&e.name));
+                                }
+                                ui.separator();
+                                tool::options(ui, e, &mut request);
+                                if menu_item(ui, true, "Rename…", "F2", "right").clicked() {
                                     request = Some(Request::Manage(Some(e.name.clone())));
                                     ui.close();
+                                }
+                                ui.separator();
+                                if option(ui, true, "New text file…", "Shift+F4") {
+                                    request = Some(Request::Tool(Kind::Create, None));
                                 }
                                 if menu_item(ui, true, "New folder…", "", "folder").clicked() {
                                     request = Some(Request::Manage(None));

@@ -23,6 +23,8 @@ use tokio::{
 };
 
 mod copy;
+mod editor;
+pub use editor::{FileAction, FileReply, FileRequest, FileSnapshot, MAX_TEXT_BYTES};
 mod relay;
 pub use relay::{Relay, copy_between};
 const MAX_ITEMS: usize = 50_000;
@@ -213,6 +215,12 @@ fn parent_for_change(path: &str) -> Outcome<&str> {
 }
 
 impl Manager {
+    pub(crate) async fn prepare(&self) -> Outcome<()> {
+        let channel = self.shared.open_sftp().await?;
+        *self.shared.channel.lock().await = Some(channel);
+        Ok(())
+    }
+
     pub(crate) fn new(transport: Transport, events: Events, pinned: bool) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -242,6 +250,13 @@ impl Manager {
                 if let Some(flag) = self.pending.get(&id).and_then(Weak::upgrade) {
                     flag.cancelled.store(true, Ordering::Release);
                 }
+                return;
+            }
+            Command::FileTool(request) => {
+                self.tasks.spawn(async move {
+                    let _guard = shared.browse.lock().await;
+                    request.run(&shared).await;
+                });
                 return;
             }
             Command::List(requested) => {

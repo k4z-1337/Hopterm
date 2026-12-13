@@ -144,6 +144,12 @@ impl Terminal {
                     ..
                 } if self.preedit.is_empty() => {
                     if modifiers.shift && matches!(key, Key::PageUp | Key::PageDown) {
+                        let rows = self.size.rows as i32;
+                        self.user_scroll = self.user_scroll.saturating_add(if key == Key::PageUp {
+                            rows
+                        } else {
+                            -rows
+                        });
                         self.term.scroll_display(if key == Key::PageUp {
                             Scroll::PageUp
                         } else {
@@ -217,6 +223,7 @@ impl Terminal {
                         self.send(bytes.repeat(lines.unsigned_abs() as usize));
                     }
                 } else {
+                    self.user_scroll = self.user_scroll.saturating_add(lines);
                     self.term.scroll_display(Scroll::Delta(lines));
                 }
             }

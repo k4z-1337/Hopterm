@@ -133,7 +133,9 @@ jobs:
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           docs="$url/blob/$GITHUB_SHA/docs"
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          HopTerm lets you work across multiple SSH sessions with split terminals, a file explorer that follows each shell, live Linux metrics and SSH tunnels. Copy files between servers, resume interrupted uploads and reattach to tmux sessions. Encrypted sync with PostgreSQL, MySQL or MongoDB is optional.
+          This update fixes false SSH channel refusals and saves verified passwords even if a server denies a terminal. If 1.0.0 never stored a login, choose **Password → Vault → Connect & save** once. Existing vaults still work. The minimum master passphrase is eight characters.
+
+          Double-click a host to connect. Right-click for SFTP-only access and host actions. New tools include jump hosts, interactive SSH login, remote editing, four panes, saved workspaces, terminal transcripts, and selectable live resources. See the [feature comparison]($docs/mobaxterm.md) for native features, external clients and remaining gaps.
 
           **Unsigned downloads.** Windows builds have no publisher signature. Mac apps are ad hoc signed only and are not notarized. Your OS may block the download or launch. If blocked, [build from trusted source]($docs/releases.md). Compare your download with **SHA256SUMS**. A matching checksum verifies the file contents, but cannot establish publisher identity.
 

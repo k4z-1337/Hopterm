@@ -15,22 +15,22 @@ HopTerm is an open-source Rust terminal for Windows, macOS and Linux. Open a loc
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.0.0](https://github.com/mclol0/Hopterm/releases/tag/v1.0.0)
+## [Download HopTerm 1.1.0](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/hopterm-v1.0.0-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.0.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
 ## Run the desktop app
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.0.0.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone the repository or extract the [source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.1.0.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
@@ -42,15 +42,21 @@ Prefer a prebuilt copy? Choose a successful [CI run](https://github.com/mclol0/H
 
 **Open a folder.** Right-click the desktop, a folder, empty space inside a folder or a drive in Windows and choose **Open in HopTerm**. Setup adds the shortcut automatically. Portable users can enable it in **Settings → File Explorer**. On any platform, **Session → Open local folder…** opens a local shell in a new tab. [Shortcuts and setup](docs/compatibility.md#open-in-hopterm)
 
-**Connect.** Choose **Session → New SSH connection**. Use a password, a key file or the first identity in your OpenSSH agent. Verify the fingerprint with a trusted source before accepting it. Press **Ctrl+K** to search commands, saved hosts and open tabs. On macOS, use ⌘ in place of Ctrl for these shortcuts.
+**Connect.** Choose **Session → New SSH connection**. Use a password, a key file, an identity from your OpenSSH agent or interactive SSH prompts. Select an open, verified session as a jump host when needed. Verify the fingerprint with a trusted source before accepting it. Press **Ctrl+K** to search commands, saved hosts and open tabs. On macOS, use ⌘ in place of Ctrl for these shortcuts.
+
+**Reconnect.** Double-click a saved host or select it and press Enter. Right-click for editing, duplication, address copying and **Open SFTP only**. If you used 1.0.0 and saw “SSH channel request refused”, try the updated build. If the login was never saved, choose **Password → Vault → Connect & save** once. After that, unlock with your [master passphrase](docs/security.md) when prompted.
+
+**Arrange terminals.** Open **View** for side-by-side, stacked and four-pane views or detach a terminal to a second display. **Session → Saved workspaces** saves a set of folders, tabs and panes. For highlighting, transcripts and reviewed input across tabs, see [terminal tools](docs/terminal.md).
 
 **Use a service over SSH.** Open **Tools → SSH tunnels**, choose a session, set a destination and select **Start tunnel**. Leave the local port blank to pick a free port. **Copy address** gives you the address for your application. [Local and reverse tunnels](docs/tunnels.md) · [Screenshot](design/tunnels.png)
 
-**Bring existing hosts.** Choose **Session → Import SSH hosts…** to preview a [CSV file](docs/compatibility.md#import-ssh-hosts). HopTerm skips duplicate names and endpoints. Keep passwords and keys out of the file.
+**Bring existing hosts.** Choose **Session → Import SSH hosts…** to preview a [CSV file or Windows PuTTY sessions](docs/compatibility.md#import-ssh-hosts). HopTerm skips duplicate names and endpoints. Keep passwords and keys out of the file.
 
 **Compare two servers.** Open another tab and press **Ctrl+Shift+D** to split the view. Click either pane to switch the [live resources](docs/resources.md) and file list. On Linux hosts you can see CPU, memory, root filesystem usage and network rates. To find a line in terminal history, press **Ctrl+Shift+F**. Enter moves to an older match, Shift+Enter to a newer one.
 
 **Fetch or upload a file.** With Bash integration enabled, try `cd` in the shell. The [remote explorer](docs/transfers.md) follows that tab. Browse manually to pin a folder and recheck **Follow terminal** to catch up. Drag in local files or folders, or click the list and paste copied files with Ctrl+V. Review the destination before uploading. Use **Download** everywhere or drag out a staged copy on Windows, macOS and supported Wayland desktops.
+
+**Edit on the server.** Select a small UTF-8 file and press F4, then Ctrl+S to save. Use Alt+Enter for permissions. Choose **Compare** to review folder differences between SSH sessions. [File operations and safety limits](docs/transfers.md)
 
 **Copy between SSH tabs.** Select files in the server explorer and right-click **Copy to server…**. Check the other tab and destination folder, then copy. HopTerm streams the files through memory and refreshes the destination. [See the confirmation](design/copy-to-server.png)
 
