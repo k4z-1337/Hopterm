@@ -44,6 +44,7 @@ pub struct Vault {
     header: Header,
     key: Option<Key>,
     last_activity: Instant,
+    idle_lock: bool,
 }
 
 impl Vault {
@@ -61,6 +62,7 @@ impl Vault {
             header,
             key: Some(key),
             last_activity: Instant::now(),
+            idle_lock: true,
         })
     }
 
@@ -71,6 +73,7 @@ impl Vault {
             header: Header::parse(bytes)?,
             key: None,
             last_activity: Instant::now(),
+            idle_lock: true,
         })
     }
 
@@ -94,6 +97,16 @@ impl Vault {
         Ok(())
     }
 
+    /// Change the idle policy for this process only. Never extend an
+    /// already expired key, or suppress explicit suspend and lock events.
+    pub fn set_idle_lock(&mut self, enabled: bool) {
+        if enabled != self.idle_lock {
+            self.on_event(Event::Tick);
+            self.idle_lock = enabled;
+            self.last_activity = Instant::now();
+        }
+    }
+
     /// Wipe the unwrapped key immediately.
     pub fn lock(&mut self) {
         self.key = None;
@@ -113,7 +126,7 @@ impl Vault {
 
     fn on_event_at(&mut self, event: Event, now: Instant) {
         if matches!(event, Event::ScreenLocked | Event::Suspend)
-            || now.duration_since(self.last_activity) >= IDLE_LIMIT
+            || (self.idle_lock && now.duration_since(self.last_activity) >= IDLE_LIMIT)
         {
             self.lock();
         } else if matches!(event, Event::UserActivity) && self.key.is_some() {

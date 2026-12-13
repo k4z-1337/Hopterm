@@ -970,7 +970,7 @@ impl App {
             .samples
             .back()
             .and_then(|m| m.response_ms)
-            .filter(|_| t.monitor && t.state == State::Live)
+            .filter(|_| t.fresh_metrics())
         {
             icon(ui, "signal", pos2(offset + 21., pos.y), muted(ui));
             let label = if ms == 0 {

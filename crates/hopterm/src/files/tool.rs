@@ -3,7 +3,7 @@
 use super::{Request, option};
 use crate::{App, model::Result, relay, session::Tab, style::*};
 use egui::*;
-use hopterm_ssh::{Entry, FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES};
+use hopterm_ssh::{Entry, FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, TextEncoding};
 use hopterm_transfers::PendingUpload;
 use std::{sync::mpsc, time::Duration};
 
@@ -73,7 +73,7 @@ impl Tool {
             return Err("Select a regular file or a folder without links.");
         }
         if kind == Kind::Edit && (entry.is_dir || entry.size > MAX_TEXT_BYTES as u64) {
-            return Err("Choose a UTF-8 text file up to 256 KiB.");
+            return Err("Choose a text file up to 256 KiB.");
         }
         tool.entry = Some(entry.clone());
         tool.submit(
@@ -116,10 +116,7 @@ impl Tool {
         match result {
             Ok(Ok(FileReply::Inspected(snapshot))) => {
                 self.mode = snapshot.permissions();
-                if let Some(text) = snapshot.text() {
-                    self.editor.load(text);
-                    self.editor.preview_only = snapshot.preview_only();
-                }
+                self.editor.load_file(&snapshot);
                 self.file = Some(snapshot);
             }
             Ok(Ok(FileReply::Changed)) => {
@@ -206,6 +203,25 @@ impl Tool {
         }
 
         if self.kind.editing() {
+            if let Some(file) = &mut self.file
+                && file.encoding() == Some(TextEncoding::Latin1)
+                && file.text().is_none()
+            {
+                ui.label("This file isn’t valid UTF-8. Only open it as ISO-8859-1 if you know it uses that encoding.");
+                return ui
+                    .horizontal_wrapped(|ui| {
+                        if ui
+                            .add(ActionButton::primary("Open as ISO-8859-1"))
+                            .clicked()
+                        {
+                            file.open_latin1();
+                            self.editor.load_file(file);
+                            ui.ctx().request_repaint();
+                        }
+                        cancel(ui, "Close")
+                    })
+                    .inner;
+            }
             let original = self.entry.as_ref().map(|e| e.name.as_str());
             let (close, save) = self.editor.show(ui, available, original);
             if close {
@@ -213,7 +229,7 @@ impl Tool {
             }
             if save && let Some(tab) = tab {
                 let Some(text) = self.editor.encoded() else {
-                    self.error = Some("Use UTF-8 text up to 256 KiB and choose the line endings.");
+                    self.error = Some("Check the encoding, size and line endings before saving.");
                     return false;
                 };
                 let action = if let Some(name) = &self.editor.copy_name {
@@ -221,6 +237,7 @@ impl Tool {
                         parent: d.directory.clone(),
                         name: name.clone(),
                         text,
+                        encoding: self.editor.encoding,
                     }
                 } else if let Some(file) = &self.file {
                     FileAction::Save {

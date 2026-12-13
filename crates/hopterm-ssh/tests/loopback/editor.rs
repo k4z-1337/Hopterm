@@ -1,5 +1,5 @@
 use super::*;
-use hopterm_ssh::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES};
+use hopterm_ssh::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, TextEncoding};
 
 const APP: &str = "/srv/app";
 const NAME: &str = "New file λ.txt";
@@ -37,6 +37,7 @@ fn create(text: &str) -> FileAction {
         parent: APP.into(),
         name: NAME.into(),
         text: text.to_owned().into(),
+        encoding: TextEncoding::Utf8,
     }
 }
 
@@ -45,6 +46,52 @@ fn save(file: &FileSnapshot, text: &str) -> FileAction {
         file: file.clone(),
         text: text.to_owned().into(),
     }
+}
+
+#[test]
+#[ignore = "requires a disposable local AsyncSSH server"]
+fn encoded_editor_preserves_wire_format_and_checks_original_bytes() {
+    use TextEncoding::*;
+    let server = Server::with_fault(false, "editor,short-read").0;
+    let session = server.pinned(false);
+    for (i, encoding) in [Utf8Bom, Utf16Le, Utf16Be, Latin1].into_iter().enumerate() {
+        let name = format!("encoded-{i}.txt");
+        let before = "café 1\r\n";
+        let after = "café 2\r\n";
+        tool(
+            &session,
+            FileAction::Create {
+                parent: APP.into(),
+                name: name.clone(),
+                text: before.to_owned().into(),
+                encoding,
+            },
+        )
+        .unwrap();
+        let mut file = inspect(&session, &name, true);
+        assert_eq!(file.encoding(), Some(encoding));
+        if encoding == Latin1 {
+            assert!(file.text().is_none());
+            assert!(tool(&session, save(&file, "not confirmed")).is_err());
+            file.open_latin1();
+            assert!(tool(&session, save(&file, "price €")).is_err());
+        }
+        assert_eq!(file.text(), Some(before));
+        tool(&session, save(&file, after)).unwrap();
+        assert!(tool(&session, save(&file, "stale")).is_err());
+        let mut reopened = inspect(&session, &name, true);
+        assert_eq!(reopened.encoding(), Some(encoding));
+        if encoding == Latin1 {
+            reopened.open_latin1();
+        }
+        assert_eq!(reopened.text(), Some(after));
+        assert_eq!(reopened.permissions(), file.permissions());
+    }
+    assert!(
+        list(&session, APP)
+            .iter()
+            .all(|s| !s.starts_with(".hopterm-"))
+    );
 }
 
 #[test]

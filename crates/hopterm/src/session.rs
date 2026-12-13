@@ -71,6 +71,7 @@ impl Job {
 pub struct Files {
     pub explorer: Option<Explorer>,
     pub entries: Vec<Entry>,
+    pub listing_revision: u64,
     pub path: String,
     pub edit: String,
     pub search: String,
@@ -140,7 +141,9 @@ pub struct Tab {
     pub samples: VecDeque<Metrics>,
     pub resources: crate::metrics::Selection,
     pub seen: Option<Instant>,
+    /// User preference for this tab, independent of which pane owns the strip.
     pub monitor: bool,
+    pub monitor_started: Option<Instant>,
     pub start_folder: Option<PathBuf>,
     pub program: Option<crate::clients::Program>,
     pub shell_id: Option<Uuid>,
@@ -180,6 +183,7 @@ impl Tab {
             resources: Default::default(),
             seen: None,
             monitor: false,
+            monitor_started: None,
             start_folder: None,
             program: None,
             shell_id: None,
@@ -274,7 +278,9 @@ impl Tab {
             known_fingerprint: key.clone(),
             cols: 100,
             rows: 32,
-            monitor: a.monitor,
+            // A background connection must never start a probe. The desktop
+            // requests one once the shell is live and owns the resource strip.
+            monitor: false,
             shell_integration: a.bash,
         };
         if let Some(ssh::PersistentShell::Create(token) | ssh::PersistentShell::Attach(token)) =
@@ -421,6 +427,7 @@ impl Tab {
         f.path = path.clone();
         f.edit = path;
         f.entries = entries;
+        f.listing_revision = f.listing_revision.wrapping_add(1);
         f.error = None;
     }
     pub fn transfer(&mut self, direction: Direction, local: PathBuf, remote: String) -> u64 {
@@ -632,13 +639,7 @@ impl Tab {
                 self.files.listing = None;
             }
             Event::Tunnel { id, state } => self.tunnels.event(id, state),
-            Event::Metrics(m) => {
-                if self.samples.len() >= 60 {
-                    self.samples.pop_front();
-                }
-                self.samples.push_back(m);
-                self.seen = Some(Instant::now());
-            }
+            Event::Metrics(m) => self.record_metrics(m),
             Event::Transfer {
                 id,
                 bytes,

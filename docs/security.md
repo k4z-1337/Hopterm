@@ -1,6 +1,6 @@
 # Security and stability
 
-**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.2.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
+**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.3.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
 
 Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seconds or a backwards clock jump between frames before applying an unlock. This fallback can trigger during a long native dialog. After idle expiry or a long pause it closes backup previews. An already approved server write may still finish. Check history before retrying. [Upload recovery](transfers.md#resume-an-upload) stores local and remote file paths outside the vault.
 
@@ -8,7 +8,7 @@ Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seco
 
 Double-click a host. **Unlock vault** means a login is present and HopTerm needs your master passphrase. **SSH password** means there is no usable password for that account and destination. To store one, check **Save connection profile**, select **Vault**, and choose **Connect & save**. Keep the vault unlocked until confirmation appears. A rejected password cannot replace a working one.
 
-Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.2.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
+Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.3.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
 
 ## SSH key exchange
 
@@ -34,6 +34,22 @@ An [Ed25519 verification key](../crates/hopterm/src/updates/public-key.b64) ship
 
 The master password is optional. Switching modes must never unlock existing records. Moving them requires the current master password and explicit approval. Use a long, unique passphrase. The vault requires at least 8 characters, counted as Unicode scalar values, with at least one non-whitespace character and a maximum of 1,024 UTF-8 bytes. Enter it exactly as created.
 
+### When to unlock
+
+Under **Settings → Master key**, choose a policy for this device. The selection persists locally. The unlocked key never survives a restart. Active SSH sessions stay connected when the vault locks.
+
+| Option | When HopTerm asks again |
+| --- | --- |
+| **On app switch** (default) | After switching away, five idle minutes or a long interruption. |
+| **5 min idle** | After five idle minutes or a long interruption. Switching apps alone keeps the vault open. |
+| **Once per session** | After **Lock vault** or quitting. Switching apps and long periods of inactivity do not lock the vault. Use on a private device and lock manually before stepping away. |
+
+### Use no master password
+
+For a new login, choose **Password → System keychain → Connect & save**. To avoid saving a password entirely, select **Ask each time**. If you already have a vault, choose **Settings → Master key → No master password…**. Enter your current master password and confirm. HopTerm moves protected logins to new OS keychain entries, reads each one back, then switches the local workspace in a single save. If the operation fails, the original vault stays in place. The OS may request permission. Anyone able to use your unlocked OS account may be able to use those logins.
+
+This does not remove encryption from database snapshots or backups. Creating a new master key later does not automatically move existing keychain entries into the vault. Choose **Vault** when saving an individual replacement login.
+
 ## SSH sign-in and jump hosts
 
 - **SSH agent.** With one OpenSSH identity, HopTerm uses it directly. With several, compare the algorithm, fingerprint and comment and select a key. HopTerm offers only that identity. Verify the fingerprint independently of the comment. The chooser accepts up to 128 identities. The agent stays local.
@@ -58,7 +74,7 @@ The desktop keeps hostnames, usernames, selected key paths, preferences and loca
 
 - **Key storage.** [OS randomness](https://docs.rs/getrandom/latest/getrandom/) supplies a 256-bit vault key, a 128-bit vault ID and a separate 128-bit salt. [Argon2id v19](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) derives a wrapping key with 64 MiB of memory, three passes and four lanes. The 108-byte v1 header fixes those costs and contains the wrapped vault key.
 - **Password records.** [XChaCha20-Poly1305](https://docs.rs/chacha20poly1305/latest/chacha20poly1305/) uses a fresh 24-byte nonce and a 16-byte authentication tag for every encryption. Each password is bound to the format, credential type, vault, record, host, port, username and verified host-key fingerprint. The SSH handshake [checks the host key](https://www.rfc-editor.org/rfc/rfc4251.html#section-4.1) before authentication. Compare first-use fingerprints over an independent channel. A changed identity blocks reuse.
-- **Locking.** By default the app locks the vault on loss of window focus or after five minutes without input. Clear **Settings → Lock vault when switching apps** to keep an unlocked vault available while switching windows. Idle, explicit and interruption locks still apply. The vault library discards its unwrapped key on an explicit lock and enforces the idle limit on access. It also accepts screen-lock and suspend events. Until native OS event delivery is verified, lock manually before leaving your machine. [Zeroizing buffers](https://docs.rs/zeroize/latest/zeroize/) reduce exposure in memory. An attacker controlling an unlocked device can still access secrets.
+- **Locking.** The vault holds its unwrapped key in memory. Manual locking clears that key. The library also accepts screen-lock and suspend events. Native delivery of those events has not been verified on every platform. Lock manually before leaving your machine. [Zeroizing buffers](https://docs.rs/zeroize/latest/zeroize/) reduce exposure in memory.
 - **Rotation and loss.** Changing the passphrase rewraps the same key. Someone with an old header and its old passphrase can still recover that key. Rotate affected SSH passwords after suspected exposure. A forgotten master password has no reset. Only passwords previously selected for an independent [encrypted backup](backup.md) can be restored into a fresh store. A recovery code cannot unlock the original vault.
 
 ## Automation boundary

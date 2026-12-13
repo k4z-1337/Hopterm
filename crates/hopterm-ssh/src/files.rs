@@ -24,7 +24,7 @@ use tokio::{
 
 mod copy;
 mod editor;
-pub use editor::{FileAction, FileReply, FileRequest, FileSnapshot, MAX_TEXT_BYTES};
+pub use editor::{FileAction, FileReply, FileRequest, FileSnapshot, MAX_TEXT_BYTES, TextEncoding};
 mod relay;
 pub use relay::{Relay, copy_between};
 const MAX_ITEMS: usize = 50_000;

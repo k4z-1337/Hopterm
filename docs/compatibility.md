@@ -1,18 +1,18 @@
-# HopTerm Desktop 1.2.0
+# HopTerm Desktop 1.3.0
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.2.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.3.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.3.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.2.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.2.0-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.2.0-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.3.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.3.0-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.3.0-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 
@@ -30,7 +30,7 @@ If you disconnected sync on a release candidate and now see **Review**, open **T
 
 ## Automatic updates
 
-Install 1.2.0 or later once. HopTerm checks GitHub Releases in the background for a newer stable version, normally once a day. **Help → Check for updates** checks on demand. Click the update notice in the menu bar for the changelog and installation status. **Help → What’s new** shows the current version’s notes offline.
+Automatic updates are available from 1.2.0 onward. HopTerm checks GitHub Releases in the background for a newer stable version, normally once a day. **Help → Check for updates** checks on demand. Click the update notice in the menu bar for the changelog and installation status. **Help → What’s new** shows the current version’s notes offline.
 
 A verified download waits for your normal quit. HopTerm never closes a session to update. Quit after transfers finish and relaunch to see the new version. Turning off **Settings → Automatically update from GitHub** cancels a pending upgrade and stops automatic network requests. You can still check manually. That setting stays on this device.
 
@@ -44,6 +44,12 @@ A verified download waits for your normal quit. HopTerm never closes a session t
 Read-only, customized and unsupported layouts may require a manual upgrade. HopTerm never asks for administrator privileges to replace files. It checks a [signed manifest](security.md#update-verification) before installation. A newly published release may appear before its signature is ready. If verification fails, check again later. For the latest bundled guides and screenshots, use a fresh archive or the online documentation.
 
 If Windows loses power during replacement, keep any `.hopterm-previous` folder until you have a working copy. If HopTerm fails to open, reinstall a verified setup or extract the complete verified portable ZIP to a fresh directory. Your workspace is stored separately.
+
+## Name a host
+
+In **Session → New SSH connection**, type a name such as “Build server” beside the connection details. Keep **Save connection profile** checked to reuse it. Choose **Save only** to save the profile without connecting, or connect to start a session. Leaving **Name** empty uses the host address.
+
+In **Hosts**, right-click a saved host or click its three-dot menu, choose **Rename host…**, type a new name and press Enter. Esc cancels. SSH and SFTP tabs for that profile update without reconnecting. Names are searchable labels. The address, login, jump host and trusted server fingerprint remain unchanged. Hover over a saved host to check its real endpoint.
 
 ## Open in HopTerm
 

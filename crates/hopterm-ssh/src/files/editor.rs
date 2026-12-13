@@ -7,11 +7,14 @@ use super::{
 use russh_sftp::protocol::{OpenFlags, SftpHandle};
 use std::sync::{Arc, Weak, mpsc};
 use zeroize::Zeroizing;
+mod encoding;
+use encoding::Document;
+pub use encoding::TextEncoding;
 
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 const CHANGED: &str = "The server item changed. Refresh and review it again.";
 const CONFLICT: &str = "The original changed on the server. Save your edits as a new file.";
-const UNSUPPORTED: &str = "Choose a UTF-8 text file up to 256 KiB without NUL bytes.";
+const UNSUPPORTED: &str = "Choose a text file up to 256 KiB without binary or control characters.";
 const WINDOWS_MODE: &str =
     "Windows OpenSSH reports inconsistent permissions. Server changes are disabled for this item.";
 const STAGE: &str = "Cannot verify a private working folder or preserve ownership and permissions.";
@@ -22,13 +25,22 @@ pub struct FileSnapshot {
     owner: Weak<Shared>,
     path: String,
     attrs: FileAttributes,
-    original: Option<Arc<Zeroizing<String>>>,
+    original: Option<Arc<Document>>,
     preview_only: bool,
 }
 
 impl FileSnapshot {
     pub fn text(&self) -> Option<&str> {
-        self.original.as_ref().map(|s| s.as_str())
+        self.original.as_ref()?.text.as_ref().map(|s| s.as_str())
+    }
+    pub fn encoding(&self) -> Option<TextEncoding> {
+        self.original.as_ref().map(|doc| doc.encoding)
+    }
+    /// Only called after the user explicitly selects this legacy encoding.
+    pub fn open_latin1(&mut self) {
+        if let Some(doc) = self.original.as_mut() {
+            Arc::make_mut(doc).open_latin1();
+        }
     }
     pub fn preview_only(&self) -> bool {
         self.preview_only
@@ -130,6 +142,7 @@ pub enum FileAction {
         parent: String,
         name: String,
         text: Zeroizing<String>,
+        encoding: TextEncoding,
     },
     Permissions {
         file: FileSnapshot,
@@ -185,8 +198,8 @@ impl FileAction {
                     return Err(CHANGED);
                 }
                 let (original, preview_only) = if read_text {
-                    let (text, preview) = read(sftp, &path, &attrs, windows).await?;
-                    (Some(Arc::new(text)), preview)
+                    let (bytes, preview) = read(sftp, &path, &attrs, windows).await?;
+                    (Some(Arc::new(Document::inspect(bytes)?)), preview)
                 } else {
                     (None, false)
                 };
@@ -209,11 +222,18 @@ impl FileAction {
                 {
                     return Err("Choose Save a copy for read-only files or special permissions.");
                 }
-                save(sftp, &file.path, &text, Some(&file), windows).await?;
+                let bytes = file.encoding().ok_or(UNSUPPORTED)?.encode(&text)?;
+                save(sftp, &file.path, &bytes, Some(&file), windows).await?;
             }
-            Self::Create { parent, name, text } => {
+            Self::Create {
+                parent,
+                name,
+                text,
+                encoding,
+            } => {
                 let path = child(&parent, &name)?;
-                save(sftp, &path, &text, None, windows).await?;
+                let bytes = encoding.encode(&text)?;
+                save(sftp, &path, &bytes, None, windows).await?;
             }
             Self::Permissions { file, mode } => {
                 file.validate(shared)?;
@@ -292,7 +312,7 @@ async fn read(
     path: &str,
     before: &FileAttributes,
     windows: bool,
-) -> Outcome<(Zeroizing<String>, bool)> {
+) -> Outcome<(Zeroizing<Vec<u8>>, bool)> {
     if !before.is_regular() || !before.size.is_some_and(|n| n <= MAX_TEXT_BYTES as u64) {
         return Err(UNSUPPORTED);
     }
@@ -304,24 +324,24 @@ async fn read(
     let result = async {
         let initial = opened(sftp, &h).await?;
         let preview = preview_handle(before, &initial, windows)?;
-        let text = read_handle(sftp, &h, before.size.ok_or(CHANGED)? as usize).await?;
+        let bytes = read_handle(sftp, &h, before.size.ok_or(CHANGED)? as usize).await?;
         if !same_file(&initial, &opened(sftp, &h).await?) {
             return Err(CHANGED);
         }
-        Ok((text, preview))
+        Ok((bytes, preview))
     }
     .await;
     let closed = sftp.close(h).await;
-    let text = result?;
+    let bytes = result?;
     closed.map_err(sftp_error)?;
     verify_parent(sftp, parent_for_change(path)?).await?;
     if !same_file(before, &stat(sftp, path).await?) {
         return Err(CHANGED);
     }
-    Ok(text)
+    Ok(bytes)
 }
 
-async fn read_handle(sftp: &Sftp, h: &SftpHandle, len: usize) -> Outcome<Zeroizing<String>> {
+async fn read_handle(sftp: &Sftp, h: &SftpHandle, len: usize) -> Outcome<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(len));
     while bytes.len() < len {
         let want = (len - bytes.len()).min(32 * 1024);
@@ -332,16 +352,9 @@ async fn read_handle(sftp: &Sftp, h: &SftpHandle, len: usize) -> Outcome<Zeroizi
         if part.data.is_empty() || part.data.len() > want {
             return Err(CHANGED);
         }
-        if part.data.contains(&0) {
-            return Err(UNSUPPORTED);
-        }
         bytes.extend_from_slice(&part.data);
     }
-    Ok(Zeroizing::new(
-        std::str::from_utf8(&bytes)
-            .map_err(|_| UNSUPPORTED)?
-            .to_owned(),
-    ))
+    Ok(bytes)
 }
 
 async fn folder_ok(sftp: &Sftp, path: &str, expected: &FileAttributes) -> Outcome<()> {
@@ -356,11 +369,11 @@ async fn folder_ok(sftp: &Sftp, path: &str, expected: &FileAttributes) -> Outcom
 async fn save(
     sftp: &Sftp,
     path: &str,
-    text: &str,
+    bytes: &[u8],
     original: Option<&FileSnapshot>,
     windows: bool,
 ) -> Outcome<()> {
-    if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+    if bytes.len() > MAX_TEXT_BYTES {
         return Err(UNSUPPORTED);
     }
     let parent = parent_for_change(path)?;
@@ -423,12 +436,12 @@ async fn save(
             {
                 return Err(STAGE);
             }
-            for (index, chunk) in text.as_bytes().chunks(32 * 1024).enumerate() {
+            for (index, chunk) in bytes.chunks(32 * 1024).enumerate() {
                 sftp.write(h.clone(), (index * 32 * 1024) as u64, chunk.to_vec())
                     .await
                     .map_err(sftp_error)?;
             }
-            if read_handle(sftp, &h, text.len()).await?.as_str() != text {
+            if read_handle(sftp, &h, bytes.len()).await?.as_slice() != bytes {
                 return Err("Could not verify the staged text.");
             }
             if let Some(file) = original {
@@ -454,7 +467,7 @@ async fn save(
         owned = Some(stage_attrs.clone());
         let initial = written?;
         closed.map_err(sftp_error)?;
-        if handle.size != Some(text.len() as u64)
+        if handle.size != Some(bytes.len() as u64)
             || !same_owner_and_mode(&handle, original.map_or(&initial, |f| &f.attrs))
         {
             return Err(STAGE);
@@ -471,7 +484,7 @@ async fn save(
             let (current, _) = read(sftp, path, &file.attrs, false)
                 .await
                 .map_err(|_| CONFLICT)?;
-            if Some(current.as_str()) != file.text() {
+            if current.as_slice() != file.original.as_ref().ok_or(CONFLICT)?.bytes.as_slice() {
                 return Err(CONFLICT);
             }
             sftp.posix_rename(&stage[..], path)

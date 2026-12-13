@@ -358,10 +358,40 @@ impl App {
         }
         self.unlocked = false;
     }
+    fn set_vault_lock(&mut self, policy: VaultLock) -> Result<()> {
+        let previous = self.work.vault_lock();
+        self.work.set_vault_lock(policy);
+        if let Err(e) = self.persist() {
+            self.work.set_vault_lock(previous);
+            return Err(e);
+        }
+        if let Some(v) = self.vault.as_mut() {
+            v.set_idle_lock(policy != VaultLock::Session);
+            self.unlocked = v.is_unlocked();
+        }
+        self.last_activity = Instant::now();
+        Ok(())
+    }
+
     fn save_profile(&mut self, profile: Profile) -> Result<()> {
         let store = self.store.as_ref().ok_or("Workspace unavailable")?;
+        let id = profile.id;
         if let Some(warning) = store.save_profile(&mut self.work, profile)? {
             self.tell(warning);
+        }
+        // Refresh only the visible alias after a successful commit. A tab
+        // can outlive an edit to its address or a change in credentials.
+        if let Some(saved) = self.work.hosts.iter().find(|p| p.id == id) {
+            for tab in &mut self.tabs {
+                if let Some(current) = tab.profile.as_mut().filter(|p| p.same_route(saved)) {
+                    current.address.name.clone_from(&saved.address.name);
+                    tab.name = if tab.files_only {
+                        format!("SFTP · {}", saved.address.name)
+                    } else {
+                        saved.address.name.clone()
+                    };
+                }
+            }
         }
         Ok(())
     }
@@ -664,13 +694,15 @@ impl App {
             .map_or(true, |d| d >= Duration::from_secs(15));
         let idle = self.last_activity.elapsed() >= hopterm_vault::IDLE_LIMIT;
         if !focused || interrupted || idle {
-            if interrupted || idle || !self.work.keep_vault_on_switch {
+            let policy = self.work.vault_lock();
+            if policy == VaultLock::Switch || (policy == VaultLock::Idle && (interrupted || idle)) {
                 self.lock();
             }
             match &mut self.dialog {
                 Some(Dialog::SignIn(login)) => login.clear(),
                 Some(Dialog::Generate(form)) => form.clear(),
                 Some(Dialog::Master(master)) => master.cancel_unlock(),
+                Some(Dialog::NoMaster(form)) => form.clear(idle || interrupted),
                 Some(Dialog::Editor(editor)) if idle || interrupted => {
                     editor.pass = Secret::default()
                 }
@@ -686,7 +718,8 @@ impl App {
             if self.unlocked
                 && let Some(v) = &mut self.vault
             {
-                v.on_event(Event::UserActivity)
+                v.on_event(Event::UserActivity);
+                self.unlocked = v.is_unlocked();
             }
         }
     }
@@ -831,6 +864,7 @@ impl eframe::App for App {
         if !ctx.input(|i| i.viewport().close_requested()) {
             self.poll_launches(ctx);
         }
+        self.sync_monitoring(ctx);
         self.remember_layout(
             ctx,
             self.quit || ctx.input(|i| i.viewport().close_requested()),

@@ -1,14 +1,14 @@
 # HopTerm roadmap
 
-[Desktop 1.2.0](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-120) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
+[Desktop 1.3.0](https://github.com/mclol0/Hopterm/releases/tag/v1.3.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-130) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
 
 ## Planned improvements
 
-These goals have no assigned release dates.
+The three previously planned improvements shipped in 1.3.0. Remaining compatibility checks and unscheduled features are listed below.
 
-- [ ] **Remote editor** — Support additional text encodings. Preserve the original encoding and line endings when saving, and report characters that cannot be represented before writing to the server.
-- [ ] **Folder comparison** — Keep large listings responsive while filtering and reviewing differences. Preserve selections when it is safe to do so and make changes to the source or destination visible before copying.
-- [ ] **Live resources** — Reduce monitoring traffic from hidden sessions. Check how quickly graphs resume when switching tabs and keep the manual pause control independent of visibility.
+- [x] **Remote editor** — [Edit UTF-8, UTF-16 or ISO-8859-1](transfers.md#edit-remote-text). Preserve the detected encoding and line ending convention, and block characters the selected encoding cannot represent.
+- [x] **Folder comparison** — [Filter large comparisons](transfers.md#compare-two-remote-folders) incrementally, keep valid selections and review updated metadata before copying.
+- [x] **Live resources** — [Pause monitoring on hidden tabs](resources.md), resume promptly on focus and preserve manual pauses.
 
 ## Compatibility and release checks
 
@@ -18,7 +18,7 @@ These goals have no assigned release dates.
 - [ ] **Terminal tools** — Check [reviewed broadcasts](terminal.md#send-a-command-to-several-tabs) in mixed local and SSH layouts, including tabs that reconnect during review.
 - [ ] **Installed clients** — Test serial, Mosh, RDP, VNC and X11 with the [supported external programs](compatibility.md#shells-and-installed-clients) on each applicable OS.
 - [ ] **Credentials and restore** — Test all [three password choices](security.md#choose-how-to-sign-in) through screen lock, suspend, idle expiry, changed host keys and failed writes. Verify encrypted recovery on a clean computer and obtain an independent security review.
-- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.2.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
+- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.3.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
 
 ## Unscheduled features
 

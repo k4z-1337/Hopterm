@@ -47,6 +47,7 @@ while read -r request; do
     echo END
 done'"#;
 const DEADLINE: Duration = Duration::from_secs(6);
+const PERIOD: Duration = Duration::from_secs(2);
 const OFFLINE: &str = "Live resources unavailable on this host";
 
 pub(crate) struct Sampler {
@@ -89,13 +90,20 @@ impl Sampler {
         let transport = self.transport.clone();
         let events = self.events.clone();
         let network = self.network;
+        let started = Instant::now();
         tokio::spawn(async move {
+            // A quick tab change can cancel this task before its first poll.
+            // Once an open is on the wire, receive its reply so a cancelled
+            // channel can be closed without ever starting the remote probe.
+            if !matches!(stopped.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                return;
+            }
             let opened = timeout(DEADLINE, transport.channel_open_session()).await;
             let result = if let Ok(Ok(mut channel)) = opened {
                 let status = tokio::select! {
                     biased;
                     _=&mut stopped=>Ok(()),
-                    result=collect(&mut channel,&events, network)=>result,
+                    result=collect(&mut channel, &events, network, started)=>result,
                 };
                 let _ = channel.eof().await;
                 let _ = channel.close().await;
@@ -114,17 +122,23 @@ impl Sampler {
     }
 }
 
-async fn collect(channel: &mut Stream, events: &Events, network: bool) -> Outcome<()> {
+async fn collect(
+    channel: &mut Stream,
+    events: &Events,
+    network: bool,
+    collector_started: Instant,
+) -> Outcome<()> {
     channel.exec(true, PROBE).await.map_err(|_| OFFLINE)?;
     timeout(DEADLINE, connection::accepted(channel))
         .await
         .map_err(|_| OFFLINE)??;
-    let mut every = time::interval(Duration::from_secs(2));
+    // Fetch a fresh baseline immediately on every resume, before waiting for
+    // the next interval. Never compute rates across a hidden or paused period.
+    let mut every = time::interval_at(time::Instant::now() + PERIOD, PERIOD);
     every.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut history = History::default();
     let mut index = 0u8;
     loop {
-        every.tick().await;
         let disk = index == 0;
         let started = Instant::now();
         let raw = timeout(DEADLINE, sample(channel, disk, network))
@@ -132,10 +146,12 @@ async fn collect(channel: &mut Stream, events: &Events, network: bool) -> Outcom
             .map_err(|_| OFFLINE)??;
         let received = Instant::now();
         let mut reading = history.parse(&raw, disk).ok_or(OFFLINE)?;
+        reading.collector_started = Some(collector_started);
         reading.sampled_at = Some(received);
         reading.response_ms = Some(received.duration_since(started).as_millis() as u64);
         events.send(Event::Metrics(reading)).map_err(|_| OFFLINE)?;
         index = (index + 1) % 15;
+        every.tick().await;
     }
 }
 

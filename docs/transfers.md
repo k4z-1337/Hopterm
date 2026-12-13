@@ -18,9 +18,10 @@ Staging requires free disk space and writes a temporary plaintext copy on your c
 
 ## Edit remote text
 
-Select one UTF-8 file up to 256 KiB and press **F4**, or right-click **Edit text…**. **Shift+F4** creates a new file in the current server folder. The editor keeps the draft in memory. It shows the SSH account, tab and full path. Use Ctrl on Windows and Linux, or ⌘ on macOS.
+Select one text file up to 256 KiB and press **F4**, or right-click **Edit text…**. **Shift+F4** creates a new file in the current server folder. The editor keeps the draft in memory. It shows the SSH account, tab and full path. Use Ctrl on Windows and Linux, or ⌘ on macOS.
 
 - **Ctrl+F** opens case-sensitive find and replace. Press Enter or **F3** to find the next occurrence. **Replace all** edits the draft. The server sees changes only after you save.
+- **Encoding** is detected for UTF-8 with or without a byte order mark and UTF-16 LE or BE with a byte order mark. For eligible legacy text, explicitly choose ISO-8859-1. Saving in place preserves the encoding and byte order mark. Choose another encoding for a new file or a copy. If a character cannot be represented, the editor blocks the write. The 256 KiB limit applies to encoded bytes.
 - **LF**, **CRLF** and **CR** select line endings. The editor detects the original convention. If the file mixes endings, choose one explicitly. Save size includes the resulting line endings.
 - **Ctrl+S** saves in place. **Save a copy…** creates a sibling under a different name. **Close** asks before discarding unsaved edits. Copy the text elsewhere before closing if the session disconnects.
 - Right-click **Copy path** to copy the absolute server path as text. **Copy file** still stages a local copy for a file manager.
@@ -41,7 +42,8 @@ Right-click **Delete…** or press **Delete**. Check the account, tab and path b
 
 1. Navigate to the two folders in separate trusted SSH tabs. Focus the sending tab and click the **Name / Size** header → **Compare folders…** or press **Ctrl+Shift+M** (⌘+Shift+M on Mac).
 2. Select the target tab. **Refresh both** requests new listings. The comparison covers the immediate entries, using exact names, file types, sizes and modification times. Files marked **Same metadata** may still contain different bytes. Turn on **Show matches** or **Hidden** as needed.
-3. Select source files absent from the target. **Select missing** checks up to 64 visible candidates. Changing the filter or target clears the selection. **Review copy** opens the existing copy dialog. Verify the account and destination before confirming.
+3. Select source files absent from the target. **Select missing** checks up to 64 visible candidates. Large comparisons and filters run in batches. Filters preserve checked rows. Reveal hidden selections before copying or clear the selection. Changing the destination resets the review.
+4. **Review copy** refreshes both pinned folders. Check the change counts and underlined values. Selections survive only while the source metadata is unchanged and the target name is free. Verify the account and destination in the final dialog before confirming.
 
 This comparison does not merge directory trees, overwrite files with the same name or remove extra files.
 

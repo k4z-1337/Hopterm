@@ -143,6 +143,7 @@ jobs:
             exit 1
           }
           cargo +stable test --locked -p hopterm recovery_tests -- --ignored
+          cargo +stable test --locked -p hopterm hidden_monitor_sends_no_requests -- --ignored
           cargo +stable test --locked -p hopterm editor_saves_through_the_modal -- --ignored
           cargo +stable test --locked -p hopterm saved_login_survives -- --ignored
           cargo +stable test --locked -p hopterm productivity:: -- --ignored

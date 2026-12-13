@@ -1,4 +1,4 @@
-use super::{MAX_TEXT_BYTES, cancel, relay};
+use super::{FileSnapshot, MAX_TEXT_BYTES, TextEncoding, cancel, relay};
 use crate::{model::Secret, style::*};
 use egui::{
     text::{CCursor, CCursorRange},
@@ -31,9 +31,21 @@ fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+fn encoding_name(encoding: TextEncoding) -> &'static str {
+    match encoding {
+        TextEncoding::Utf8 => "UTF-8",
+        TextEncoding::Utf8Bom => "UTF-8 BOM",
+        TextEncoding::Utf16Le => "UTF-16 LE BOM",
+        TextEncoding::Utf16Be => "UTF-16 BE BOM",
+        TextEncoding::Latin1 => "ISO-8859-1",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     text: Secret,
+    pub(super) encoding: TextEncoding,
+    original_encoding: TextEncoding,
     ending: Endings,
     dirty: bool,
     discard: bool,
@@ -52,6 +64,15 @@ fn id(s: &str) -> Id {
 }
 
 impl Editor {
+    pub(super) fn load_file(&mut self, file: &FileSnapshot) {
+        if let (Some(text), Some(encoding)) = (file.text(), file.encoding()) {
+            self.load(text);
+            self.encoding = encoding;
+            self.original_encoding = encoding;
+            self.preview_only = file.preview_only();
+        }
+    }
+
     pub(super) fn load(&mut self, text: &str) {
         self.ending = endings(text);
         self.text = Secret::new(normalize(text));
@@ -64,19 +85,22 @@ impl Editor {
         }
     }
 
-    fn length(&self) -> usize {
-        self.text.len()
-            + if self.ending == Endings::CrLf {
-                self.text.matches('\n').count()
-            } else {
-                0
-            }
+    fn length(&self) -> Result<usize, &'static str> {
+        self.encoding
+            .encoded_len(&self.text, self.ending == Endings::CrLf)
+    }
+
+    fn buffer_limit(&self) -> usize {
+        // UTF-16 and Latin-1 can take more space in egui's UTF-8 buffer
+        // than they occupy on the server. The actual wire limit stays fixed.
+        match self.encoding {
+            TextEncoding::Utf8 | TextEncoding::Utf8Bom => MAX_TEXT_BYTES,
+            _ => MAX_TEXT_BYTES * 2,
+        }
     }
 
     pub(super) fn encoded(&self) -> Option<Secret> {
-        if self.length() > MAX_TEXT_BYTES || self.text.contains('\0') {
-            return None;
-        }
+        self.length().ok()?;
         Some(Secret::new(match self.ending {
             Endings::Lf => self.text.to_string(),
             Endings::CrLf => self.text.replace('\n', "\r\n"),
@@ -116,10 +140,17 @@ impl Editor {
             .len()
             .saturating_sub(query.len())
             .saturating_mul(count);
-        if self.text.len().saturating_add(extra) > MAX_TEXT_BYTES {
+        if self.text.len().saturating_add(extra) > self.buffer_limit() {
             return "Result exceeds 256 KiB.";
         }
-        self.text = Secret::new(self.text.replace(query, &self.replacement));
+        let changed = Secret::new(self.text.replace(query, &self.replacement));
+        if let Err(error) = self
+            .encoding
+            .encoded_len(&changed, self.ending == Endings::CrLf)
+        {
+            return error;
+        }
+        self.text = changed;
         self.offset = 0;
         self.dirty = true;
         "Replaced all matches."
@@ -199,7 +230,12 @@ impl Editor {
                     if text.len() <= 2 * MAX_TEXT_BYTES && text.contains('\r') {
                         *text = normalize(text);
                     }
-                    if text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+                    // Keep unrepresentable characters visible so the user
+                    // can correct them or choose UTF-8 for a new copy.
+                    if text.len() > self.buffer_limit()
+                        || text.contains('\0')
+                        || text.chars().count() > MAX_TEXT_BYTES
+                    {
                         self.paste_rejected = true;
                         return false;
                     }
@@ -263,7 +299,7 @@ impl Editor {
     ) -> (bool, bool) {
         let find = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F));
         let mut save = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
-        let escaped = ui.input(|i| i.key_pressed(Key::Escape));
+        let escaped = !Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape));
         if find {
             self.searching = true;
             ui.memory_mut(|m| m.request_focus(id("query")));
@@ -301,7 +337,28 @@ impl Editor {
                 }
             }
             ui.separator();
-            ui.weak("UTF-8");
+            if self.copy_name.is_some() && !self.preview_only {
+                ComboBox::from_id_salt("new-file-encoding")
+                    .selected_text(encoding_name(self.encoding))
+                    .width(135.)
+                    .show_ui(ui, |ui| {
+                        use TextEncoding::*;
+                        for encoding in [Utf8, Utf8Bom, Utf16Le, Utf16Be, Latin1] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.encoding,
+                                    encoding,
+                                    encoding_name(encoding),
+                                )
+                                .changed()
+                            {
+                                self.paste_rejected = false;
+                            }
+                        }
+                    });
+            } else {
+                ui.weak(encoding_name(self.encoding));
+            }
             if self.preview_only {
                 ui.colored_label(accent(ui), "Read only");
                 return;
@@ -320,11 +377,13 @@ impl Editor {
                     self.dirty = true;
                 }
             }
-            ui.weak(format!(
-                "{} lines   ·   {}",
-                self.text.matches('\n').count() + 1,
-                size(self.length() as u64)
-            ));
+            if let Ok(length) = self.length() {
+                ui.weak(format!(
+                    "{} lines   ·   {}",
+                    self.text.matches('\n').count() + 1,
+                    size(length as u64)
+                ));
+            }
             if self.dirty {
                 ui.colored_label(accent(ui), "Modified");
             }
@@ -351,17 +410,19 @@ impl Editor {
                 && Some(s.as_str()) != original
                 && !(s.starts_with(".hopterm-") && s.ends_with(".part"))
         });
-        let valid = self.length() <= MAX_TEXT_BYTES && !self.text.contains('\0');
+        let length = self.length();
         if self.paste_rejected {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "Paste skipped. Use text up to 256 KiB without NUL bytes.",
-            );
-        } else if !valid {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "Use text up to 256 KiB without NUL bytes.",
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Paste skipped. Use text up to 256 KiB without NUL bytes.",
+                );
+                if ui.add(ActionButton::new("Dismiss")).clicked() {
+                    self.paste_rejected = false;
+                }
+            });
+        } else if let Err(error) = length {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
         } else if self.ending == Endings::Mixed {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
@@ -393,7 +454,8 @@ impl Editor {
 
         let can_save = available
             && name_ok
-            && valid
+            && length.is_ok()
+            && !self.paste_rejected
             && self.ending != Endings::Mixed
             && (self.dirty || self.copy_name.is_some());
         ui.horizontal_wrapped(|ui| {
@@ -415,6 +477,8 @@ impl Editor {
                     }
                 } else if ui.add(ActionButton::new("Back to original")).clicked() {
                     self.copy_name = None;
+                    self.encoding = self.original_encoding;
+                    self.paste_rejected = false;
                     return (false, false);
                 }
             }

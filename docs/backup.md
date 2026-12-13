@@ -10,7 +10,7 @@ Local shells work offline. HopTerm checks [GitHub for updates](compatibility.md#
 
 1. Open **Tools → Sync & backups**. Choose **PostgreSQL**, **MySQL** or **MongoDB**. Enter your database hostname, port, username and password. The port follows the engine. Use a dedicated login and a host with a verified TLS certificate. HopTerm needs direct network access to that endpoint.
 2. Select **Connect**. HopTerm checks the default database `hopterm_sync` and creates it if missing and permitted. **Advanced** lets you change its name and set a separate encryption password. Passwords must contain a non-space character and fit within 1,024 UTF-8 bytes. You do not need Docker, an SSH session, a pairing token or a companion service.
-3. Review the destination. Choose **Include saved SSH passwords** to include all currently saved passwords and future changes. Leave it off for profiles and appearance only. **Remember database login** uses your system keychain. Clear it to connect only for this session.
+3. Review the destination. Choose **Include saved SSH passwords** to include all currently saved passwords and future changes. Leave it off for profiles and appearance only. **Remember database login** is on by default. It stores the database login and any separate snapshot encryption password in your system keychain, even if you use a local vault for SSH passwords. Clear it to connect only for this session.
 4. Choose **Start sync**. Look for **Synced** beside **Sync & backups**. Make a change to a saved host, then check that the revision number advances. Check **Sync now** before replacing the computer.
 
 ![Desktop database connection form](../design/sync.png)
@@ -19,7 +19,7 @@ Local shells work offline. HopTerm checks [GitHub for updates](compatibility.md#
 
 1. Install HopTerm and connect from **Sync & backups** before adding local profiles. Use the same server, port, database and login. A custom database name or MongoDB auth source must match the original. If you used a separate encryption password, enter it under **Advanced**. If you changed the database password, log in with the current one and enter the original encryption password separately.
 2. HopTerm decrypts the latest revision and shows its hosts and password count before writing anything to the new workspace. If you expected a restore and see **Start sync**, go back and check the endpoint, database name and permissions.
-3. Review the profile list. To import protected passwords into a fresh vault, set up and unlock a master key in Settings first. Otherwise, approved passwords go into this computer’s system keychain. Choose **Restore & sync**. The restored workspace is ready for automatic sync. Check host fingerprints independently and reselect any local private key files.
+3. Review the profiles and **Include saved SSH passwords**, which starts checked when the snapshot contains passwords. With no local vault, approved passwords go into the system keychain. For vault protection, set up and unlock a master key in Settings before restoring. A locked vault blocks password import. Choose **Restore & sync**. The restored workspace is ready for automatic sync. Check host fingerprints independently and reselect any local private key files.
 
 ![Review of a saved revision before restoring, using sample profiles](../design/sync-restore.png)
 

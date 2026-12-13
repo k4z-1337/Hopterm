@@ -119,7 +119,14 @@ impl Address {
         {
             return Err("Enter a username and a port from 1 to 65535.");
         }
-        for s in [&self.name, &self.group, &self.user] {
+        // A valid DNS address can exceed the custom label limit. A blank
+        // label uses that address and must remain valid after reopening.
+        let custom = if self.name == self.host {
+            ""
+        } else {
+            self.name.as_str()
+        };
+        for s in [custom, &self.group, &self.user] {
             if s.len() > 160
                 || s.contains(char::is_control)
                 || s.contains([
@@ -309,6 +316,8 @@ pub struct Workspace {
     // Local security preference. Never import it from sync or a backup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_vault_on_switch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_vault_idle: bool,
     // This local binding never goes into a portable snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_binding: Option<Uuid>,
@@ -317,7 +326,41 @@ pub struct Workspace {
     pub trust: BTreeMap<String, String>,
     pub header: Option<Vec<u8>>,
 }
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum VaultLock {
+    Switch,
+    Idle,
+    Session,
+}
+
+impl VaultLock {
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Switch => "Locks on app switch or after five idle minutes.",
+            Self::Idle => "Locks after five idle minutes. Switching apps keeps it open.",
+            Self::Session => {
+                "Stays unlocked until you lock it or quit. Use only on a private device."
+            }
+        }
+    }
+}
+
 impl Workspace {
+    // Keep the original on-switch preference readable. A missing or
+    // inconsistent session flag must never weaken the previous default.
+    pub fn vault_lock(&self) -> VaultLock {
+        match (self.keep_vault_on_switch, self.keep_vault_idle) {
+            (false, _) => VaultLock::Switch,
+            (true, false) => VaultLock::Idle,
+            (true, true) => VaultLock::Session,
+        }
+    }
+
+    pub fn set_vault_lock(&mut self, policy: VaultLock) {
+        self.keep_vault_on_switch = policy != VaultLock::Switch;
+        self.keep_vault_idle = policy == VaultLock::Session;
+    }
+
     fn validate(&self) -> io::Result<()> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid workspace data");
         if self.hosts.len() > MAX_PROFILES
@@ -658,6 +701,23 @@ mod tests {
         fs::write(d.path().join("workspace.json"), b"?").unwrap();
         assert!(Store::open(d.path()).is_err());
     }
+    #[test]
+    fn automatic_labels_allow_full_dns_names_but_validate_custom_input_before_trimming() {
+        let mut a = Address {
+            host: ["a".repeat(61), "b".repeat(61), "c".repeat(61)].join("."),
+            user: "test".into(),
+            port: 22,
+            ..Default::default()
+        };
+        a.normalize().unwrap();
+        assert_eq!(a.name, a.host);
+        a.normalize().unwrap();
+        for name in [" bad\n".into(), " ".repeat(161), "a\u{202e}b".into()] {
+            a.name = name;
+            assert!(a.normalize().is_err());
+        }
+    }
+
     #[test]
     fn normalize_rejects_host_syntax() {
         let mut a = Address {

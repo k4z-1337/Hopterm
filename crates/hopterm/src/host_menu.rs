@@ -9,6 +9,7 @@ pub(super) enum Action {
     Connect,
     Sftp,
     Edit,
+    Rename,
     Duplicate,
     CopyAddress,
     CopyUser,
@@ -37,6 +38,7 @@ fn entries(ui: &mut Ui, active: Option<u64>) -> Option<Action> {
         command(ui, "SSH tunnels…", "", "host", Tunnels(id));
     }
     rule(ui);
+    command(ui, "Rename host…", "", "right", Rename);
     command(ui, "Edit host…", "F2", "settings", Edit);
     command(ui, "Duplicate host…", "", "copy", Duplicate);
     command(ui, "Copy address", "", "copy", CopyAddress);
@@ -116,6 +118,11 @@ impl App {
                 let mut edit = Editor::new(profile.clone());
                 edit.files_only = true;
                 self.connect_or_unlock(edit);
+            }
+            Action::Rename => {
+                self.dialog = Some(Dialog::RenameHost(Box::new(
+                    crate::dialogs::RenameHost::new(profile),
+                )))
             }
             Action::Edit => {
                 self.dialog = Some(Dialog::Editor(Box::new(Editor::new(profile.clone()))))

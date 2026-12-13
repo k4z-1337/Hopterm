@@ -1,5 +1,7 @@
 //! A single docked monitor for the focused SSH tab.
 mod details;
+#[cfg(test)]
+mod visibility;
 use crate::{
     chrome::bold,
     session::{State, Tab},
@@ -8,11 +10,66 @@ use crate::{
 pub use details::Selection;
 use egui::{Color32 as C, *};
 use hopterm_ssh::{Command, Metrics};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 const HISTORY: Duration = Duration::from_secs(60);
 const STALE: Duration = Duration::from_secs(10);
 const PALETTE: [u32; 4] = [0x65f2ac, 0x73c1ff, 0xc1a1ff, 0xffca69];
+
+impl crate::App {
+    /// The compact strip still shows readings. In a split or grid only the
+    /// focused pane owns it. Unfocused windows can still be visible.
+    pub(super) fn sync_monitoring(&mut self, ctx: &Context) {
+        let visible = !self.quit
+            && ctx.input(|i| {
+                let view = i.viewport();
+                view.minimized != Some(true) && view.inner_rect.is_none_or(|r| r.is_positive())
+            });
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            tab.set_monitor_visible(visible && index == self.active);
+        }
+    }
+}
+
+impl Tab {
+    fn set_monitor_visible(&mut self, visible: bool) {
+        let enabled = visible && self.monitor && self.supports_monitor();
+        if enabled == self.monitor_started.is_some() {
+            return;
+        }
+        self.monitor_started = enabled.then(Instant::now);
+        self.seen = None;
+        self.send(Command::Monitor(enabled));
+    }
+
+    pub(super) fn record_metrics(&mut self, sample: Metrics) {
+        // A queued response may outlive a pause or a fast switch away and back.
+        let (Some(requested), Some(started), Some(at)) = (
+            self.monitor_started,
+            sample.collector_started,
+            sample.sampled_at,
+        ) else {
+            return;
+        };
+        if started < requested || at < started {
+            return;
+        }
+        if self.samples.len() >= 60 {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
+        self.seen = Some(at);
+    }
+
+    pub(super) fn fresh_metrics(&self) -> bool {
+        self.state == State::Live
+            && self.monitor
+            && self.seen.is_some_and(|at| at.elapsed() < STALE)
+    }
+}
 
 fn size(mut amount: f64, decimal: bool) -> String {
     let mut unit = "B";
@@ -330,7 +387,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) -> bool {
     let x = panel.left() + 21.;
     let age = t.seen.map(|i| i.elapsed());
     let live = t.state == State::Live;
-    let active = live && t.monitor && age.is_some_and(|a| a < STALE);
+    let active = t.fresh_metrics();
     if active && let Some(elapsed) = age {
         ui.ctx().request_repaint_after(STALE - elapsed);
     }
@@ -374,7 +431,6 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) -> bool {
     };
     if pause && live {
         t.monitor = !t.monitor;
-        t.send(Command::Monitor(t.monitor));
     }
     let mut details = button(
         ui,
@@ -505,7 +561,6 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn chart_uses_one_minute_of_real_observation_times() {

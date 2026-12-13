@@ -6,7 +6,8 @@ use crate::{
     model::Profile,
     session::{State, Tab},
 };
-use egui::{Context, Event, Key, Modifiers, RawInput};
+use egui::{Context, Event, Key, Modifiers, PointerButton, RawInput};
+use hopterm_ssh::TextEncoding;
 use std::{
     io::{BufRead, BufReader},
     path::Path,
@@ -23,10 +24,10 @@ impl Drop for Fixture {
     }
 }
 
-fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) {
+fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> egui::FullOutput {
     app.tabs[0].poll(ctx);
     assert!(app.tabs[0].state != State::Closed);
-    let _ = ctx.run(
+    ctx.run(
         RawInput {
             focused: true,
             screen_rect: Some(egui::Rect::from_min_size(
@@ -37,7 +38,40 @@ fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) {
             ..Default::default()
         },
         |ctx| app.dialogs(ctx),
-    );
+    )
+}
+
+fn click(ctx: &Context, app: &mut App, label: &str) {
+    // The centered modal may need several passes to settle after switching tools.
+    for _ in 0..4 {
+        frame(ctx, app, vec![]);
+    }
+    let pos = (0..6)
+        .find_map(|_| {
+            frame(ctx, app, vec![]).shapes.into_iter().find_map(|s| {
+                if let egui::Shape::Text(t) = s.shape
+                    && t.galley.text() == label
+                {
+                    let center = t.pos + t.galley.size() * 0.5;
+                    return s.clip_rect.contains(center).then_some(center);
+                }
+                None
+            })
+        })
+        .unwrap_or_else(|| panic!("Missing editor control {label}"));
+    frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(
+            ctx,
+            app,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
 }
 
 fn pump(ctx: &Context, app: &mut App, ready: impl Fn(&App) -> bool) {
@@ -52,8 +86,8 @@ fn pump(ctx: &Context, app: &mut App, ready: impl Fn(&App) -> bool) {
     }
 }
 
-fn open(ctx: &Context, app: &mut App) {
-    let tool = Tool::open(app, 1, Kind::Edit, Some("config.toml".into())).unwrap();
+fn open(ctx: &Context, app: &mut App, name: &str) {
+    let tool = Tool::open(app, 1, Kind::Edit, Some(name.into())).unwrap();
     app.dialog = Some(Dialog::FileTool(Box::new(tool)));
     pump(
         ctx,
@@ -129,7 +163,7 @@ fn exercise_editor(files_only: bool) {
     if files_only {
         assert!(!app.tabs[0].files.following());
     }
-    open(&ctx, &mut app);
+    open(&ctx, &mut app, "config.toml");
     let Some(Dialog::FileTool(tool)) = &app.dialog else {
         panic!("editor did not open")
     };
@@ -162,10 +196,70 @@ fn exercise_editor(files_only: bool) {
     pump(&ctx, &mut app, |app| {
         app.dialog.is_none() && app.tabs[0].files.listing.is_none()
     });
-    open(&ctx, &mut app);
+    open(&ctx, &mut app, "config.toml");
     let Some(Dialog::FileTool(tool)) = &app.dialog else {
         unreachable!()
     };
     assert_eq!(tool.editor.text.as_str(), "port = 9090\n");
     assert!(!tool.editor.dirty);
+
+    click(&ctx, &mut app, "Close");
+    let encoding = if files_only {
+        TextEncoding::Latin1
+    } else {
+        TextEncoding::Utf16Le
+    };
+    let name = "with-encoding.txt";
+    let mut tool = Tool::open(&app, 1, Kind::Create, None).unwrap();
+    tool.editor.copy_name = Some(name.into());
+    app.dialog = Some(Dialog::FileTool(Box::new(tool)));
+    click(&ctx, &mut app, "UTF-8");
+    click(&ctx, &mut app, super::encoding_name(encoding));
+    click(&ctx, &mut app, "CRLF");
+    ctx.memory_mut(|m| m.request_focus(super::id("body")));
+    frame(&ctx, &mut app, vec![Event::Paste("café\r\n".into())]);
+    frame(&ctx, &mut app, vec![shortcut(Key::S)]);
+    pump(&ctx, &mut app, |app| {
+        app.dialog.is_none() && app.tabs[0].files.listing.is_none()
+    });
+    open(&ctx, &mut app, name);
+    if encoding == TextEncoding::Latin1 {
+        let Some(Dialog::FileTool(tool)) = &app.dialog else {
+            unreachable!()
+        };
+        assert!(tool.file.as_ref().unwrap().text().is_none());
+        click(&ctx, &mut app, "Open as ISO-8859-1");
+        frame(&ctx, &mut app, vec![]);
+    }
+    let Some(Dialog::FileTool(tool)) = &app.dialog else {
+        unreachable!()
+    };
+    assert_eq!(tool.editor.encoding, encoding);
+    assert_eq!(tool.editor.ending, super::Endings::CrLf);
+    assert_eq!(tool.editor.text.as_str(), "café\n");
+    assert_eq!(tool.file.as_ref().unwrap().text(), Some("café\r\n"));
+    if encoding == TextEncoding::Latin1 {
+        ctx.memory_mut(|m| m.request_focus(super::id("body")));
+        frame(&ctx, &mut app, vec![Event::Text("€".into())]);
+        frame(&ctx, &mut app, vec![shortcut(Key::S)]);
+        let Some(Dialog::FileTool(tool)) = &app.dialog else {
+            unreachable!()
+        };
+        assert!(tool.editor.dirty && tool.editor.encoded().is_none());
+        assert!(tool.pending.is_none());
+        click(&ctx, &mut app, "Save a copy…");
+        click(&ctx, &mut app, "ISO-8859-1");
+        click(&ctx, &mut app, "UTF-8");
+        let Some(Dialog::FileTool(tool)) = &app.dialog else {
+            unreachable!()
+        };
+        assert_eq!(tool.editor.encoding, TextEncoding::Utf8);
+        assert!(tool.editor.encoded().unwrap().contains('€'));
+        click(&ctx, &mut app, "Back to original");
+        let Some(Dialog::FileTool(tool)) = &app.dialog else {
+            unreachable!()
+        };
+        assert_eq!(tool.editor.encoding, TextEncoding::Latin1);
+        assert!(tool.editor.encoded().is_none() && tool.pending.is_none());
+    }
 }

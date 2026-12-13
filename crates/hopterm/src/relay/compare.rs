@@ -4,7 +4,8 @@ use super::*;
 use crate::style::{check, line, muted, sunken};
 use egui::{Align, Frame, Layout, RichText, Sense, Stroke, vec2};
 use hopterm_ssh::Entry;
-use std::collections::BTreeMap;
+mod listing;
+use listing::{Changes, Filter, Merge};
 
 pub enum Comparison {
     Stay,
@@ -16,13 +17,22 @@ pub struct Compare {
     source: PendingUpload,
     destination: PendingUpload,
     items: Vec<Item>,
-    visible: Vec<usize>,
+    filter: Filter,
+    merge: Option<Merge>,
+    loaded: Option<[u64; 2]>,
+    changes: Changes,
+    checking: Option<Check>,
+    invalid: bool,
     selected: HashSet<usize>,
     query: String,
     matches: bool,
     hidden: bool,
-    refreshing: bool,
     error: Option<&'static str>,
+}
+
+struct Check {
+    before: [u64; 2],
+    count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,6 +56,8 @@ impl From<&Entry> for Detail {
 
 struct Item {
     name: String,
+    folded: String,
+    changed: [bool; 2],
     from: Option<Detail>,
     to: Option<Detail>,
 }
@@ -71,29 +83,6 @@ impl Item {
     }
 }
 
-fn compare(left: &[Entry], right: &[Entry]) -> Result<Vec<Item>> {
-    let mut pairs = BTreeMap::<&str, [Option<Detail>; 2]>::new();
-    for (side, items) in [left, right].into_iter().enumerate() {
-        for entry in items {
-            if !valid_name(&entry.name)
-                || pairs.entry(&entry.name).or_default()[side]
-                    .replace(entry.into())
-                    .is_some()
-            {
-                return Err("Cannot compare ambiguous names. Check both folders.");
-            }
-        }
-    }
-    Ok(pairs
-        .into_iter()
-        .map(|(name, [from, to])| Item {
-            name: name.to_owned(),
-            from,
-            to,
-        })
-        .collect())
-}
-
 impl Compare {
     pub fn new(app: &App, source: u64) -> Result<Self> {
         let target = app
@@ -109,12 +98,16 @@ impl Compare {
             source,
             destination,
             items: Vec::new(),
-            visible: Vec::new(),
+            filter: Filter::default(),
+            merge: None,
+            loaded: None,
+            changes: Changes::default(),
+            checking: None,
+            invalid: false,
             selected: HashSet::new(),
             query: String::new(),
             matches: false,
             hidden: false,
-            refreshing: false,
             error: None,
         };
         view.update(app)?;
@@ -122,63 +115,149 @@ impl Compare {
     }
 
     fn update(&mut self, app: &App) -> Result<()> {
+        self.merge = Some(Merge::new(revisions(
+            current(app, &self.source)?,
+            current(app, &self.destination)?,
+        )));
+        self.invalid = false;
+        self.error = None;
+        self.advance(app)
+    }
+
+    fn advance(&mut self, app: &App) -> Result<()> {
         let from = current(app, &self.source)?;
         let to = current(app, &self.destination)?;
-        self.items = compare(&from.files.entries, &to.files.entries)?;
-        self.filter();
-        self.error = None;
-        Ok(())
+        if let Some(merge) = &mut self.merge {
+            if !merge.advance(
+                &from.files.entries,
+                &to.files.entries,
+                &self.items,
+                &self.selected,
+                self.loaded.is_none(),
+            )? {
+                return Ok(());
+            }
+            let result = self.merge.take().unwrap();
+            self.items = result.items;
+            self.selected = result.selected;
+            self.changes = result.changes;
+            self.loaded = Some(revisions(from, to));
+            self.filter.reset(&self.query);
+        }
+        self.filter.advance(&self.items, self.matches, self.hidden)
     }
 
     fn filter(&mut self) {
+        self.filter.reset(&self.query);
+        if !self.invalid {
+            self.error = None;
+        }
+        self.checking = None;
+    }
+
+    fn set_target(&mut self, destination: PendingUpload) {
+        self.destination = destination;
         self.selected.clear();
-        self.visible.clear();
-        let query = self.query.to_lowercase();
-        self.visible
-            .extend(self.items.iter().enumerate().filter_map(|(i, item)| {
-                ((self.hidden || !item.name.starts_with('.'))
-                    && (self.matches || item.status() != "Same metadata")
-                    && (query.is_empty() || item.name.to_lowercase().contains(&query)))
-                .then_some(i)
-            }));
+        self.items.clear();
+        self.filter();
+        self.loaded = None;
+        self.merge = None;
+    }
+
+    fn pending(&self) -> bool {
+        self.merge.is_some() || self.filter.pending(&self.items)
+    }
+
+    fn hidden_selection(&self) -> usize {
+        self.selected
+            .iter()
+            .filter(|i| self.filter.visible.binary_search(i).is_err())
+            .count()
     }
 
     fn review(&self, app: &App) -> Result<Review> {
-        if !(1..=64).contains(&self.selected.len()) {
+        if self.pending()
+            || self.invalid
+            || self.hidden_selection() != 0
+            || !(1..=64).contains(&self.selected.len())
+        {
             return Err(REGULAR);
         }
         let from = current(app, &self.source)?;
         let to = current(app, &self.destination)?;
-        if app
-            .tabs
-            .get(app.active)
-            .is_none_or(|active| active.id != from.id)
-            || from.id == to.id
-        {
+        if self.loaded != Some(revisions(from, to)) {
             return Err(CHANGED);
         }
-        let mut names = Vec::new();
-        for i in &self.visible {
-            if !self.selected.contains(i) {
-                continue;
-            }
-            let item = &self.items[*i];
-            if !item.can_copy()
-                || Some(Detail::from(file(from, &item.name)?)) != item.from
-                || to.files.entries.iter().any(|e| e.name == item.name)
-            {
-                return Err(STALE);
-            }
-            names.push(item.name.clone());
-        }
-        if self.selected.len() != names.len() {
-            return Err(STALE);
-        }
-        let mut copy = Review::new(app, from.id, names)?;
-        copy.destination = capture(app, to.id)?;
-        copy.folder.clone_from(&to.files.path);
+        let mut selected = self.selected.iter().copied().collect::<Vec<_>>();
+        selected.sort_unstable();
+        let files = selected
+            .into_iter()
+            .map(|i| {
+                let item = &self.items[i];
+                let detail = item.from.filter(|_| item.can_copy()).ok_or(STALE)?;
+                Ok(File {
+                    name: item.name.clone(),
+                    size: detail.size,
+                    modified: detail.modified,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let copy = Review {
+            source: capture(app, from.id)?,
+            destination: capture(app, to.id)?,
+            name: files[0].name.clone(),
+            folder: to.files.path.clone(),
+            files,
+            error: None,
+            revisions: revisions(from, to),
+            notice: Some(format!(
+                "Both folders checked   ·   Source changes {}   ·   Target changes {}   ·   Selection unchanged",
+                self.changes.source, self.changes.target,
+            )),
+        };
         copy.paths(app)?;
         Ok(copy)
+    }
+
+    fn refresh(&mut self, app: &mut App, check: bool) {
+        self.checking = if check {
+            self.loaded.map(|before| Check {
+                before,
+                count: self.selected.len(),
+            })
+        } else {
+            None
+        };
+        self.error = None;
+        for id in [&self.source, &self.destination].map(|p| p.destination().connection.session_id) {
+            if let Some(tab) = app.tabs.iter_mut().find(|t| t.id == id) {
+                tab.refresh();
+            }
+        }
+    }
+
+    fn sync(&mut self, app: &App) -> Result<Option<Review>> {
+        let now = revisions(
+            current(app, &self.source)?,
+            current(app, &self.destination)?,
+        );
+        let reading = self.merge.as_ref().map(|m| m.revision).or(self.loaded);
+        if reading != Some(now) {
+            // A listing can finish between frames, including during a long merge.
+            self.update(app)?;
+        } else if self.pending() {
+            self.advance(app)?;
+        }
+        if !self.pending()
+            && let Some(Check { before, count }) = self.checking.take()
+        {
+            if before[0] == now[0] || before[1] == now[1] {
+                self.error = Some("Both folders must refresh before review. Try again.");
+            } else if self.selected.len() == count {
+                return self.review(app).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     fn rows(&mut self, ui: &mut Ui) {
@@ -191,28 +270,46 @@ impl Compare {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
                 let width = ui.available_width() - 20.;
-                let cells =
-                    |ui: &mut Ui, name: &str, left: &str, right: &str, status: &str, ink| {
-                        ui.add_sized([width - 330., 24.], Label::new(name).truncate())
-                            .on_hover_text(name);
-                        for size in [left, right] {
-                            ui.add_sized(
-                                [78., 24.],
-                                Label::new(RichText::new(size).monospace()).truncate(),
-                            );
+                let cells = |ui: &mut Ui,
+                             name: &str,
+                             left: &str,
+                             right: &str,
+                             status: &str,
+                             ink,
+                             changes: [bool; 2]| {
+                    ui.add_sized([width - 330., 24.], Label::new(name).truncate())
+                        .on_hover_text(name);
+                    for (value, changed) in [left, right].into_iter().zip(changes) {
+                        let mut text = RichText::new(value).monospace();
+                        if changed {
+                            text = text.color(ui.visuals().warn_fg_color).underline();
                         }
-                        ui.add_sized(
-                            [114., 24.],
-                            Label::new(RichText::new(status).color(ink)).truncate(),
-                        );
-                    };
+                        ui.add_sized([78., 24.], Label::new(text).truncate());
+                    }
+                    ui.add_sized(
+                        [114., 24.],
+                        Label::new(RichText::new(status).color(ink)).truncate(),
+                    );
+                };
                 ui.horizontal(|ui| {
                     ui.allocate_space(vec2(24., 24.));
-                    cells(ui, "Name", "Source", "Target", "Comparison", muted(ui));
+                    cells(
+                        ui,
+                        "Name",
+                        "Source",
+                        "Target",
+                        "Comparison",
+                        muted(ui),
+                        [false; 2],
+                    );
                 });
                 rule(ui);
-                if self.visible.is_empty() {
-                    ui.weak("No entries match the current filters.");
+                // Keep the dialog and search field in place as the match count changes.
+                ui.set_min_height(height + 30.);
+                if self.filter.visible.is_empty() {
+                    if !self.pending() {
+                        ui.weak("No entries match the current filters.");
+                    }
                     return;
                 }
                 let describe = |item: Option<Detail>| match item {
@@ -224,14 +321,14 @@ impl Compare {
                 ScrollArea::vertical()
                     .id_salt("compare-rows")
                     .max_height(height)
-                    .show_rows(ui, 24., self.visible.len(), |ui, range| {
+                    .show_rows(ui, 24., self.filter.visible.len(), |ui, range| {
                         for index in range {
-                            let idx = self.visible[index];
+                            let idx = self.filter.visible[index];
                             let item = &self.items[idx];
                             let mut selected = self.selected.contains(&idx);
                             let selectable =
                                 item.can_copy() && (selected || self.selected.len() < 64);
-                            ui.push_id(idx, |ui| {
+                            ui.push_id(&item.name, |ui| {
                                 ui.allocate_ui_with_layout(
                                     vec2(width, 24.),
                                     Layout::left_to_right(Align::Center),
@@ -262,6 +359,7 @@ impl Compare {
                                                 } else {
                                                     muted(ui)
                                                 },
+                                                item.changed,
                                             )
                                         });
                                         let click = selectable
@@ -280,17 +378,6 @@ impl Compare {
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> Comparison {
         let source = self.source.destination().connection.session_id;
         let target = self.destination.destination().connection.session_id;
-        let busy = [source, target].into_iter().any(|id| {
-            app.tabs
-                .iter()
-                .any(|tab| tab.id == id && tab.files.listing.is_some())
-        });
-        if self.refreshing && !busy {
-            self.refreshing = false;
-            if let Err(e) = self.update(app) {
-                self.error = Some(e);
-            }
-        }
         ui.heading("Compare folders");
         let title = |view: &PendingUpload| {
             format!(
@@ -330,26 +417,37 @@ impl Compare {
         });
         if next != target {
             match capture(app, next) {
-                Ok(view) => {
-                    self.destination = view;
-                    self.selected.clear();
-                    self.items.clear();
-                    self.visible.clear();
-                    if let Err(e) = self.update(app) {
-                        self.error = Some(e);
-                    }
-                }
+                Ok(view) => self.set_target(view),
                 Err(e) => self.error = Some(e),
             }
         }
+        let busy = app
+            .tabs
+            .iter()
+            .any(|tab| (tab.id == source || tab.id == next) && tab.files.listing.is_some());
         let ready =
             !busy && current(app, &self.source).is_ok() && current(app, &self.destination).is_ok();
+        if ready {
+            match self.sync(app) {
+                Ok(Some(copy)) => return Comparison::Review(Box::new(copy)),
+                Ok(None) => (),
+                Err(reason) => {
+                    self.loaded = self.merge.take().map(|m| m.revision).or(self.loaded);
+                    self.error = Some(reason);
+                    self.invalid = true;
+                    self.checking = None;
+                }
+            }
+        } else if !busy {
+            self.checking = None;
+        }
         ui.horizontal_wrapped(|ui| {
             let mut changed = ui
                 .add(
                     TextEdit::singleline(&mut self.query)
                         .desired_width(160.)
-                        .hint_text("Filter names"),
+                        .hint_text("Filter names")
+                        .char_limit(1024),
                 )
                 .changed();
             changed |= check(ui, &mut self.matches, "Show matches").changed();
@@ -359,25 +457,19 @@ impl Compare {
             }
             if ui
                 .add_enabled(
-                    ready,
+                    ready && self.merge.is_none(),
                     ActionButton::new("Refresh both").with_icon(Icon::Refresh),
                 )
                 .clicked()
             {
-                let target = self.destination.destination().connection.session_id;
-                for tab in app
-                    .tabs
-                    .iter_mut()
-                    .filter(|t| t.id == source || t.id == target)
-                {
-                    tab.refresh();
-                }
-                self.refreshing = true;
-                self.selected.clear();
+                self.refresh(app, false);
             }
             if ui
                 .add_enabled(
-                    ready,
+                    ready
+                        && !self.pending()
+                        && !self.invalid
+                        && (!self.selected.is_empty() || !self.filter.missing.is_empty()),
                     ActionButton::new(if self.selected.is_empty() {
                         "Select missing"
                     } else {
@@ -387,42 +479,71 @@ impl Compare {
                 .clicked()
             {
                 if self.selected.is_empty() {
-                    self.selected.extend(
-                        self.visible
-                            .iter()
-                            .copied()
-                            .filter(|i| self.items[*i].can_copy())
-                            .take(64),
-                    );
+                    self.selected.extend(self.filter.missing.iter().copied());
                 } else {
                     self.selected.clear();
                 }
             }
         });
-        self.rows(ui);
-        if busy || self.refreshing {
-            ui.weak("Refreshing both folders…");
+        let enabled = ready && !self.pending() && !self.invalid;
+        ui.add_enabled_ui(enabled, |ui| self.rows(ui));
+        let hidden = self.hidden_selection();
+        if busy {
+            ui.weak(if self.checking.is_some() {
+                "Checking both folders before review…"
+            } else {
+                "Refreshing folders…"
+            });
         } else if !ready {
             ui.colored_label(ui.visuals().warn_fg_color, CHANGED);
         } else if let Some(error) = self.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
+        } else if self.pending() {
+            ui.weak(if self.merge.is_some() {
+                "Comparing folders…"
+            } else {
+                "Filtering names…"
+            });
+        } else if hidden != 0 {
+            ui.horizontal(|ui| {
+                ui.weak(format!("{hidden} selected files hidden by filters."));
+                if ui.add(ActionButton::new("Show selection")).clicked() {
+                    self.hidden = true;
+                    self.query.clear();
+                    self.filter();
+                }
+            });
+        } else if self.changes.source + self.changes.target > 0 {
+            let changes = &self.changes;
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "Changed since refresh   ·   Source {}   ·   Target {}   ·   {} deselected",
+                    changes.source, changes.target, changes.dropped
+                ),
+            )
+            .on_hover_text("Underlined values changed. Counts include removed and filtered files.");
         } else {
-            ui.weak("Current folder only. Compares names, sizes and times, without reading contents. Select up to 64 missing files.");
+            ui.weak(format!(
+                "{} shown   ·   Names, sizes and times only   ·   Select up to 64 missing files.",
+                self.filter.visible.len()
+            ));
+        }
+        if ready && self.pending() {
+            ui.ctx().request_repaint();
         }
         rule(ui);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    ready && !self.refreshing && !self.selected.is_empty(),
+                    enabled && hidden == 0 && !self.selected.is_empty(),
                     ActionButton::primary(&format!("Review copy ({})…", self.selected.len()))
                         .with_icon(Icon::Copy),
                 )
+                .on_hover_text("Refresh both folders and verify the selected files before review.")
                 .clicked()
             {
-                match self.review(app) {
-                    Ok(copy) => return Comparison::Review(Box::new(copy)),
-                    Err(e) => self.error = Some(e),
-                }
+                self.refresh(app, true);
             }
             if ui.add(ActionButton::new("Close")).clicked()
                 || !Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape))
@@ -472,7 +593,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].1, "/logs/a.log");
         assert!(app.tabs.iter().all(|t| t.files.jobs.is_empty()));
-        view.destination = capture(&app, 2).unwrap();
+        view.set_target(capture(&app, 2).unwrap());
         view.update(&app).unwrap();
         assert!(view.selected.is_empty());
         view.selected.insert(0);
@@ -483,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn filtering_invalidates_selection_and_same_metadata_does_not_imply_byte_equality() {
+    fn hidden_selections_survive_filters_but_cannot_be_copied_unseen() {
         let mut app = workspace(&egui::Context::default());
         let a = app.tabs[0].files.entries[0].clone();
         let mut hidden = a.clone();
@@ -491,17 +612,24 @@ mod tests {
         app.tabs[0].files.entries.push(hidden);
         app.tabs[2].files.entries = vec![a.clone()];
         let mut view = Compare::new(&app, 1).unwrap();
-        assert_eq!(view.visible.len(), 3);
+        assert_eq!(view.filter.visible.len(), 3);
         assert_eq!(view.items[1].status(), "Same metadata");
         view.hidden = true;
         view.matches = true;
         view.filter();
-        assert_eq!(view.visible.len(), 5);
+        view.sync(&app).unwrap();
+        assert_eq!(view.filter.visible.len(), 5);
         view.selected.insert(0);
         view.query = "B.LOG".into();
         view.filter();
-        assert_eq!(view.visible, [2]);
+        view.sync(&app).unwrap();
+        assert_eq!(view.filter.visible, [2]);
+        assert!(view.selected.contains(&0));
         assert!(view.review(&app).is_err());
+        view.query.clear();
+        view.filter();
+        view.sync(&app).unwrap();
+        assert_eq!(view.review(&app).unwrap().files[0].name, ".private");
         app.tabs[2].files.entries.push(a);
         assert!(view.update(&app).is_err());
     }
@@ -576,5 +704,106 @@ mod tests {
         app.work.trust.clear();
         assert!(view.review(&app).is_err());
         assert!(app.tabs.iter().all(|t| t.files.jobs.is_empty()));
+    }
+
+    #[test]
+    fn refreshed_selection_tracks_names_and_drops_changes_before_review() {
+        let mut app = workspace(&egui::Context::default());
+        let mut view = Compare::new(&app, 1).unwrap();
+        view.selected.extend([0, 1]);
+        view.refresh(&mut app, true);
+        let mut first = app.tabs[0].files.entries[0].clone();
+        first.name = "0.log".into();
+        app.tabs[0].files.entries.push(first);
+        app.tabs[0].files.entries[1].modified = Some(18);
+        app.tabs[0].files.listing_revision += 1;
+        app.tabs[2].files.listing_revision += 1;
+        assert!(view.sync(&app).unwrap().is_none());
+        assert_eq!(view.changes.source, 2);
+        assert_eq!(view.changes.dropped, 1);
+        assert_eq!(view.selected, HashSet::from([1]));
+        assert_eq!(view.items[1].name, "a.log");
+        assert_eq!(view.items[2].changed, [true, false]);
+
+        view.refresh(&mut app, true);
+        let conflict = app.tabs[0].files.entries[0].clone();
+        app.tabs[2].files.entries.push(conflict);
+        app.tabs[0].files.entries.pop();
+        app.tabs[0].files.listing_revision += 1;
+        app.tabs[2].files.listing_revision += 1;
+        assert!(view.sync(&app).unwrap().is_none());
+        assert!(view.selected.is_empty());
+        assert_eq!(view.changes.source, 1);
+        assert_eq!(view.changes.target, 1);
+        assert_eq!(view.items[0].changed, [false, true]);
+        assert!(app.tabs.iter().all(|t| t.files.jobs.is_empty()));
+    }
+
+    #[test]
+    fn both_listings_must_refresh_and_review_still_revalidates() {
+        let mut app = workspace(&egui::Context::default());
+        let mut view = Compare::new(&app, 1).unwrap();
+        view.selected.insert(0);
+        view.refresh(&mut app, true);
+        app.tabs[0].files.listing_revision += 1;
+        assert!(view.sync(&app).unwrap().is_none());
+        assert!(view.error.is_some());
+        view.refresh(&mut app, true);
+        app.tabs[0].files.listing_revision += 1;
+        app.tabs[2].files.listing_revision += 1;
+        let mut copy = view.sync(&app).unwrap().unwrap();
+        assert_eq!(copy.paths(&app).unwrap()[0].0, "/srv/a.log");
+        let conflict = app.tabs[0].files.entries[0].clone();
+        app.tabs[2].files.entries.push(conflict);
+        app.tabs[2].files.listing_revision += 1;
+        assert!(copy.validate_refresh(&app));
+        assert_eq!(copy.error, Some(OCCUPIED));
+        assert_eq!(copy.submit(&mut app), Err(OCCUPIED));
+        app.tabs[0].files.entries[0].size += 1;
+        app.tabs[0].files.listing_revision += 1;
+        assert!(copy.validate_refresh(&app));
+        assert_eq!(copy.error, Some(STALE));
+        assert_eq!(copy.submit(&mut app), Err(STALE));
+        assert!(app.tabs.iter().all(|t| t.files.jobs.is_empty()));
+    }
+
+    #[test]
+    fn maximum_listings_yield_between_frames_and_supersede_outdated_work() {
+        let mut app = workspace(&egui::Context::default());
+        for (index, prefix) in [(0, "A"), (2, "B")] {
+            app.tabs[index].files.entries = (0..50_000)
+                .map(|i| Entry {
+                    name: format!("{prefix}-{i:05}"),
+                    size: i,
+                    is_dir: false,
+                    is_link: false,
+                    modified: Some(17),
+                })
+                .collect();
+        }
+        let mut view = Compare::new(&app, 1).unwrap();
+        assert!(view.pending());
+        app.tabs[0].files.entries[0].name = "newest".into();
+        app.tabs[0].files.listing_revision += 1;
+        while view.pending() {
+            view.sync(&app).unwrap();
+        }
+        assert_eq!(view.items.len(), 100_000);
+        assert_eq!(view.filter.missing.len(), 64);
+        assert_eq!(view.items.last().unwrap().name, "newest");
+        view.query = "A-".into();
+        view.filter();
+        view.sync(&app).unwrap();
+        assert!(view.pending());
+        assert!(!view.filter.visible.is_empty());
+        view.query = "NEWEST".into();
+        view.filter();
+        while view.pending() {
+            view.sync(&app).unwrap();
+        }
+        assert_eq!(view.filter.visible, [99_999]);
+        assert_eq!(view.filter.missing, [99_999]);
+        view.selected.insert(99_999);
+        assert_eq!(view.review(&app).unwrap().files[0].name, "newest");
     }
 }

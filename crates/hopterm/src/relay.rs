@@ -7,10 +7,11 @@ use crate::{
 };
 use egui::{ComboBox, Key, Label, Margin, Modifiers, Popup, ScrollArea, TextEdit, Ui};
 use hopterm_transfers::{Focus, Gesture, PendingUpload};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const CHANGED: &str = "A session or folder changed. Cancel and review the copy again.";
 const STALE: &str = "The source files changed. Refresh the folder and select the files again.";
+const OCCUPIED: &str = "A destination name already exists. Choose a different name or folder.";
 const REGULAR: &str =
     "Choose 1 to 64 regular files. Folders and links cannot be copied between tabs.";
 const NO_TARGET: &str = "Open another trusted SSH tab and wait for its file list before copying.";
@@ -25,6 +26,8 @@ pub struct Review {
     folder: String,
     name: String,
     error: Option<&'static str>,
+    revisions: [u64; 2],
+    notice: Option<String>,
 }
 
 struct File {
@@ -92,18 +95,34 @@ pub(crate) fn current<'a>(app: &'a App, view: &PendingUpload) -> Result<&'a Tab>
         .ok_or(CHANGED)
 }
 
-fn file<'a>(tab: &'a Tab, name: &str) -> Result<&'a hopterm_ssh::Entry> {
-    let mut matches = tab.files.entries.iter().filter(|e| e.name == name);
-    let entry = matches.next().ok_or(STALE)?;
-    if entry.is_link
-        || entry.is_dir
-        || matches.next().is_some()
-        || !valid_name(name)
-        || tab.files.child(name).len() > 8192
-    {
-        return Err(REGULAR);
+// One pass per folder, even when reviewing a full 64-file batch.
+fn sources<'a, 'b>(
+    tab: &'a Tab,
+    names: impl Iterator<Item = &'b str>,
+) -> Result<Vec<&'a hopterm_ssh::Entry>> {
+    let mut wanted = HashMap::new();
+    for (index, name) in names.enumerate() {
+        if wanted.insert(name, index).is_some() {
+            return Err(REGULAR);
+        }
     }
-    Ok(entry)
+    let mut found = vec![None; wanted.len()];
+    for entry in &tab.files.entries {
+        if let Some(&i) = wanted.get(entry.name.as_str())
+            && (entry.is_link
+                || entry.is_dir
+                || !valid_name(&entry.name)
+                || tab.files.child(&entry.name).len() > 8192
+                || found[i].replace(entry).is_some())
+        {
+            return Err(REGULAR);
+        }
+    }
+    found.into_iter().map(|entry| entry.ok_or(STALE)).collect()
+}
+
+fn revisions(from: &Tab, to: &Tab) -> [u64; 2] {
+    [from.files.listing_revision, to.files.listing_revision]
 }
 
 fn label(tab: &Tab) -> String {
@@ -125,22 +144,21 @@ fn bound_label(app: &App, view: &PendingUpload) -> String {
 
 impl Review {
     pub fn new(app: &App, source: u64, names: Vec<String>) -> Result<Self> {
-        if !(1..=64).contains(&names.len())
-            || names.iter().collect::<HashSet<_>>().len() != names.len()
-        {
+        if !(1..=64).contains(&names.len()) {
             return Err(REGULAR);
         }
         let source = capture(app, source)?;
         let tab = current(app, &source)?;
-        let mut files = Vec::new();
-        for name in names {
-            let entry = file(tab, &name)?;
-            files.push(File {
+        let entries = sources(tab, names.iter().map(String::as_str))?;
+        let files = names
+            .into_iter()
+            .zip(entries)
+            .map(|(name, entry)| File {
                 name,
                 size: entry.size,
                 modified: entry.modified,
-            });
-        }
+            })
+            .collect::<Vec<_>>();
         let target = app
             .split
             .and_then(|i| app.tabs.get(i))
@@ -156,6 +174,8 @@ impl Review {
             name: files[0].name.clone(),
             files,
             error: None,
+            revisions: revisions(tab, target),
+            notice: None,
         })
     }
 
@@ -174,8 +194,9 @@ impl Review {
             return Err("Enter an absolute folder such as /srv/app without . or .. components.");
         }
         let mut paths = Vec::with_capacity(self.files.len());
-        for expected in &self.files {
-            let entry = file(from, &expected.name)?;
+        let source_files = sources(from, self.files.iter().map(|file| file.name.as_str()))?;
+        let mut names = HashSet::new();
+        for (expected, entry) in self.files.iter().zip(source_files) {
             if entry.size != expected.size || entry.modified != expected.modified {
                 return Err(STALE);
             }
@@ -192,14 +213,19 @@ impl Review {
             if target.len() > 8192 {
                 return Err("The destination path is too long.");
             }
-            if (folder == to.files.path && to.files.entries.iter().any(|e| e.name == *name))
-                || (from.title() == to.title() && source == target)
-            {
-                return Err(
-                    "A destination name already exists. Choose a different name or folder.",
-                );
+            if !names.insert(name.as_str()) || (from.title() == to.title() && source == target) {
+                return Err(OCCUPIED);
             }
             paths.push((source, target, expected.size, expected.modified));
+        }
+        if folder == to.files.path
+            && to
+                .files
+                .entries
+                .iter()
+                .any(|e| names.contains(e.name.as_str()))
+        {
+            return Err(OCCUPIED);
         }
         Ok(paths)
     }
@@ -280,7 +306,8 @@ impl Review {
                 Ok(view) => {
                     self.folder.clone_from(&view.destination().directory);
                     self.destination = view;
-                    self.error = None;
+                    self.notice = None;
+                    self.error = self.paths(app).err();
                 }
                 Err(e) => self.error = Some(e),
             }
@@ -304,13 +331,20 @@ impl Review {
             }
         });
         if changed {
-            self.error = None;
+            self.notice = None;
+            // Editing a destination cannot fix a stale or invalid source.
+            if !matches!(self.error, Some(STALE | REGULAR)) {
+                self.error = None;
+            }
         }
         ui.weak("Files pass through this computer in memory. Existing files won’t be overwritten.");
-        let ready = current(app, &self.source).is_ok() && current(app, &self.destination).is_ok();
+        let ready = self.validate_refresh(app);
         if let Some(reason) = if ready { self.error } else { Some(CHANGED) } {
             ui.colored_label(ui.visuals().error_fg_color, reason);
+        } else if let Some(notice) = &self.notice {
+            ui.weak(notice);
         }
+        let ready = ready && !matches!(self.error, Some(STALE | OCCUPIED | REGULAR | CHANGED));
         let keys = !popup && !Popup::is_any_open(ui.ctx());
         let (copy, cancel) = ui
             .horizontal(|ui| {
@@ -338,6 +372,21 @@ impl Review {
             }
         }
         false
+    }
+
+    fn validate_refresh(&mut self, app: &App) -> bool {
+        let (Ok(from), Ok(to)) = (current(app, &self.source), current(app, &self.destination))
+        else {
+            return false;
+        };
+        let current = revisions(from, to);
+        if current != self.revisions {
+            self.revisions = current;
+            self.error = self.paths(app).err();
+            self.notice =
+                Some("Folders refreshed. The selected source metadata is unchanged.".into());
+        }
+        true
     }
 }
 

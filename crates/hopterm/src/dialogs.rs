@@ -9,9 +9,12 @@ use super::{
 use egui::*;
 use hopterm_vault::Vault;
 pub(crate) mod groups;
+mod keychain;
 mod keygen;
 mod login;
 mod recovery;
+mod rename;
+pub(crate) use rename::RenameHost;
 use std::{sync::mpsc, time::Instant};
 use uuid::Uuid;
 
@@ -52,9 +55,11 @@ pub enum Dialog {
         original: Option<String>,
         value: String,
     },
+    RenameHost(Box<RenameHost>),
     Remove(Uuid),
     Forget(String),
     Master(Master),
+    NoMaster(Box<keychain::NoMaster>),
 }
 
 pub struct Editor {
@@ -573,6 +578,8 @@ impl App {
                 })
                 .inner
             }
+            Dialog::NoMaster(form) => form.show(ui, self),
+            Dialog::RenameHost(rename) => rename.show(ui, self),
             Dialog::Remove(id) => {
                 ui.heading("Remove saved connection?");
                 if let Some(p) = self.work.hosts.iter().find(|p| p.id == *id) {
@@ -794,6 +801,10 @@ impl App {
             "New SSH connection"
         });
         let a = &mut e.profile.address;
+        // A default label follows edits to the host until a name is supplied.
+        if e.first && a.name == a.host {
+            a.name.clear();
+        }
         let previous = a.method;
         ui.horizontal(|ui| {
             let host = ui.add(
@@ -807,6 +818,26 @@ impl App {
             }
             ui.label("Port");
             ui.add_sized([54., 27.], DragValue::new(&mut a.port).range(1..=65535));
+        });
+        ui.horizontal(|ui| {
+            let label = ui.label("Name");
+            let name_width = (ui.available_width() - if e.save { 162. } else { 0. }).max(120.);
+            ui.add(
+                TextEdit::singleline(&mut a.name)
+                    .margin(Margin::symmetric(6, 5))
+                    .desired_width(name_width - 12.)
+                    .hint_text("Optional · defaults to address"),
+            )
+            .labelled_by(label.id)
+            .on_hover_text("Shown on the tab and in Saved hosts. Leave blank to use the address.");
+            if e.save {
+                ui.add(
+                    TextEdit::singleline(&mut a.group)
+                        .margin(Margin::symmetric(6, 5))
+                        .desired_width((ui.available_width() - 12.).max(80.))
+                        .hint_text("Group"),
+                );
+            }
         });
         ui.add(
             TextEdit::singleline(&mut a.user)
@@ -966,22 +997,6 @@ impl App {
                 e.keep_shell = false;
             }
         }
-        if e.save {
-            ui.horizontal(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut a.name)
-                        .margin(Margin::symmetric(6, 5))
-                        .desired_width(212.)
-                        .hint_text("Display name"),
-                );
-                ui.add(
-                    TextEdit::singleline(&mut a.group)
-                        .margin(Margin::symmetric(6, 5))
-                        .desired_width((ui.available_width() - 12.).max(80.))
-                        .hint_text("Group"),
-                );
-            });
-        }
         e.first = false;
         warn(ui, &e.message);
         let saving_login = e.save
@@ -1069,7 +1084,7 @@ impl App {
         });
         if let Some(rx) = &m.worker {
             match rx.try_recv() {
-                Ok(Ok(v)) => {
+                Ok(Ok(mut v)) => {
                     if !ui.input(|i| i.focused) {
                         m.cancel_unlock();
                         return Action::Stay;
@@ -1084,6 +1099,7 @@ impl App {
                         m.message = "Could not save the vault. No change was made. Check disk space and try again.".into();
                         return Action::Stay;
                     }
+                    v.set_idle_lock(self.work.vault_lock() != VaultLock::Session);
                     self.vault = Some(v);
                     self.unlocked = true;
                     self.last_activity = Instant::now();
@@ -1124,7 +1140,7 @@ impl App {
                 ui.label("Unlock to save the new login after authentication.");
             }
         } else {
-            ui.label("The vault locks after five idle minutes. Active SSH sessions stay open.");
+            ui.label(self.work.vault_lock().explanation());
         }
         let mut enter = false;
         if exists {
@@ -1256,17 +1272,33 @@ impl App {
         rule(ui);
         ui.strong("Master key");
         if self.vault.is_some() {
-            let mut lock = !self.work.keep_vault_on_switch;
-            if check(ui, &mut lock, "Lock vault when switching apps")
-                .on_hover_text("Clearing this keeps saved logins available between apps. The five-minute idle lock still applies.").changed() {
-                self.work.keep_vault_on_switch = !lock;
-                if let Err(msg) = self.persist() {
-                    self.work.keep_vault_on_switch = lock;
-                    self.tell(msg);
-                }
+            let mut lock = self.work.vault_lock();
+            ui.horizontal_wrapped(|ui| {
+                choice(
+                    ui,
+                    &mut lock,
+                    VaultLock::Switch,
+                    "On app switch",
+                    Icon::Lock,
+                );
+                choice(ui, &mut lock, VaultLock::Idle, "5 min idle", Icon::Lock);
+                choice(
+                    ui,
+                    &mut lock,
+                    VaultLock::Session,
+                    "Once per session",
+                    Icon::Key,
+                );
+            });
+            if self.work.vault_lock() != lock
+                && let Err(e) = self.set_vault_lock(lock)
+            {
+                self.tell(e);
             }
+            ui.weak(self.work.vault_lock().explanation());
+        } else {
+            ui.weak("No master password. Choose System keychain to save a login on this device.");
         }
-        ui.weak("Optional. You can also use the system keychain or enter a password each time.");
         ui.horizontal_wrapped(|ui| {
             if self.unlocked {
                 if action_button(ui, "Lock vault", Icon::Lock).clicked() {
@@ -1290,6 +1322,10 @@ impl App {
                     rotate: true,
                     ..Default::default()
                 }))
+            }
+            if self.vault.is_some() && ui.add(ActionButton::new("No master password…")).clicked()
+            {
+                action = Action::Show(Dialog::NoMaster(Box::default()));
             }
         });
         ui.collapsing("Trusted servers", |ui| {

@@ -178,3 +178,27 @@ fn exactly_eight_characters_work_for_creation_and_rotation() {
     v.with_password(&HOST, &sealed, |p| assert_eq!(p, b"test"))
         .unwrap();
 }
+
+#[test]
+fn session_retains_only_the_in_memory_key_until_locked() {
+    let mut vault = Vault::create(MASTER.into()).unwrap();
+    let header = vault.header().to_vec();
+    let record = vault.seal(&HOST, b"example".to_vec()).unwrap();
+    vault.set_idle_lock(false);
+    vault.last_activity = Instant::now() - IDLE_LIMIT * 3;
+    vault.on_event(Event::Tick);
+    vault
+        .with_password(&HOST, &record, |pw| assert_eq!(pw, b"example"))
+        .unwrap();
+    assert!(!Vault::from_header(&header).unwrap().is_unlocked());
+    vault.on_event(Event::ScreenLocked);
+    assert!(!vault.is_unlocked());
+    vault.key = Some(Zeroizing::new(vec![4; 32]));
+    vault.on_event(Event::Suspend);
+    assert!(!vault.is_unlocked());
+    vault.key = Some(Zeroizing::new(vec![4; 32]));
+    vault.set_idle_lock(true);
+    vault.last_activity = Instant::now() - IDLE_LIMIT;
+    vault.set_idle_lock(false);
+    assert!(!vault.is_unlocked());
+}

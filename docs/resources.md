@@ -2,6 +2,8 @@
 
 The desktop displays [live charts](../crates/hopterm/src/metrics.rs) from the focused Linux SSH session. New profiles enable monitoring by default. Use **View → Toggle resources** to switch between charts and a compact summary. Collapse keeps collecting samples. Use the pause button to stop collection.
 
+Only the active pane samples resources, even in a split or four-pane view. Background sessions keep their SSH connections and file transfers running. Minimizing the desktop stops collection. Returning to a tab requests a fresh reading immediately. CPU and network rates need a second sample, normally two seconds later. A manual pause stays in effect across tab changes.
+
 ```text
 prod-02    CPU 18%    RAM 3.2 / 8 GiB    / 64%    eth0  ↓ 1.2 MiB/s  ↑ 84 KiB/s
 ```

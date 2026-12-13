@@ -23,6 +23,7 @@ enum Step {
     Follow,
     Paused,
     CatchUp,
+    OtherMonitor,
     Upload,
     Download,
     Demo,
@@ -132,9 +133,9 @@ impl Smoke {
             self.check_reconnect(app, ctx);
             return;
         }
-        assert_eq!(app.active, 0);
+        assert_eq!(app.active, usize::from(self.step == Step::OtherMonitor));
         if app.tabs.len() == 2 {
-            assert_eq!(app.split, Some(1));
+            assert_eq!(app.split, Some(1 - app.active));
         }
         let [first, second, ..] = &mut app.tabs[..] else {
             panic!("Expected two smoke sessions")
@@ -190,9 +191,15 @@ impl Smoke {
                 first.toggle_follow(true);
                 self.step = Step::CatchUp;
             }
-            Step::CatchUp if folder(first, "/srv/app") && measured(first) && measured(second) => {
+            Step::CatchUp if folder(first, "/srv/app") && measured(first) => {
                 assert!(first.files.following() && folder(second, "/srv/app/public"));
                 assert!(first.files.entries.iter().any(|e| e.name == "server.log"));
+                assert!(second.samples.is_empty());
+                app.select(1);
+                self.step = Step::OtherMonitor;
+            }
+            Step::OtherMonitor if measured(second) => {
+                assert!(measured(first) && !first.fresh_metrics());
                 // Exercise the desktop upload review, not just the SFTP library.
                 use hopterm_transfers::{Focus, Gesture};
                 let src = self.dir.join("sample.txt");
@@ -210,6 +217,7 @@ impl Smoke {
                 };
                 assert!(review().submit(second).is_err());
                 review().submit(first).unwrap();
+                app.select(0);
                 self.step = Step::Upload;
             }
             Step::Upload if first.files.jobs[0].done => {
@@ -237,12 +245,14 @@ impl Smoke {
                 self.step = Step::Demo;
             }
             Step::Demo
-                if first.samples.len()
-                    >= if env::var_os("HOPTERM_SCREENSHOT_HISTORY").is_some() {
-                        12
-                    } else {
-                        3
-                    } =>
+                if first.fresh_metrics()
+                    && first.samples.back().is_some_and(|m| m.cpu.is_some())
+                    && first.samples.len()
+                        >= if env::var_os("HOPTERM_SCREENSHOT_HISTORY").is_some() {
+                            12
+                        } else {
+                            3
+                        } =>
             {
                 input(first, "clear\rls -lh\rtail -n 3 logs/access.log\ruptime\r");
                 self.step = Step::Capture;

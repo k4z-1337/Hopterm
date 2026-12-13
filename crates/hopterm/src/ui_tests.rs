@@ -1013,3 +1013,199 @@ fn update_settings_and_offline_changelog_are_usable_at_minimum_size() {
     h.activate("Done");
     assert!(h.app.dialog.is_none());
 }
+
+#[test]
+fn rename_host_is_immediate_in_matching_tabs_and_preserves_locked_credentials() {
+    let (mut h, r, id) = saved_row();
+    let mut vault = Vault::create("test-passphrase".into()).unwrap();
+    let p = &mut h.app.work.hosts[0];
+    let endpoint = p.address.target();
+    let entry = Credential::store(
+        &p.address,
+        format!("SHA256:{}", "A".repeat(43)),
+        "fake pass",
+        Some(&mut vault),
+    )
+    .unwrap();
+    let credential_id = entry.id;
+    p.credential = Some(entry);
+    for (i, tab) in h.app.tabs.iter_mut().enumerate() {
+        tab.profile = Some(p.clone());
+        tab.name = p.address.name.clone();
+        tab.files_only = i == 1;
+    }
+    h.app
+        .store
+        .as_ref()
+        .unwrap()
+        .save_vault(&mut h.app.work, &vault)
+        .unwrap();
+    h.app.vault = Some(vault);
+    h.app.lock();
+    h.click_by(r.center().x, r.center().y, PointerButton::Secondary);
+    h.activate("Rename host…");
+    h.button("Rename");
+    h.draw(vec![Input::Text("  Montréal lab  ".into())]);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.dialog.is_none() && !h.app.unlocked);
+    assert_eq!(h.app.tabs[0].name, "Montréal lab");
+    assert_eq!(h.app.tabs[1].name, "SFTP · Montréal lab");
+    assert_eq!(h.app.tabs[0].title(), endpoint);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert!(h.app.tabs.iter().all(|tab| tab.state == State::Live));
+    assert_eq!(h.app.work.hosts[0].id, id);
+    assert_eq!(
+        h.app.work.hosts[0].credential.as_ref().unwrap().id,
+        credential_id
+    );
+    let Harness { app, dir, .. } = h;
+    drop(app);
+    let (_, mut w) = Store::open(dir.path()).unwrap();
+    let p = w.hosts.pop().unwrap();
+    assert_eq!(p.address.name, "Montréal lab");
+    let mut vault = Vault::from_header(w.header.as_ref().unwrap()).unwrap();
+    vault.unlock("test-passphrase".into()).unwrap();
+    assert_eq!(
+        p.credential
+            .unwrap()
+            .read(&p.address, &mut Some(vault))
+            .unwrap()
+            .as_str(),
+        "fake pass"
+    );
+}
+
+#[test]
+fn rename_preserves_stale_routes_handles_cancel_and_resets_to_address() {
+    let (mut h, r, _) = saved_row();
+    let mut stale = h.app.work.hosts[0].clone();
+    stale.address.port = 2022;
+    h.app.tabs[0].profile = Some(stale);
+    for commit in [false, true] {
+        h.click(275., r.center().y);
+        h.activate("Rename host…");
+        h.button("Rename");
+        h.draw(vec![Input::Text("   ".into())]);
+        h.activate(if commit { "Rename" } else { "Cancel" });
+        assert_eq!(
+            h.app.work.hosts[0].address.name,
+            if commit { "unit.test" } else { "Build host" }
+        );
+        assert_eq!(h.app.tabs[0].name, "test-1");
+    }
+}
+
+#[test]
+fn vault_session_choice_survives_restart_but_the_unlocked_key_does_not() {
+    let mut h = Harness::new();
+    let vault = Vault::create("sample-passphrase".into()).unwrap();
+    h.app
+        .store
+        .as_ref()
+        .unwrap()
+        .save_vault(&mut h.app.work, &vault)
+        .unwrap();
+    h.app.vault = Some(vault);
+    h.app.unlocked = true;
+    assert_eq!(h.app.work.vault_lock(), VaultLock::Switch);
+    h.app.dialog = Some(Dialog::Settings);
+    h.activate("Once per session");
+    assert_eq!(h.app.work.vault_lock(), VaultLock::Session);
+    h.app.last_activity = Instant::now() - hopterm_vault::IDLE_LIMIT * 2;
+    h.app.guard_secrets(false, false, SystemTime::now());
+    assert!(h.app.unlocked && h.app.vault.as_mut().unwrap().is_unlocked());
+    h.activate("Lock vault");
+    assert!(!h.app.unlocked && !h.app.vault.as_mut().unwrap().is_unlocked());
+    h.activate("No master password…");
+    assert!(matches!(h.app.dialog, Some(Dialog::NoMaster(_))));
+    h.button("Current master password");
+    h.draw(vec![Input::Text("disposable".into())]);
+    h.button("Remove master key");
+    h.activate("Cancel");
+    assert!(h.app.work.header.is_some());
+    let Harness { ctx, app, dir, .. } = h;
+    drop(app);
+    let mut reopened = App::open(&ctx, Some(dir.path().to_owned()));
+    assert_eq!(reopened.work.vault_lock(), VaultLock::Session);
+    assert!(!reopened.unlocked && !reopened.vault.as_mut().unwrap().is_unlocked());
+}
+
+#[test]
+fn new_host_editor_offers_a_name_next_to_the_address() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    let mut p = Profile::default();
+    p.address.user = "fixture".into();
+    p.address.host = "test.invalid".into();
+    p.address.normalize().unwrap();
+    h.app.dialog = Some(Dialog::Editor(Box::new(Editor::new(p))));
+    h.activate("Optional · defaults to address");
+    h.draw(vec![Input::Text("Lab NAS".into())]);
+    h.activate("Save only");
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.work.hosts[0].address.host, "test.invalid");
+    assert_eq!(h.app.work.hosts[0].address.name, "Lab NAS");
+}
+
+#[test]
+fn removing_master_password_keeps_login_across_restart_and_leaves_live_auth_alone() {
+    let (mut h, _, _) = saved_row();
+    let mut vault = Vault::create("sample-passphrase".into()).unwrap();
+    let p = &mut h.app.work.hosts[0];
+    p.address.host = "sync-keychain.invalid".into();
+    let credential = Credential::store(
+        &p.address,
+        format!("SHA256:{}", "A".repeat(43)),
+        "fixture password",
+        Some(&mut vault),
+    )
+    .unwrap();
+    let id = credential.id;
+    p.credential = Some(credential);
+    h.app.tabs[0].profile = Some(p.clone());
+    h.app
+        .store
+        .as_ref()
+        .unwrap()
+        .save_vault(&mut h.app.work, &vault)
+        .unwrap();
+    h.app.vault = Some(vault);
+    h.app.lock();
+    h.app.dialog = Some(Dialog::Settings);
+    h.activate("No master password…");
+    h.button("Current master password");
+    h.draw(vec![Input::Text("sample-passphrase".into())]);
+    h.activate("Move to keychain");
+    let end = Instant::now() + std::time::Duration::from_secs(35);
+    while matches!(h.app.dialog, Some(Dialog::NoMaster(_))) && Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.draw(vec![]);
+    }
+    assert!(matches!(h.app.dialog, Some(Dialog::Settings)));
+    assert!(h.app.vault.is_none() && h.app.work.header.is_none());
+    assert_eq!(
+        h.app.tabs[0]
+            .profile
+            .as_ref()
+            .unwrap()
+            .credential
+            .as_ref()
+            .unwrap()
+            .id,
+        id
+    );
+    h.button("Set up master key");
+    let Harness { app, dir, .. } = h;
+    drop(app);
+    let (_, w) = Store::open(dir.path()).unwrap();
+    assert!(w.header.is_none());
+    let p = &w.hosts[0];
+    let login = p.credential.as_ref().unwrap();
+    assert!(login.sealed.is_none());
+    assert_ne!(login.id, id);
+    assert_eq!(
+        login.read(&p.address, &mut None).unwrap().as_str(),
+        "fixture password"
+    );
+    login.delete(&p.address).unwrap();
+}

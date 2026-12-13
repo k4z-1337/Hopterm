@@ -194,11 +194,16 @@ class LocalFiles(asyncssh.SFTPServer):
 
 async def monitor(process):
     count = busy = idle = received = sent = 0
+    trace = os.environ.get("HOPTERM_TEST_MONITOR_TRACE") == "1"
+    if trace:
+        print("open", flush=True)
     # Keep the first two samples exact for the rate assertions.
     activity = (18, 21, 33, 15, 11, 16, 25, 22, 19, 37, 24, 18)
     async for request in process.stdin:
         if request not in (b"all\n", b"tick\n", b"all-net\n"):
             break
+        if trace:
+            print(request.decode("ascii").strip(), flush=True)
         count += 1
         disk = ""
         if request != b"tick\n":

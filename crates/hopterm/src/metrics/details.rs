@@ -166,6 +166,10 @@ impl App {
         let network = tab.resources.network;
         tab.resources.pick(ui, &m);
         if network != tab.resources.network {
+            if tab.monitor_started.is_some() {
+                tab.monitor_started = Some(std::time::Instant::now());
+                tab.seen = None;
+            }
             tab.send(Command::MonitorNetwork(tab.resources.network));
         }
         rule(ui);
@@ -204,7 +208,7 @@ fn summary(ui: &mut Ui, tab: &Tab, m: &Metrics) {
     let rows = readings(&selected);
     if tab.state != State::Live || !tab.monitor {
         ui.weak("Collection stopped. Showing the last readings.");
-    } else if tab.seen.is_none_or(|seen| seen.elapsed() >= super::STALE) {
+    } else if !tab.fresh_metrics() {
         ui.weak("Waiting for fresh samples…");
     }
     ui.monospace(format!(

@@ -14,7 +14,7 @@ mod tunnels;
 pub use auth::{AuthQuestion, AuthRequest, Identity, Prompt};
 pub use backup::{BackupRequest, BackupRoute, BackupStream};
 pub use connection::{Gateway, connect, connect_files, connect_persistent, connect_via};
-pub use files::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, copy_between};
+pub use files::{FileAction, FileReply, FileSnapshot, MAX_TEXT_BYTES, TextEncoding, copy_between};
 pub use hopterm_resources::{FileHandles, Mount, Rates};
 pub use keygen::{GeneratedKey, generate_ed25519};
 pub use persistent::PersistentShell;
@@ -285,6 +285,9 @@ pub struct Entry {
 
 #[derive(Debug, Default, Clone)]
 pub struct Metrics {
+    /// Start of this collector. A late reply can arrive after the UI has
+    /// requested a new collector, even if its sample timestamp is recent.
+    pub collector_started: Option<std::time::Instant>,
     /// Local monotonic timestamp when the complete response arrived.
     pub sampled_at: Option<std::time::Instant>,
     /// Elapsed milliseconds, including collection on the server. Zero means less than 1 ms.
