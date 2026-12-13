@@ -32,8 +32,8 @@ The [security model](docs/security.md) still needs independent review. Test reco
 
 ## What’s new in 1.6.4
 
-- **Smoother Remote Desktop sessions.** HopTerm clears the terminal background once per frame and draws large panels directly on Windows software renderers. The display queue holds fewer frames so typing and clicks stay closer to what you see.
-- **Windows Server over Remote Desktop.** HopTerm tries Direct3D 12 first in an RDP session. If hardware rendering is unavailable, Microsoft WARP can draw the window in software. Local Windows sessions still try OpenGL first.
+- **Fast Remote Desktop sessions.** Over RDP, and when you force software rendering, HopTerm draws on the CPU and sends Windows only the parts of the window that changed. On Windows Server 2025 over RDP, buttons and dialogs now respond promptly.
+- **Lighter drawing where pixels are expensive.** Remote and software-rendered sessions skip dialog dimming, shadows and animations. Local Windows sessions still try OpenGL first, with Direct3D 12 and Microsoft WARP as fallbacks.
 - **Startup recovery.** Windows displays a dialog if window initialization fails. [Windows startup help](docs/compatibility.md#windows-server-and-remote-desktop) covers the Visual C++ runtime and how to force software rendering.
 
 **Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.4](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.

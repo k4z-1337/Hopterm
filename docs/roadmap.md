@@ -6,7 +6,7 @@ The next priority is testing VPN recovery, file transfers and saved logins on re
 
 ## Recent changes
 
-- [1.6.4](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4) reduces redraw work and frame queuing on Windows software rendering. Interactive RDP tests on low-core and high-resolution servers remain open.
+- [1.6.4](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4) draws Remote Desktop and software-rendered sessions through GDI and sends only changed pixels. It was confirmed responsive over RDP on Windows Server 2025. Separate terminal windows are unavailable with GDI drawing.
 - [1.6.3](https://github.com/mclol0/Hopterm/releases/tag/v1.6.3) adds [Windows Server startup recovery](compatibility.md#windows-server-and-remote-desktop), Direct3D 12 and Microsoft WARP. The Linux gateway installer remains pinned to the signed 1.6.2 package.
 - [1.6.2](https://github.com/mclol0/Hopterm/releases/tag/v1.6.2) isolates managed gateway tools from system-wide installations. The Ubuntu check reproduces an unknown owner on `/usr/local/bin` and verifies key generation without touching existing tools.
 - [1.6.1](https://github.com/mclol0/Hopterm/releases/tag/v1.6.1) adds [gateway setup over SSH](vpn.md#install-through-an-open-ssh-tab) from Windows, Mac and Linux. HopTerm checks for missing tools and asks before installing or changing IPv4 forwarding.
@@ -19,7 +19,7 @@ The next priority is testing VPN recovery, file transfers and saved logins on re
 
 | Area | What works today | What still needs testing |
 | --- | --- | --- |
-| [Windows startup](compatibility.md#windows-server-and-remote-desktop) | Direct3D 12 over Remote Desktop, software fallback and visible initialization errors. | Verify launch, disconnect and reconnect in a real Windows Server 2025 RDP session. Check both graphics paths and measure CPU usage. |
+| [Windows startup](compatibility.md#windows-server-and-remote-desktop) | GDI drawing over Remote Desktop with Direct3D 12, WARP and OpenGL fallbacks, and visible initialization errors. Interactive use was confirmed on Windows Server 2025 over RDP. | Check disconnect and reconnect, high-DPI servers and low-core machines. Add separate terminal windows to GDI drawing. |
 | [VPN](vpn.md) | Windows x64, Apple silicon, Intel Mac and Linux clients can pair with one Linux gateway. | Check full routing and DNS on physical networks, including loss of connectivity. [Platform details](#vpn-preview) |
 | [Files](transfers.md) | One SFTP browser follows each terminal by default. Drop or paste files, edit text, compare folders and [resume regular files](transfers.md#pause-and-resume-files) after a restart. | Check native drag and paste in Explorer, Finder, GNOME Files and Dolphin. Record Wayland and X11 separately. Use **Copy file** or **Download** for outgoing files on X11. |
 | [Sessions](workspace.md) | Multiple SSH tabs, jump hosts, optional tmux reattachment and [local, reverse and SOCKS5 forwarding](tunnels.md). | Interrupt jump chains, keyboard-interactive logins and saved forwards. Check sleep, network changes and expired agent keys. Confirm recovery never replays commands. |

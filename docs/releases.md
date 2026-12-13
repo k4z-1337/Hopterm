@@ -81,7 +81,7 @@ Review the macOS runners before [GitHub begins deprecating both images in August
 
 ### Windows rendering checks
 
-On the hosted Windows Server 2025 x64 runner, smoke-test startup twice, first with the default renderer and then with `HOPTERM_SOFTWARE_RENDERING=1`. Use a fresh output directory for each run and check both screenshots. Test [Remote Desktop startup](compatibility.md#windows-server-and-remote-desktop) separately in an interactive RDP session.
+On the hosted Windows Server 2025 x64 runner, smoke-test startup three times: with the default renderer, with `HOPTERM_SOFTWARE_RENDERING=1`, which must select GDI, and with `HOPTERM_RENDERER=warp`, which must select WARP. Use a fresh output directory for each run and check both screenshots. Test [Remote Desktop startup](compatibility.md#windows-server-and-remote-desktop) separately in an interactive RDP session.
 
 ### Windows Explorer acceptance
 

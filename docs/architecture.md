@@ -20,7 +20,7 @@ The [desktop application](../crates/hopterm) is a native Rust process on Windows
 
 ## Windows rendering
 
-A Remote Desktop session starts with Direct3D 12. A local session tries OpenGL first, then Direct3D 12. If hardware acceleration is unavailable, HopTerm can use Microsoft WARP on the CPU. [Force software rendering](compatibility.md#windows-server-and-remote-desktop) to test this path independently. Windows initialization errors use a native dialog so the message is visible before egui can draw.
+A Remote Desktop session starts with GDI drawing: egui is rasterized on the CPU, compared with the previous frame in tiles, and only changed tiles are copied to the window. Direct3D 12, Microsoft WARP and OpenGL remain fallbacks. A local session tries OpenGL first, then Direct3D 12 and WARP. [Force software rendering](compatibility.md#windows-server-and-remote-desktop) to test this path independently. Windows initialization errors use a native dialog so the message is visible before egui can draw.
 
 ## Opening a local directory
 

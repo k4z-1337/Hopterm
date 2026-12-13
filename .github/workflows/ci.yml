@@ -171,8 +171,9 @@ jobs:
         timeout-minutes: 3
         run: |
           $failed = $false
-          foreach ($mode in 'default', 'warp') {
-            $env:HOPTERM_SOFTWARE_RENDERING = if ($mode -eq 'warp') { '1' } else { $null }
+          foreach ($mode in 'default', 'software', 'warp') {
+            $env:HOPTERM_SOFTWARE_RENDERING = if ($mode -eq 'software') { '1' } else { $null }
+            $env:HOPTERM_RENDERER = if ($mode -eq 'warp') { 'warp' } else { $null }
             $dir = Join-Path $env:RUNNER_TEMP "hopterm-$mode-$([guid]::NewGuid())"
             $launch = @{
               FilePath = (Resolve-Path 'target/release/hopterm.exe').Path
@@ -199,8 +200,11 @@ jobs:
             }
             # Never include raw logs, user paths or screenshot contents in annotations.
             $tail = (Get-Content -LiteralPath "$dir.stderr","$dir.stdout" -Tail 15) -join ' '
-            $renderer = [regex]::Match($tail, 'HopTerm renderer: (Direct3D|OpenGL|Software)\b').Groups[1].Value
-            if ($mode -eq 'warp' -and $renderer -and $renderer -ne 'Software') {
+            $renderer = [regex]::Match($tail, 'HopTerm renderer: (Gdi|Direct3D|OpenGL|Software)\b').Groups[1].Value
+            if ($mode -eq 'software' -and $renderer -ne 'Gdi') {
+              $reason += 'GDI renderer was not selected'
+            }
+            if ($mode -eq 'warp' -and $renderer -ne 'Software') {
               $reason += 'Software renderer was not selected'
             }
             if ($reason) {

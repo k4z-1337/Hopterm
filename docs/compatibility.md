@@ -34,11 +34,13 @@ If you disconnected sync on a release candidate and now see **Review**, open **T
 
 If 1.6.3 opens but becomes slow to respond on Remote Desktop, install 1.6.4 or later. The rendering changes apply automatically, including on a local tab. If the window is too slow to use the updater, run the installer under the same Windows account. Keep your existing settings.
 
+In a Remote Desktop session, 1.6.4 draws the window on the CPU and copies only the changed parts through Windows GDI. Remote Desktop then transmits a button highlight instead of the whole window. The same path is used when you force software rendering. Remote and software-rendered sessions also skip dialog dimming, shadows and animations. Separate terminal windows are unavailable with GDI drawing. The terminal stays in its tab.
+
 Use Windows x64 with a graphical desktop. On Windows Server, choose **Desktop Experience**. HopTerm requires the Microsoft Visual C++ x64 runtime. If Windows reports a missing `VCRUNTIME140.dll`, install or repair the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe).
 
 If HopTerm 1.6.1 or 1.6.2 closes without a window or reports that OpenGL 2.0 is required, [download 1.6.4](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4) manually. Run Setup as the same user or extract the ZIP to a fresh folder. Keep your workspace, profiles and vault intact.
 
-Remote Desktop sessions try Direct3D 12 first. Local Windows sessions try OpenGL first, then Direct3D 12. Microsoft WARP provides an automatic software fallback. To force WARP for one launch, open PowerShell in a fresh window and run the following commands. For a portable copy, replace the last line with the path to your extracted `hopterm.exe`.
+Remote Desktop sessions try GDI first, then Direct3D 12, Microsoft WARP and OpenGL. Local Windows sessions try OpenGL first, then Direct3D 12 and WARP. To force software rendering for one launch, open PowerShell in a fresh window and run the following commands. HopTerm tries GDI and then WARP. For a portable copy, replace the last line with the path to your extracted `hopterm.exe`.
 
 ```powershell
 $env:HOPTERM_SOFTWARE_RENDERING = "1"
@@ -46,6 +48,14 @@ $env:HOPTERM_SOFTWARE_RENDERING = "1"
 ```
 
 Close that PowerShell window to discard the override. If window initialization still fails, record the text in the Windows dialog and whether you were using Remote Desktop.
+
+These variables help with diagnosis. Set them the same way for one launch.
+
+| Variable | Effect |
+| --- | --- |
+| `HOPTERM_RENDERER` | `gdi`, `d3d`, `warp` or `opengl` tries only that renderer, with no fallback. |
+| `HOPTERM_LEAN_UI` | `1` turns off dialog dimming, shadows and animations. `0` keeps them, even over Remote Desktop. |
+| `HOPTERM_FRAME_LOG` | A file path. With GDI drawing, HopTerm appends the time each frame took and how many pixels changed. The file contains no terminal text. |
 
 ## Automatic updates
 
