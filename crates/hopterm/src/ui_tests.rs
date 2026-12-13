@@ -2,6 +2,37 @@
 use super::*;
 use egui::{Event as Input, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
 
+#[test]
+fn plain_terminal_uses_the_frame_clear_instead_of_painting_over_it() {
+    let mut h = Harness::new();
+    h.app.tabs[0].profile = None;
+    h.app.sidebar = false;
+    let frame = eframe::Frame::_new_kittest();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 784.))),
+        focused: true,
+        ..Default::default()
+    };
+    for theme in [Theme::Midnight, Theme::Paper, Theme::Classic] {
+        style::style(&h.ctx, theme);
+        let graphics = h.ctx.run(input.clone(), |ctx| h.app.window(ctx, &frame));
+        let clear = eframe::App::clear_color(&h.app, &h.ctx.style().visuals);
+        let bg = hopterm_terminal::Terminal::background(theme != Theme::Paper);
+        assert_eq!(clear, bg.to_normalized_gamma_f32());
+        let center = pos2(640., 392.);
+        for shape in graphics.shapes {
+            if let egui::Shape::Rect(r) = shape.shape {
+                assert!(
+                    r.fill == egui::Color32::TRANSPARENT
+                        || !r.rect.contains(center)
+                        || !shape.clip_rect.contains(center),
+                    "overdraw at {center:?}"
+                );
+            }
+        }
+    }
+}
+
 struct Harness {
     ctx: Context,
     app: App,

@@ -369,7 +369,7 @@ pub fn show(ui: &mut Ui, t: &mut Tab, collapsed: &mut bool) -> bool {
     let (panel, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let p = ui.painter();
     if ui.visuals().dark_mode {
-        p.rect_filled(panel, 0., ui.visuals().panel_fill);
+        crate::chrome::panel(p, panel, ui.visuals().panel_fill);
     } else {
         crate::chrome::gradient(p, panel, color(0xf2f5f9), color(0xe7ecf2), false);
         p.hline(

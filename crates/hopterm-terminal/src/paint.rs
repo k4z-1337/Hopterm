@@ -89,9 +89,13 @@ impl Run {
 }
 
 impl Terminal {
+    /// The default fill beneath cells without an explicit background.
+    pub fn background(dark: bool) -> Color32 {
+        color(Color::Named(NamedColor::Background), dark)
+    }
+
     pub(super) fn paint(&mut self, ui: &Ui, viewport: Rect) {
-        let bg = color(Color::Named(NamedColor::Background), self.dark);
-        ui.painter().rect_filled(viewport, 0.0, bg);
+        let bg = Self::background(self.dark);
         if !viewport.is_positive() || !ui.is_rect_visible(viewport) {
             return;
         }

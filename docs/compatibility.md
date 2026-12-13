@@ -1,20 +1,20 @@
-# HopTerm Desktop 1.6.3
+# HopTerm Desktop 1.6.4
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.6.3). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.6.3.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.6.4.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
 For the optional [VPN preview](vpn.md), choose **Tools → WireGuard VPN → Set up VPN** in the Windows x64 desktop, use the Linux Debian package, or install the Mac disk image’s VPN kit. All clients need a Linux gateway. Installing the desktop alone leaves networking unchanged. VPN tools are managed separately from the desktop updater.
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.6.3/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.6.4/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.6.3-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.6.3-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.6.3-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.6.4-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.6.4-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.6.4-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 
@@ -32,9 +32,11 @@ If you disconnected sync on a release candidate and now see **Review**, open **T
 
 ## Windows Server and Remote Desktop
 
+If 1.6.3 opens but becomes slow to respond on Remote Desktop, install 1.6.4 or later. The rendering changes apply automatically, including on a local tab. If the window is too slow to use the updater, run the installer under the same Windows account. Keep your existing settings.
+
 Use Windows x64 with a graphical desktop. On Windows Server, choose **Desktop Experience**. HopTerm requires the Microsoft Visual C++ x64 runtime. If Windows reports a missing `VCRUNTIME140.dll`, install or repair the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe).
 
-If HopTerm 1.6.1 or 1.6.2 closes without a window or reports that OpenGL 2.0 is required, [download 1.6.3](https://github.com/mclol0/Hopterm/releases/tag/v1.6.3) manually. Run Setup as the same user or extract the ZIP to a fresh folder. Keep your workspace, profiles and vault intact.
+If HopTerm 1.6.1 or 1.6.2 closes without a window or reports that OpenGL 2.0 is required, [download 1.6.4](https://github.com/mclol0/Hopterm/releases/tag/v1.6.4) manually. Run Setup as the same user or extract the ZIP to a fresh folder. Keep your workspace, profiles and vault intact.
 
 Remote Desktop sessions try Direct3D 12 first. Local Windows sessions try OpenGL first, then Direct3D 12. Microsoft WARP provides an automatic software fallback. To force WARP for one launch, open PowerShell in a fresh window and run the following commands. For a portable copy, replace the last line with the path to your extracted `hopterm.exe`.
 

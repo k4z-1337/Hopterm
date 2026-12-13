@@ -73,7 +73,7 @@ fn render(ctx: &Context, tab: &mut Tab, blocked: bool, font: f32) -> Action {
                 ui.disable();
             }
             tab.terminal.set_font_size(font);
-            for event in tab.terminal.show(ui) {
+            for event in tab.terminal.show_on_background(ui) {
                 tab.handle(event);
             }
         });

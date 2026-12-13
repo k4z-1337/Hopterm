@@ -240,6 +240,17 @@ impl Terminal {
 
     /// Fill the available rectangle. Give each pane a stable parent UI ID.
     pub fn show(&mut self, ui: &mut Ui) -> Vec<TerminalEvent> {
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            0.0,
+            Self::background(ui.visuals().dark_mode),
+        );
+        self.show_on_background(ui)
+    }
+
+    /// Draw only cell contents. The caller must first clear the pane to
+    /// [Self::background], for example with the native frame clear operation.
+    pub fn show_on_background(&mut self, ui: &mut Ui) -> Vec<TerminalEvent> {
         self.dark = ui.visuals().dark_mode;
         self.cell = ui.fonts_mut(|f| {
             vec2(

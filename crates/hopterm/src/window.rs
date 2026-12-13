@@ -73,99 +73,97 @@ impl App {
         if self.dialog.is_none() && !Popup::is_any_open(ctx) {
             self.shortcuts(ctx);
         }
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(ctx.style().visuals.panel_fill))
-            .show(ctx, |ui| {
-                ui.visuals_mut().disabled_alpha = 1.;
-                if self.dialog.is_some() {
-                    ui.disable();
-                }
-                let r = ui.max_rect();
-                let w = r.width();
-                let h = r.height();
-                let top = CAPTION + MENUBAR;
-                let caption_rect = box_at(r.min, 0., 0., w, CAPTION);
-                let title = format!(
-                    "{}   /   {}",
-                    destination(&self.tabs[self.active]),
-                    if self.files { "Files" } else { "Hosts" }
-                );
-                caption(
-                    &mut child(ui, "caption", caption_rect),
-                    self.logo.id(),
-                    &title,
-                );
-                self.menubar(&mut child(
-                    ui,
-                    "menu",
-                    box_at(r.min, 0., CAPTION, w, MENUBAR),
-                ));
-                let mut side = 0.;
-                if self.sidebar {
-                    let max_width = (w - 525.).clamp(274., 465.);
-                    side = self
-                        .sidebar_width
-                        .unwrap_or((w * 0.24).round().clamp(300., 368.))
-                        .clamp(274., max_width);
-                    let rail = box_at(r.min, 0., top, side, h - top);
-                    self.rail(&mut child(ui, "rail", rail), frame);
-                }
-                let main = box_at(r.min, side, top, w - side, h - top);
-                self.tab_bar(&mut child(
-                    ui,
-                    "tabs",
-                    box_at(main.min, 0., 0., main.width(), TABBAR),
-                ));
-                self.status(&child(
-                    ui,
-                    "status",
-                    box_at(main.min, 0., main.height() - FOOTER, main.width(), FOOTER),
-                ));
-                let t = &self.tabs[self.active];
-                let stats = if t.supports_monitor() {
-                    if self.collapsed { 34. } else { 109. }
-                } else {
-                    0.
-                };
-                if stats > 0. {
-                    let chart = box_at(
-                        main.min,
-                        0.,
-                        main.height() - FOOTER - stats,
-                        main.width(),
-                        stats,
-                    );
-                    if metrics::show(
-                        &mut child(ui, "resources", chart),
-                        &mut self.tabs[self.active],
-                        &mut self.collapsed,
-                    ) {
-                        self.resource_details();
-                    }
-                }
-                let shell = box_at(
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            ui.visuals_mut().disabled_alpha = 1.;
+            if self.dialog.is_some() {
+                ui.disable();
+            }
+            let r = ui.max_rect();
+            let w = r.width();
+            let h = r.height();
+            let top = CAPTION + MENUBAR;
+            let caption_rect = box_at(r.min, 0., 0., w, CAPTION);
+            let title = format!(
+                "{}   /   {}",
+                destination(&self.tabs[self.active]),
+                if self.files { "Files" } else { "Hosts" }
+            );
+            caption(
+                &mut child(ui, "caption", caption_rect),
+                self.logo.id(),
+                &title,
+            );
+            self.menubar(&mut child(
+                ui,
+                "menu",
+                box_at(r.min, 0., CAPTION, w, MENUBAR),
+            ));
+            let mut side = 0.;
+            if self.sidebar {
+                let max_width = (w - 525.).clamp(274., 465.);
+                side = self
+                    .sidebar_width
+                    .unwrap_or((w * 0.24).round().clamp(300., 368.))
+                    .clamp(274., max_width);
+                let rail = box_at(r.min, 0., top, side, h - top);
+                self.rail(&mut child(ui, "rail", rail), frame);
+            }
+            let main = box_at(r.min, side, top, w - side, h - top);
+            self.tab_bar(&mut child(
+                ui,
+                "tabs",
+                box_at(main.min, 0., 0., main.width(), TABBAR),
+            ));
+            self.status(&child(
+                ui,
+                "status",
+                box_at(main.min, 0., main.height() - FOOTER, main.width(), FOOTER),
+            ));
+            let t = &self.tabs[self.active];
+            let stats = if t.supports_monitor() {
+                if self.collapsed { 34. } else { 109. }
+            } else {
+                0.
+            };
+            if stats > 0. {
+                let chart = box_at(
                     main.min,
                     0.,
-                    TABBAR,
+                    main.height() - FOOTER - stats,
                     main.width(),
-                    main.height() - TABBAR - stats - FOOTER,
+                    stats,
                 );
-                self.terminals(&mut child(ui, "shells", shell), frame);
-                if side > 0. {
-                    let edge = box_at(r.min, side - 3., top, 6., h - top);
-                    let grab = ui
-                        .interact(edge, ui.id().with("resize-rail"), Sense::click_and_drag())
-                        .on_hover_cursor(CursorIcon::ResizeHorizontal);
-                    if grab.dragged() {
-                        self.sidebar_width =
-                            Some((side + grab.drag_delta().x).clamp(274., (w - 525.).max(274.)))
-                    }
-                    if grab.double_clicked() {
-                        self.sidebar_width = None
-                    }
+                if metrics::show(
+                    &mut child(ui, "resources", chart),
+                    &mut self.tabs[self.active],
+                    &mut self.collapsed,
+                ) {
+                    self.resource_details();
                 }
-                resize_edges(ui);
-            });
+            }
+            let shell = box_at(
+                main.min,
+                0.,
+                TABBAR,
+                main.width(),
+                main.height() - TABBAR - stats - FOOTER,
+            );
+            self.terminals(&mut child(ui, "shells", shell), frame);
+            if side > 0. {
+                let edge = box_at(r.min, side - 3., top, 6., h - top);
+                let grab = ui
+                    .interact(edge, ui.id().with("resize-rail"), Sense::click_and_drag())
+                    .on_hover_cursor(CursorIcon::ResizeHorizontal);
+                if grab.dragged() {
+                    self.sidebar_width =
+                        Some((side + grab.drag_delta().x).clamp(274., (w - 525.).max(274.)))
+                }
+                if grab.double_clicked() {
+                    self.sidebar_width = None
+                }
+            }
+            resize_edges(ui);
+        });
     }
     fn menubar(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
@@ -263,7 +261,9 @@ impl App {
         let r = ui.max_rect();
         let w = r.width() - 1.;
         let ctx = ui.ctx().clone();
-        if !ui.visuals().dark_mode {
+        if ui.visuals().dark_mode {
+            panel(ui.painter(), r, ui.visuals().panel_fill);
+        } else {
             gradient(ui.painter(), r, color(0xeff2f7), color(0xe3e9f0), true);
         }
         ui.painter()
@@ -633,7 +633,9 @@ impl App {
     fn tab_bar(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let ctx = ui.ctx().clone();
-        if !ui.visuals().dark_mode {
+        if ui.visuals().dark_mode {
+            panel(ui.painter(), r, ui.visuals().panel_fill);
+        } else {
             gradient(ui.painter(), r, color(0xe8edf4), color(0xd5dee9), false);
         }
         ui.painter()
@@ -1050,8 +1052,6 @@ impl App {
         let r = ui.max_rect();
         let dark = ui.visuals().dark_mode;
         let edge = if dark { color(0x344359) } else { line(ui) };
-        ui.painter()
-            .rect_filled(r, 0., if dark { color(0x0c111a) } else { C::WHITE });
         if dark {
             ui.painter()
                 .hline(r.x_range(), r.top() + 1., Stroke::new(2.0f32, edge));
@@ -1170,7 +1170,7 @@ impl App {
             }
             t.terminal
                 .set_font_size((self.work.settings.font - if split { 2. } else { 0. }).max(10.));
-            for event in t.terminal.show(&mut body) {
+            for event in t.terminal.show_on_background(&mut body) {
                 t.handle(event)
             }
         }

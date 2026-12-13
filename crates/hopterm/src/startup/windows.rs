@@ -28,6 +28,10 @@ fn configure(options: &mut NativeOptions, backend: Backend) {
         return;
     }
     options.renderer = Renderer::Wgpu;
+    // Bound the presentation queue on remote displays. Dithering adds
+    // per-pixel work on WARP even when the terminal is a single flat color.
+    options.dithering = false;
+    options.wgpu_options.desired_maximum_frame_latency = Some(1);
     let mut setup = WgpuSetupCreateNew::default();
     setup.instance_descriptor.backends = wgpu::Backends::DX12;
     // Windows supplies FXC. No separate shader compiler or Vulkan SDK is needed.
@@ -66,6 +70,7 @@ pub fn run(options: NativeOptions, smoke: Option<Smoke>, startup: Startup) -> ef
             Box::new(|cc| {
                 // Both renderers create their device before invoking this closure.
                 let (smoke, startup) = pending.take().ok_or("HopTerm already started")?;
+                crate::software::install(cc);
                 if testing {
                     eprintln!("HopTerm renderer: {backend:?}");
                 }

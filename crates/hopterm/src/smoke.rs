@@ -337,6 +337,10 @@ impl Smoke {
                         "copy-to-server.png",
                         "changelog.png",
                     ][self.page];
+                    #[cfg(windows)]
+                    if first.profile.is_none() && self.page == 0 {
+                        check_desktop_colors(&image);
+                    }
                     screenshot(&self.dir, name, &image);
                     self.frames = 0;
                     self.page += 1;
@@ -492,6 +496,22 @@ fn measured(tab: &Tab) -> bool {
             && m.rx == Some(1024.)
             && m.tx == Some(256.)
     })
+}
+
+/// Exercise the native clear and the three large fills on the actual
+/// swapchain. A PNG header alone does not catch missing or swapped colors.
+#[cfg(windows)]
+fn check_desktop_colors(image: &egui::ColorImage) {
+    let colors = [[12, 17, 26], [25, 31, 41], [16, 21, 29]];
+    for [r, g, b] in colors {
+        let near = |c: &&egui::Color32| {
+            c.r().abs_diff(r) <= 2 && c.g().abs_diff(g) <= 2 && c.b().abs_diff(b) <= 2
+        };
+        assert!(
+            image.pixels.iter().filter(near).take(1024).count() == 1024,
+            "Missing desktop color {r}, {g}, {b}"
+        );
+    }
 }
 
 fn screenshot(dir: &Path, name: &str, image: &egui::ColorImage) {

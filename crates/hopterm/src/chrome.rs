@@ -17,7 +17,26 @@ pub fn child(ui: &mut Ui, salt: impl std::hash::Hash, r: Rect) -> Ui {
     sub.set_clip_rect(ui.clip_rect().intersect(r));
     sub
 }
+pub fn panel(p: &Painter, r: Rect, fill: C) {
+    #[cfg(windows)]
+    if crate::software::paint(p, r, [fill; 4]) {
+        return;
+    }
+    p.rect_filled(r, 0., fill);
+}
 pub fn gradient(p: &Painter, r: Rect, first: C, last: C, across: bool) {
+    #[cfg(windows)]
+    if crate::software::paint(
+        p,
+        r,
+        if across {
+            [first, last, first, last]
+        } else {
+            [first, first, last, last]
+        },
+    ) {
+        return;
+    }
     let mut mesh = Mesh::default();
     for (pos, c) in [
         (r.left_top(), first),
@@ -444,11 +463,25 @@ pub fn footer_row(ui: &mut Ui, r: Rect, name: &str, title: &str, key: Option<&st
     resp
 }
 pub fn inset(ui: &Ui, r: Rect) {
-    ui.painter().rect(
-        r,
-        3.,
-        sunken(ui),
-        Stroke::new(1.0f32, line(ui)),
-        StrokeKind::Inside,
-    );
+    rounded_panel(ui.painter(), r, 3, sunken(ui));
+    ui.painter()
+        .rect_stroke(r, 3., Stroke::new(1.0f32, line(ui)), StrokeKind::Inside);
+}
+
+/// Preserve egui's rounded edges. The opaque middle does not need a texture.
+pub fn rounded_panel(p: &Painter, r: Rect, radius: u8, fill: C) {
+    #[cfg(windows)]
+    {
+        let middle = r.shrink2(vec2(0., f32::from(radius) + 1.));
+        if crate::software::paint(p, middle, [fill; 4]) {
+            for strip in [
+                Rect::from_min_max(r.min, middle.right_top()),
+                Rect::from_min_max(middle.left_bottom(), r.max),
+            ] {
+                p.with_clip_rect(strip).rect_filled(r, radius, fill);
+            }
+            return;
+        }
+    }
+    p.rect_filled(r, radius, fill);
 }

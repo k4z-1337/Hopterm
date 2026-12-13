@@ -20,6 +20,8 @@ mod relay;
 mod resume;
 mod session;
 mod smoke;
+#[cfg(windows)]
+mod software;
 mod startup;
 mod style;
 mod sync;
@@ -802,6 +804,12 @@ impl App {
     }
 }
 impl eframe::App for App {
+    // A native clear replaces multiple textured, blended, window-sized quads.
+    // Pane margins and unstyled terminal cells can use the cleared pixels.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        hopterm_terminal::Terminal::background(visuals.dark_mode).to_normalized_gamma_f32()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.smoke.is_none() && self.fatal.is_none() {
             self.updates.install_on_exit();

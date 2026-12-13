@@ -844,7 +844,7 @@ pub fn panel(
     }
 
     let table = at(0., 140., width, (bounds.height() - 168.).max(75.));
-    ui.painter().rect_filled(table, 4., sunken(ui));
+    crate::chrome::rounded_panel(ui.painter(), table, 4, sunken(ui));
     let header = table_header(ui, at(1., 141., width - 2., 29.));
     if action == Some(Action::Options) {
         Popup::open_id(ui.ctx(), Popup::default_response_id(&header));
