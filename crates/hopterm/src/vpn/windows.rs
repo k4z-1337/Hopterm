@@ -90,6 +90,9 @@ impl Request {
         let id = Uuid::new_v4().simple().to_string();
         let mut input = None;
         let token = match action {
+            VpnAction::CheckGateway | VpnAction::InstallGateway { .. } => {
+                return Err("Gateway setup requires a direct SSH connection.".into());
+            }
             VpnAction::Identity => format!("client-identity.{id}"),
             VpnAction::Status => format!("client-status.{id}"),
             VpnAction::Stop => format!("client-stop.{id}"),

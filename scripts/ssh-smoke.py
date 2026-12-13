@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -645,12 +646,67 @@ async def main():
         (app / "logs/access.log").write_bytes(("\n".join(access_log()) + "\n").encode())
         (app / "logs/error.log").touch()
 
+        gateway_mode = None
+        gateway_scripts = Path(__file__).resolve().parents[1] / "crates/hopterm-ssh/src/gateway"
+
         async def gateway(process):
-            # Protocol fixture only. Never run a helper, sudo or any shell.
-            operation = process.command.removeprefix("sudo -n /usr/bin/hopterm-vpn gateway-")
-            if process.term_type or operation not in ("identity", "start", "stop", "status"):
+            # Parse the wire format only. Never run a helper, sudo or any shell.
+            nonlocal gateway_mode
+            marker = os.environ.get("HOPTERM_TEST_WORKSPACE", "")
+            if process.term_type or (marker and marker in process.command) or secret in process.command:
+                return process.exit(126)
+            args = shlex.split(process.command)
+            if args[:8] == ["/usr/bin/sudo", "-k", "-S", "-p", "HT_ADMIN_PROMPT", "--", "/bin/bash", "-c"]:
+                gate = 'printf HT_ADMIN_READY >&2; IFS= read -r ack && [ "$ack" = HT_RUN ] || exit 1; exec '
+                if len(args) != 9 or not args[8].startswith(gate):
+                    return process.exit(126)
+                args = shlex.split(args[8].removeprefix(gate))
+                if "vpn-no-prompt" not in faults:
+                    process.stderr.write(b"fixture-diagnostic\x1b[2J\nHT_ADMIN_")
+                    await asyncio.sleep(0.01)
+                    process.stderr.write(b"PROMPT")
+                    expected = (marker + ": $()'! \n").encode()
+                    if not marker or not hmac.compare_digest(await process.stdin.readline(), expected):
+                        faults.add("vpn-unexpected-input")
+                        return process.exit(1)
+                    if "vpn-repeat" in faults:
+                        process.stderr.write(b"fixture-diagnostic\nHT_ADMIN_PROMPT")
+                        if await process.stdin.read():
+                            faults.add("vpn-unexpected-input")
+                        return process.exit(1)
+                process.stderr.write(b"HT_ADMIN_READY")
+                if await process.stdin.readline() != b"HT_RUN\n":
+                    return process.exit(126)
+            elif args[:4] == ["/usr/bin/sudo", "-k", "-n", "--"]:
+                args = args[4:]
+            elif args[:2] == ["sudo", "-n"]:
+                args = args[2:]
+            elif args == ["/bin/sh", "-c", (gateway_scripts / "check.sh").read_text("utf8"), "hopterm-check"]:
+                if await process.stdin.read() or "vpn-unexpected-input" in faults:
+                    return process.exit(126)
+                tools = int(gateway_mode is not None)
+                forward = int(gateway_mode == "forward")
+                report = f"ready ubuntu-24.04 {tools} {tools} {tools} 1 1 {forward} 1 {tools}\n"
+                process.stdout.write(report.encode())
+                return process.exit(0)
+            else:
                 return process.exit(126)
             payload = await process.stdin.read()
+            if len(args) == 5 and args[-1] in ("keep", "forward"):
+                program = (gateway_scripts / "install.sh").read_text("utf8")
+                if args[:4] != ["/bin/bash", "-c", program, "hopterm-install"] or payload:
+                    return process.exit(126)
+                if "vpn-install-refused" in faults:
+                    process.stderr.write(b"fixture-diagnostic\x1b[2J")
+                    return process.exit(126)
+                gateway_mode = args[-1]
+                process.stdout.write(b"installed\n")
+                return process.exit(0)
+            if len(args) != 2 or args[0] != "/usr/bin/hopterm-vpn" or not args[1].startswith("gateway-"):
+                return process.exit(126)
+            operation = args[1].removeprefix("gateway-")
+            if operation not in ("identity", "start", "stop", "status"):
+                return process.exit(126)
             if (operation == "start") != bool(payload):
                 return process.exit(2)
             process.stderr.write(b"fixture-diagnostic\x1b[2J")
@@ -676,7 +732,8 @@ async def main():
                 return
             if workspace:
                 await workspace.handle(process)
-            elif command and command.startswith("sudo -n /usr/bin/hopterm-vpn gateway-"):
+            elif command and (command.startswith(("sudo -n /usr/bin/hopterm-vpn gateway-", "/usr/bin/sudo -k "))
+                              or command.endswith(" hopterm-check")):
                 await gateway(process)
             elif command and "/proc/uptime" in command and "echo HT1" in command:
                 await monitor(process)

@@ -1440,3 +1440,34 @@ fn windows_vpn_setup_can_be_reviewed_and_cancelled_without_ssh() {
     h.activate("Done");
     assert!(h.app.dialog.is_none());
 }
+
+#[test]
+fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    let tab = &mut h.app.tabs[0];
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    tab.key = Some(fingerprint.clone());
+    tab.pinned_at_connect = true;
+    h.app.work.trust.insert(
+        tab.profile.as_ref().unwrap().address.endpoint(),
+        fingerprint,
+    );
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Set up gateway…");
+    let Some(crate::dialogs::Dialog::Vpn(mut panel)) = h.app.dialog.take() else {
+        panic!()
+    };
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0\n");
+    h.app.dialog = Some(crate::dialogs::Dialog::Vpn(panel));
+    h.activate("Install on gateway");
+    h.button("I reviewed and approve this change");
+    h.activate("Enable server-wide IPv4 forwarding until reboot");
+    h.activate("I reviewed and approve this change");
+    h.app.tabs[0].id = 55;
+    h.activate("Install on gateway");
+    h.button("SSH session changed. Choose the gateway and review again.");
+    h.activate("Back");
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
+}

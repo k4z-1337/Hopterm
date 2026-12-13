@@ -2,6 +2,7 @@
 //! firewall rules and routing changes outside the desktop process.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod client;
+mod gateway;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -46,12 +47,6 @@ fn local(action: VpnAction) -> Receiver<Reply> {
         };
         let _ = tx.send(result);
     });
-    rx
-}
-
-fn request(t: &Tab, action: VpnAction) -> Receiver<Reply> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    t.send(Command::Vpn(Box::new(VpnRequest { action, reply })));
     rx
 }
 
@@ -102,6 +97,8 @@ impl Pair {
 }
 
 enum Waiting {
+    Check(Gateway, Option<Plan>),
+    Provision(gateway::Check),
     #[cfg(windows)]
     Install,
     LocalKeys(Gateway, Plan),
@@ -119,6 +116,10 @@ impl Waiting {
             Self::Install => {
                 "Verifying the signed release and WireGuard driver. Approve the Windows prompt to install."
             }
+            Self::Check(..) => "Checking the Linux gateway over SSH…",
+            Self::Provision(_) => {
+                "Installing and verifying tools on the Linux gateway. Keep this SSH tab connected. This may take several minutes."
+            }
             Self::RemoteKeys(..) => "Reading the gateway’s public keys over SSH…",
             Self::GatewayStart(_) => "Starting the Linux gateway…",
             Self::GatewayStop => "Stopping the Linux gateway…",
@@ -132,6 +133,7 @@ impl Waiting {
     }
 }
 enum Review {
+    Gateway(gateway::Check),
     #[cfg(windows)]
     Install,
     Pair(Pair),
@@ -140,6 +142,7 @@ enum Review {
 }
 
 pub struct Panel {
+    admin: Option<(Gateway, crate::model::Secret)>,
     #[cfg(any(target_os = "macos", windows))]
     installation: Installation,
     tab: u64,
@@ -160,6 +163,7 @@ impl Panel {
             .get(app.active)
             .and_then(|t| Gateway::for_tab(t, app));
         let mut panel = Self {
+            admin: None,
             #[cfg(any(target_os = "macos", windows))]
             installation: if cfg!(test) {
                 Installation::Ready
@@ -183,6 +187,7 @@ impl Panel {
         panel
     }
     fn select(&mut self, g: &Gateway) {
+        self.admin = None;
         self.tab = g.tab;
         self.endpoint = g
             .host
@@ -207,6 +212,8 @@ impl Panel {
             }
         };
         match step {
+            Waiting::Check(g, plan) => self.checked(app, g, plan, bytes)?,
+            Waiting::Provision(check) => self.installed(app, check, &bytes)?,
             #[cfg(windows)]
             Waiting::Install => {
                 exact("installed")?;
@@ -217,7 +224,7 @@ impl Panel {
             }
             Waiting::LocalKeys(g, plan) => {
                 let own = Identity::decode(&bytes)?;
-                let rx = request(g.current(app)?, VpnAction::Identity);
+                let rx = self.remote(app, &g, VpnAction::Identity)?;
                 self.begin(Waiting::RemoteKeys(g, plan, own), rx);
             }
             Waiting::RemoteKeys(server, plan, own) => {
@@ -334,6 +341,22 @@ impl Panel {
                 );
                 ui.weak("WireGuard 51820   ·   Rosenpass 51821");
             });
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(ActionButton::new("Set up gateway…")).clicked() {
+                    self.check_gateway(app, g, None);
+                }
+                if ui.add(ActionButton::new("Gateway status")).clicked() {
+                    match self.remote(app, g, VpnAction::Status) {
+                        Ok(rx) => self.begin(Waiting::Status("Gateway"), rx),
+                        Err(e) => self.error = e,
+                    }
+                }
+                if ui.add(ActionButton::new("Stop gateway…")).clicked() {
+                    self.consent = false;
+                    self.review = Some(Review::Stop(g.clone()));
+                }
+            });
+            self.auth_field(ui, g);
             rule(ui);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.full, false, "Selected networks");
@@ -357,7 +380,9 @@ impl Panel {
                 );
             }
             ui.colored_label(accent(ui), "Kill switch enabled before the tunnel starts");
-            ui.label("Prepare creates keys on both machines. Private keys stay on each device.");
+            ui.label(
+                "Prepare checks the gateway first. Review any missing tools before pairing keys.",
+            );
             #[cfg(target_os = "macos")]
             ui.weak("macOS handles administrator approval for local VPN actions.");
             #[cfg(windows)]
@@ -376,19 +401,9 @@ impl Panel {
                     .clicked()
                     && let Ok(plan) = &plan
                 {
-                    self.begin(
-                        Waiting::LocalKeys(g.clone(), plan.clone()),
-                        local(VpnAction::Identity),
-                    );
+                    self.check_gateway(app, g, Some(plan.clone()));
                 }
-                if ui.add(ActionButton::new("Gateway status")).clicked()
-                    && let Ok(tab) = g.current(app)
-                {
-                    self.begin(Waiting::Status("Gateway"), request(tab, VpnAction::Status));
-                }
-                if ui.add(ActionButton::new("Stop gateway…")).clicked() {
-                    self.review = Some(Review::Stop(g.clone()));
-                }
+                ui.weak("Next, review fingerprints and choose Start VPN.");
             });
             if let Err(e) = plan {
                 ui.weak(e);
@@ -415,9 +430,13 @@ impl Panel {
             }
         });
     }
-    fn review(&mut self, ui: &mut Ui, app: &App, review: Review) -> Result<(), String> {
+    fn review(&mut self, ui: &mut Ui, app: &App, mut review: Review) -> Result<(), String> {
         let mut can_accept = true;
-        let label = match &review {
+        let label = match &mut review {
+            Review::Gateway(check) => {
+                can_accept = check.show(ui, &mut self.admin);
+                "Install on gateway"
+            }
             #[cfg(windows)]
             Review::Install => {
                 ui.strong("Install Windows VPN tools for this PC");
@@ -471,6 +490,7 @@ impl Panel {
             }
         };
         let gateway = match &review {
+            Review::Gateway(check) => Some(&check.server),
             Review::Pair(p) => Some(&p.server),
             Review::Stop(g) => Some(g),
             _ => None,
@@ -496,8 +516,12 @@ impl Panel {
             return Ok(());
         }
         self.consent = false;
+        if back && matches!(review, Review::Gateway(_)) {
+            self.admin = None;
+        }
         if go {
             match review {
+                Review::Gateway(check) => self.install(app, check)?,
                 #[cfg(windows)]
                 Review::Install => {
                     let (tx, rx) = mpsc::sync_channel(1);
@@ -516,18 +540,15 @@ impl Panel {
                     if let Some(issue) = Installation::check().issue() {
                         return Err(format!("{issue} See Setup & recovery."));
                     }
-                    let tab = pair.server.current(app)?;
+                    pair.server.current(app)?;
                     let data = serde_json::to_vec(&pair.gateway())
                         .map_err(|_| "Cannot prepare public keys")?;
-                    self.begin(
-                        Waiting::GatewayStart(pair),
-                        request(tab, VpnAction::Start(data)),
-                    );
+                    let rx = self.remote(app, &pair.server, VpnAction::Start(data))?;
+                    self.begin(Waiting::GatewayStart(pair), rx);
                 }
-                Review::Stop(g) => self.begin(
-                    Waiting::GatewayStop,
-                    request(g.current(app)?, VpnAction::Stop),
-                ),
+                Review::Stop(g) => {
+                    self.begin(Waiting::GatewayStop, self.remote(app, &g, VpnAction::Stop)?)
+                }
                 Review::Disconnect => self.begin(Waiting::ClientStop, local(VpnAction::Stop)),
             }
         }
@@ -547,6 +568,13 @@ impl Panel {
             });
         });
         rule(ui);
+        if self
+            .admin
+            .as_ref()
+            .is_some_and(|(g, _)| g.current(app).is_err())
+        {
+            self.admin = None;
+        }
         if let Some((step, rx)) = self.waiting.take() {
             let gateway_running = matches!(step, Waiting::ClientStart);
             let result = match rx.try_recv() {
@@ -559,6 +587,7 @@ impl Panel {
                 }
             };
             if let Err(error) = result {
+                self.admin = None;
                 self.error = error;
                 if gateway_running {
                     self.note="The gateway started. Check local status and stop the gateway separately if needed.".into();
@@ -571,6 +600,10 @@ impl Panel {
                 ui.label(step.message());
             });
             ui.ctx().request_repaint_after(Duration::from_millis(100));
+            if matches!(step, Waiting::Provision(_)) {
+                ui.weak("Closing this panel stops monitoring. Setup may continue on the server. Check again before retrying.");
+                return ui.add(ActionButton::new("Close panel")).clicked();
+            }
             return false;
         }
         if !SUPPORTED && !cfg!(test) {

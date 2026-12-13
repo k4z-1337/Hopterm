@@ -148,6 +148,9 @@ end run"#;
     }
     let request;
     let token: &str = match action {
+        VpnAction::CheckGateway | VpnAction::InstallGateway { .. } => {
+            return Err("Gateway setup requires a direct SSH connection.".into());
+        }
         VpnAction::Identity => "client-identity",
         VpnAction::Status => "client-status",
         VpnAction::Stop => "client-stop",
