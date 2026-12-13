@@ -114,7 +114,7 @@ fn guard_is_a_fixed_command_scoped_to_one_validated_session() {
 fn isolated_gateway_uses_its_own_guard_and_rosenpass_only() {
     let layout =
         Installation::select(Path::new(GATEWAY_HELPER), |p| !p.starts_with("/usr/local")).unwrap();
-    assert_eq!(layout.path, "/usr/lib/hopterm/gateway:/usr/sbin:/usr/bin");
+    assert_eq!(layout.path, "/usr/lib/hopterm/gateway:/usr/bin:/usr/sbin");
     for tool in ["wg", "systemctl", "systemd-run", "ip", "nft"] {
         assert_eq!(layout.search_path(tool), layout.path);
     }
@@ -136,7 +136,7 @@ fn manual_installation_omits_untrusted_local_directories() {
         matches!(p.to_str(), Some("/usr/bin" | "/usr/sbin"))
     })
     .unwrap();
-    assert_eq!(manual.path, "/usr/sbin:/usr/bin");
+    assert_eq!(manual.path, "/usr/bin:/usr/sbin");
     assert_eq!(manual.search_path("rosenpass"), manual.path);
     let local = Installation::select(Path::new(MANUAL_HELPER), |_| true).unwrap();
     assert!(local.search_path("rosenpass").contains("/usr/local/bin"));

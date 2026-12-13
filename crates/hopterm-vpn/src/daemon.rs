@@ -31,7 +31,10 @@ const DEVICE: &str = "ht-vpn0";
 const MANUAL_HELPER: &str = "/usr/bin/hopterm-vpn";
 const GATEWAY_HELPER: &str = "/usr/lib/hopterm/gateway/hopterm-vpn";
 const GATEWAY_DIR: &str = "/usr/lib/hopterm/gateway";
-const GATEWAY_PATH: &str = "/usr/lib/hopterm/gateway:/usr/sbin:/usr/bin";
+// On Ubuntu /usr/sbin/ip links to /bin/ip through the merged /bin
+// directory. Prefer the real /usr/bin/ip in both layouts so no directory
+// symlink needs to be trusted to start or remove a route.
+const GATEWAY_PATH: &str = "/usr/lib/hopterm/gateway:/usr/bin:/usr/sbin";
 
 struct Installation {
     helper: &'static str,
@@ -54,8 +57,8 @@ impl Installation {
         let dirs = [
             "/usr/local/sbin",
             "/usr/local/bin",
-            "/usr/sbin",
             "/usr/bin",
+            "/usr/sbin",
             "/sbin",
             "/bin",
         ];
