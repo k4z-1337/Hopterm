@@ -186,7 +186,10 @@ impl NoMaster {
         ui.heading("No master password");
         let count = protected(&app.work).count();
         if count > 0 {
-            ui.label(format!("Move saved passwords to the system keychain on this device. Affected logins: {count}."));
+            let noun = if count == 1 { "password" } else { "passwords" };
+            ui.label(format!(
+                "Move {count} saved {noun} to this device’s system keychain."
+            ));
         }
         ui.label("This removes the local master key. Anyone with access to your unlocked OS account may be able to use saved logins. Your OS may still ask for permission.");
         ui.weak("Remote backups and their encryption passwords stay unchanged.");

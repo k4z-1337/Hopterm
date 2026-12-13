@@ -639,7 +639,7 @@ mod tests {
         use egui::{Context, Pos2, RawInput, Rect, Shape};
         let ctx = Context::default();
         let mut app = workspace(&ctx);
-        for index in 0..300 {
+        for index in 0..5_000 {
             app.tabs[0].files.entries.push(Entry {
                 name: format!("report-{index}.txt"),
                 size: index,
@@ -648,7 +648,15 @@ mod tests {
                 modified: Some(17),
             });
         }
+        // Force more work than a single slice can handle. The UI disables
+        // selection until the initial merge and filtering are complete.
         let mut compare = Compare::new(&app, 1).unwrap();
+        assert!(compare.pending());
+        while compare.pending() {
+            compare.sync(&app).unwrap();
+        }
+        assert_eq!(compare.filter.visible.len(), 5_004);
+        assert_eq!(compare.items[0].name, "a.log");
         compare.selected.insert(0);
         app.dialog = Some(crate::Dialog::Compare(Box::new(compare)));
         let mut visible = Vec::new();
