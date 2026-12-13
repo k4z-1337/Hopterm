@@ -24,7 +24,9 @@ fn read(dir: &Path) -> Result<Identity, String> {
     for (file, length) in [
         (&wg, 45),
         (&rp, hopterm_vpn::RP_BYTES as u64),
-        (&dir.join("rp.key"), 13608),
+        // The pinned 0.2.3 build uses liboqs 0.8's Classic McEliece
+        // 460896 secret layout. Newer liboqs builds have a different size.
+        (&dir.join("rp.key"), 13568),
     ] {
         let m = fs::symlink_metadata(file).map_err(|_| INVALID)?;
         if !m.is_file()

@@ -111,9 +111,9 @@ def main():
         for name in ("server", "client"):
             subprocess.run([binary, "gen-keys", "--secret-key", name + ".sec",
                             "--public-key", name + ".pub"], check=True, timeout=60, **options)
-            if ((directory / (name + ".pub")).stat().st_size != 524160
-                    or (directory / (name + ".sec")).stat().st_size != 13608):
-                raise RuntimeError("Unexpected Rosenpass identity size")
+            sizes = tuple((directory / (name + ext)).stat().st_size for ext in (".pub", ".sec"))
+            if sizes != (524160, 13568):
+                raise RuntimeError(f"Unexpected Rosenpass public and secret file sizes: {sizes}")
 
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("127.0.0.1", 0))
