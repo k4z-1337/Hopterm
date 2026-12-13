@@ -6,7 +6,9 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -24,8 +26,34 @@ Keywords=SSH;SFTP;Terminal;
 """
 
 
-def _run(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+def _run(*args, cwd=None, stderr=None):
+    return subprocess.check_output(args, cwd=cwd, stderr=stderr, text=True).strip()
+
+
+def _disk_image(action, path, *options):
+    # Spotlight and Disk Arbitration can briefly hold the image during
+    # creation or detach. Never retry validation, force unmount or reuse
+    # an incomplete image from a previous attempt.
+    if action not in ("create", "detach"):
+        raise ValueError("Expected create or detach")
+    for attempt in range(3):
+        try:
+            if action == "create":
+                with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+                    output = Path(directory) / path.name
+                    _run("hdiutil", action, *options, output, stderr=subprocess.STDOUT)
+                    output.replace(path)
+            else:
+                _run("hdiutil", action, path, stderr=subprocess.STDOUT)
+            return
+        except subprocess.CalledProcessError as error:
+            message = (error.output or "").strip()
+            if attempt == 2 or not any(reason in message.lower() for reason in (
+                "resource busy", "resource temporarily unavailable", "device busy",
+            )):
+                raise RuntimeError(f"hdiutil {action} failed: {message}") from error
+            print(f"hdiutil {action} busy, retrying: {message}", file=sys.stderr)
+            time.sleep(2 ** (attempt + 1))
 
 
 def _digest(path):
@@ -137,8 +165,8 @@ def _dmg(stage, image, version, tmp):
     volume = tmp / "volume"
     _run("ditto", stage, volume)
     (volume / "Applications").symlink_to("/Applications", target_is_directory=True)
-    _run("hdiutil", "create", "-volname", "HopTerm", "-srcfolder", volume,
-         "-fs", "HFS+", "-format", "UDZO", image)
+    _disk_image("create", image, "-volname", "HopTerm", "-srcfolder", volume,
+                "-fs", "HFS+", "-format", "UDZO")
     _run("hdiutil", "verify", image)
     mount = tmp / "mounted"
     mount.mkdir()
@@ -166,7 +194,7 @@ def _dmg(stage, image, version, tmp):
             if expected and expected not in _run("lipo", "-archs", mount / binary).split():
                 raise ValueError(f"Missing {expected} architecture in {binary}")
     finally:
-        _run("hdiutil", "detach", mount)
+        _disk_image("detach", mount)
 
 
 def build(stage: Path, output: Path, version: str) -> Path:

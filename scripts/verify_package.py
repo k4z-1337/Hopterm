@@ -14,7 +14,7 @@ import zipfile
 
 import notices
 from package import ROOT, TARGETS, package_tag
-from unix_installer import DESKTOP, _digest, _run, _verify
+from unix_installer import DESKTOP, _digest, _disk_image, _run, _verify
 
 
 # Keep an independent inventory so omissions during staging fail the release.
@@ -164,7 +164,7 @@ def verify_mac(root, image, version, target, files, binaries, original):
             if len(uuid) < 2 or uuid[:2] != _run("dwarfdump", "--uuid", mount / packaged).split()[:2]:
                 raise ValueError(f"macOS {packaged} does not match the Cargo build UUID")
     finally:
-        _run("hdiutil", "detach", mount)
+        _disk_image("detach", mount)
 
 
 def verify(target, version, release, dist):

@@ -220,9 +220,14 @@ jobs:
             scripts/desktop-smoke.py target/release/hopterm "$out/ssh"
       - name: Package the desktop, MCP server and documentation
         run: |
+          set -eo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
           cargo +stable fetch --locked --target "$TARGET"
-          "$py" scripts/package.py
+          "$py" scripts/package.py 2>&1 | tee "$RUNNER_TEMP/package.log" || {
+            tail -20 "$RUNNER_TEMP/package.log" | tr '\r\n' ' ' | tail -c 3200 | sed 's/%/%25/g; s/^/::error::Packaging failed - /'
+            echo
+            exit 1
+          }
       - name: Reopen and verify the native packages
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
