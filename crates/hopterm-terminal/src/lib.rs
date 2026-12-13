@@ -3,6 +3,7 @@
 mod highlight;
 mod input;
 mod log;
+mod menu;
 mod osc;
 mod paint;
 mod pty;
@@ -89,6 +90,8 @@ pub struct Terminal {
     wheel: f32,
     preedit: String,
     review: Option<input::Review>,
+    menu_id: Option<egui::Id>,
+    menu_line: Option<String>,
     search: Option<search::Search>,
     highlight: highlight::Markers,
     log: Option<log::Recording>,
@@ -121,6 +124,8 @@ impl Terminal {
             wheel: 0.0,
             preedit: String::new(),
             review: None,
+            menu_id: None,
+            menu_line: None,
             search: None,
             highlight: Default::default(),
             log: None,
@@ -249,8 +254,12 @@ impl Terminal {
         if viewport.width() >= self.cell.x * 2.0 && viewport.height() >= self.cell.y {
             self.resize(viewport.width(), viewport.height());
         }
-        self.search_shortcut(ui, &response);
+        let menu = self.context_menu(ui, &response);
+        if !menu {
+            self.search_shortcut(ui, &response);
+        }
         if ui.is_enabled()
+            && !menu
             && self.search.is_none()
             && (self.focus_requested || response.clicked() || response.drag_started())
         {
@@ -261,7 +270,7 @@ impl Terminal {
             && response.has_focus()
             && self.review.is_none()
             && self.search.is_none();
-        if self.focused {
+        if self.focused && !menu {
             ui.memory_mut(|mem| {
                 mem.set_focus_lock_filter(
                     response.id,
@@ -277,7 +286,7 @@ impl Terminal {
         } else {
             self.preedit.clear();
         }
-        if ui.is_enabled() && self.review.is_none() && self.search.is_none() {
+        if ui.is_enabled() && !menu && self.review.is_none() && self.search.is_none() {
             self.pointer(ui, &response, viewport);
         }
         if let Some(deadline) = self.parser.sync_timeout().sync_timeout() {

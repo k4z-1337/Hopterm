@@ -86,12 +86,15 @@ impl Harness {
         self.click(pos.x, pos.y);
     }
     fn click(&mut self, x: f32, y: f32) {
+        self.click_by(x, y, PointerButton::Primary);
+    }
+    fn click_by(&mut self, x: f32, y: f32, button: PointerButton) {
         let pos = pos2(x, y);
         self.draw(vec![Input::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.draw(vec![Input::PointerButton {
                 pos,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             }]);
@@ -111,6 +114,65 @@ impl Harness {
         self.draw(vec![]);
     }
 }
+
+#[test]
+fn terminal_right_click_routes_to_the_clicked_split_pane() {
+    let mut h = Harness::new();
+    h.app.toggle_split(&h.ctx);
+    h.draw(vec![]);
+    h.app.tabs[0].terminal.feed(b"left output");
+    h.app.tabs[1].terminal.feed(b"right output");
+    assert_eq!(h.app.visible_tabs(), [0, 1]);
+    assert_eq!(h.app.active, 0);
+
+    // Start on the active pane. The menu must stay interactive across frames.
+    h.click_by(420., 230., PointerButton::Secondary);
+    assert!(h.app.tabs[0].terminal.context_menu_open(&h.ctx));
+    for label in ["Copy", "Paste", "Copy screen", "Find…"] {
+        h.button(label);
+    }
+    h.activate("Select all");
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let left = h.app.tabs[0].terminal.selected_text().unwrap();
+    assert_eq!(left.trim_end(), "left output");
+    assert!(h.app.tabs[1].terminal.selected_text().is_none());
+
+    // One right-click activates the other pane and opens its menu, even
+    // though the terminal widget was disabled on the previous frame.
+    h.click_by(990., 230., PointerButton::Secondary);
+    assert_eq!(h.app.active, 1);
+    assert_eq!(h.app.visible_tabs(), [0, 1]);
+    assert!(h.app.tabs[1].terminal.context_menu_open(&h.ctx));
+    assert!(!h.app.tabs[0].terminal.context_menu_open(&h.ctx));
+    h.activate("Select all");
+    let right = h.app.tabs[1].terminal.selected_text().unwrap();
+    assert_eq!(right.trim_end(), "right output");
+    assert_eq!(h.app.tabs[0].terminal.selected_text(), Some(left));
+
+    h.click_by(990., 230., PointerButton::Secondary);
+    h.activate("Paste");
+    assert!(h.app.tabs[1].terminal.has_focus());
+    assert!(!h.app.tabs[0].terminal.has_focus());
+    // Simulate eframe's response to RequestPaste without touching the OS clipboard.
+    h.draw(vec![Input::Paste("one\ntwo".into())]);
+    h.button("Paste into terminal");
+    h.activate("Cancel");
+    assert_eq!(h.app.tabs[1].terminal.selected_text(), Some(right));
+}
+
+#[test]
+fn terminal_menu_reclaims_focus_from_files_and_dismisses_with_escape() {
+    let mut h = Harness::new();
+    h.key(Key::F6, Modifiers::NONE);
+    assert!(h.app.files_focus);
+    h.click_by(420., 230., PointerButton::Secondary);
+    assert!(!h.app.files_focus);
+    assert!(h.app.tabs[0].terminal.context_menu_open(&h.ctx));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.app.tabs[0].terminal.has_focus());
+}
+
 #[test]
 fn tabs_panes_and_pickers_route_focus() {
     let mut h = Harness::new();
@@ -926,4 +988,28 @@ fn keyboard_sftp_and_edit_actions_use_selected_host() {
     assert!(
         matches!(h.app.dialog.as_ref(),Some(Dialog::Editor(e)) if e.files_only && e.profile.id==id)
     );
+}
+
+#[test]
+fn update_settings_and_offline_changelog_are_usable_at_minimum_size() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.dialog = Some(Dialog::Settings);
+    h.activate("Automatically update from GitHub");
+    let file = h.dir.path().join("updates.json");
+    let stored =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored()["disabled"], true);
+    h.activate("Updates…");
+    h.button("Software updates");
+    h.button("Check now");
+    h.activate("Automatically update from GitHub");
+    assert_eq!(stored()["disabled"], false);
+    h.activate("Done");
+    h.activate("Help");
+    h.activate("What’s new");
+    h.button(&format!("What’s new in {}", env!("CARGO_PKG_VERSION")));
+    h.button("Full release notes and downloads");
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
 }

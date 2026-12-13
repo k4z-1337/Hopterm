@@ -40,6 +40,8 @@ pub enum CommandId {
     Backups,
     Settings,
     Help,
+    Updates,
+    Changelog,
     Host(usize),
     Tab(usize),
 }
@@ -85,7 +87,11 @@ const TOOLS: &[(Cmd, &str, &str)] = &[
     (Cmd::Backups, "Sync & backups…", ""),
     (Cmd::Settings, "Settings…", "Ctrl+,"),
 ];
-const HELP: &[(Cmd, &str, &str)] = &[(Cmd::Help, "Explore HopTerm", "F1")];
+const HELP: &[(Cmd, &str, &str)] = &[
+    (Cmd::Help, "Explore HopTerm", "F1"),
+    (Cmd::Changelog, "What’s new", ""),
+    (Cmd::Updates, "Check for updates…", ""),
+];
 
 type Menu = (&'static str, &'static [(Cmd, &'static str, &'static str)]);
 pub const MENUS: [Menu; 4] = [
@@ -116,7 +122,7 @@ impl CommandId {
             Cmd::Monitor | Cmd::ResourceDetails => "signal",
             Cmd::Clients => "terminal",
             Cmd::Collections => "folder",
-            Cmd::Transfers => "download",
+            Cmd::Transfers | Cmd::Updates => "download",
             Cmd::Tunnels => "host",
             Cmd::Previous => "back",
             Cmd::Duplicate => "copy",
@@ -339,6 +345,13 @@ impl App {
                 if i < self.tabs.len() {
                     self.select(i)
                 }
+            }
+            Cmd::Changelog => self.dialog = Some(Dialog::Changelog),
+            Cmd::Updates => {
+                if self.updates.badge().is_none() {
+                    self.updates.check_now();
+                }
+                self.dialog = Some(Dialog::Updates);
             }
             Cmd::Help => self.dialog = Some(Dialog::Help),
             Cmd::Search => {

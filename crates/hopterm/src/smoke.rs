@@ -325,12 +325,13 @@ impl Smoke {
                         "tunnels.png",
                         "resume.png",
                         "copy-to-server.png",
+                        "changelog.png",
                     ][self.page];
                     screenshot(&self.dir, name, &image);
                     self.frames = 0;
                     self.page += 1;
                     self.step = Step::Capture;
-                    if first.profile.is_none() {
+                    if first.profile.is_none() && self.page == 1 {
                         self.page = 10;
                     }
                     match self.page {
@@ -372,6 +373,9 @@ impl Smoke {
                                 .trust
                                 .insert(addr.endpoint(), second.key.clone().unwrap());
                             self.step = Step::ReadyCopy;
+                        }
+                        10 if first.profile.is_none() => {
+                            app.run(crate::actions::CommandId::Changelog, ctx)
                         }
                         _ if first.profile.is_some() => {
                             let Some(crate::Dialog::Relay(review)) = app.dialog.take() else {

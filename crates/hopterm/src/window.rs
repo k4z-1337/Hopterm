@@ -152,6 +152,20 @@ impl App {
                 });
             }
         });
+        if let Some(label) = self.updates.badge() {
+            let update = box_at(r.right_top(), -386., 3., 142., 25.);
+            if ghost(ui, update, "updates").clicked() {
+                action = Some(Cmd::Updates);
+            }
+            Icon::Download.paint(ui, update.left_center() + vec2(15., 0.), accent(ui));
+            ui.painter().text(
+                update.left_center() + vec2(29., 0.),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(12.),
+                accent(ui),
+            );
+        }
         let quick = box_at(r.right_top(), -239., 3., 156., 25.);
         let b = ghost(ui, quick, "commands");
         Icon::Terminal.paint(
@@ -973,7 +987,10 @@ impl App {
             ui.painter()
                 .vline(r.left(), r.y_range(), Stroke::new(1.0f32, edge));
         }
-        if self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
+        if self.dialog.is_some()
+            || (Popup::is_any_open(ui.ctx())
+                && !self.tabs[self.active].terminal.context_menu_open(ui.ctx()))
+        {
             ui.disable();
         }
         let mut changed = None;
@@ -1022,6 +1039,7 @@ impl App {
                 );
             }
             if pane.is_enabled()
+                && !Popup::is_any_open(pane.ctx())
                 && pane.rect_contains_pointer(area)
                 && pane.input(|i| i.pointer.any_pressed())
             {
@@ -1073,7 +1091,9 @@ impl App {
                     }
                 });
             }
-            if !active || self.files_focus {
+            let activating = changed == Some(i)
+                && pane.input(|i| i.pointer.button_pressed(PointerButton::Secondary));
+            if (!active || self.files_focus) && !activating {
                 body.visuals_mut().disabled_alpha = 0.96;
                 body.disable();
             }

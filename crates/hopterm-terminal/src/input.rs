@@ -5,7 +5,7 @@ use alacritty_terminal::{
     selection::{Selection, SelectionType},
     term::{TermMode, viewport_to_point},
 };
-use egui::{Event, ImeEvent, Key, Modifiers, Pos2, Rect, Response, Ui};
+use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui};
 use hopterm_ui::Button;
 
 pub(super) enum Review {
@@ -169,7 +169,7 @@ impl Terminal {
         }
     }
 
-    fn location(&self, viewport: Rect, pos: Pos2) -> (Point, Side) {
+    pub(super) fn location(&self, viewport: Rect, pos: Pos2) -> (Point, Side) {
         let col = ((pos.x - viewport.left()) / self.cell.x).max(0.0);
         let row = ((pos.y - viewport.top()) / self.cell.y).max(0.0);
         let point = Point::new(
@@ -187,6 +187,13 @@ impl Terminal {
         )
     }
 
+    pub(super) fn reports_mouse(&self, ui: &Ui) -> bool {
+        let mode = self.term.mode();
+        mode.intersects(TermMode::MOUSE_MODE)
+            && mode.contains(TermMode::SGR_MOUSE)
+            && !ui.input(|i| i.modifiers.shift)
+    }
+
     pub(super) fn pointer(&mut self, ui: &Ui, response: &Response, viewport: Rect) {
         let (shift, scroll, origin, hover) = ui.input(|i| {
             (
@@ -197,8 +204,7 @@ impl Terminal {
             )
         });
         let mode = *self.term.mode();
-        let report =
-            !shift && mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE);
+        let report = self.reports_mouse(ui);
         if response.hovered() && scroll != 0.0 {
             self.wheel += scroll / self.cell.y;
             let lines = (self.wheel as i32).clamp(-100, 100);
@@ -232,15 +238,19 @@ impl Terminal {
             return;
         };
         if report {
-            if response.clicked() || response.drag_started() {
-                self.mouse(viewport, origin.unwrap_or(pos), 0, false, 1);
-            }
-            if response.dragged() && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
-            {
-                self.mouse(viewport, pos, 32, false, 1);
-            }
-            if response.clicked() || response.drag_stopped() {
-                self.mouse(viewport, pos, 0, true, 1);
+            for (button, code) in [(PointerButton::Primary, 0), (PointerButton::Secondary, 2)] {
+                let clicked = response.clicked_by(button);
+                if clicked || response.drag_started_by(button) {
+                    self.mouse(viewport, origin.unwrap_or(pos), code, false, 1);
+                }
+                if response.dragged_by(button)
+                    && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                {
+                    self.mouse(viewport, pos, code + 32, false, 1);
+                }
+                if clicked || response.drag_stopped_by(button) {
+                    self.mouse(viewport, pos, code, true, 1);
+                }
             }
             return;
         }
@@ -251,11 +261,12 @@ impl Terminal {
             self.term.selection = Some(Selection::new(SelectionType::Semantic, point, side));
         } else if response.clicked() {
             self.term.selection = None;
-        } else if response.drag_started() {
+        } else if response.drag_started_by(PointerButton::Primary) {
             let (start, edge) = self.location(viewport, origin.unwrap_or(pos));
             self.term.selection = Some(Selection::new(SelectionType::Simple, start, edge));
         }
-        if (response.dragged() || response.drag_stopped())
+        if (response.dragged_by(PointerButton::Primary)
+            || response.drag_stopped_by(PointerButton::Primary))
             && let Some(selection) = &mut self.term.selection
         {
             selection.update(point, side);

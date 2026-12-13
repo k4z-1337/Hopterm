@@ -2,7 +2,7 @@
 
 ## Install the stable version
 
-Use the [1.1.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.1.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
+Use the [1.2.0 release](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.2.0 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
 
 ## Try a CI build
 
@@ -87,9 +87,27 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 
 1. Update the desktop Cargo version and lockfile. Check download paths in the README, release notes, both licenses, dependency notices and compatibility notes. Push the reviewed commit to the default branch.
 2. Wait for every [CI job](../.github/workflows/ci.yml) to pass on that commit. Native jobs run the [packager](../scripts/package.py) followed by the [verifier](../scripts/verify_package.py). The verifier reopens the archives, compares their payloads to the build, checks native metadata and recalculates the hashes.
-3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.1.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
+3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.2.0`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
 4. The [release workflow](../.github/workflows/release.yml) checks the default branch tip and matches the exact commit against a successful push run of CI. It [downloads the tested artifacts](https://github.com/actions/download-artifact) from that run. Only the upload job can write to the repository. It checks all eight filenames and hashes against the native manifests, writes `SHA256SUMS` and uses [GitHub CLI](https://cli.github.com/manual/gh_release_create) to upload the files. An existing release blocks publication.
 5. Download all four installers, four portable archives and `SHA256SUMS` from GitHub. Compare the digests, test a fresh extraction and check the release flags. An upload failure can leave a partial draft. Inspect the draft before retrying and never move a published tag.
+
+## Authorize automatic updates
+
+Before building a version, add `changelog/v<version>.md`. Start with a “What’s new” heading and up to six short plain-text bullets. The desktop bundles this file for offline reading. The release workflow uses the same file from the tested commit for the GitHub release body. HopTerm shows these bullets when the release becomes available.
+
+After publication, verify all eight downloads and `SHA256SUMS`. Copy the **manifest digest** from the successful Release job for the exact tag and commit. Use the digest in the job summary or the “Publish downloads with manifest” step name. Keep signing separate from CI. Only the release maintainer needs the key.
+
+From the reviewed checkout on the signing machine, use PowerShell 7 and Python 3.11+ with [cryptography](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/) installed in a trusted environment. Run the following with your own paths and the digest you verified.
+
+```powershell
+./scripts/sign_update.ps1 -KeyFile $protectedKey -ReleaseDirectory $downloads -ManifestSha256 $workflowDigest
+cargo test --locked -p hopterm updates::
+python scripts/check_repo.py
+```
+
+Review and commit only the new `updates/v<version>.sig` to the default branch. Signature-only pushes skip CI. Run `cargo test --locked -p hopterm live_signed_upgrade -- --ignored` to check the public download without installing it. A release remains manual until clients can verify the Ed25519 signature over `HopTerm stable update v1`, a newline, the version without `v`, a newline and the exact `SHA256SUMS` bytes.
+
+The signing wrapper uses [Windows account protection](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/convertfrom-securestring) for a dedicated private key outside the repository. A copy of the encrypted file alone cannot recover the key after losing that Windows account. Keep a tested, separately protected recovery plan. Never commit private key data or pass it as a command argument. A fork must configure its own GitHub endpoints and key. Only for a new trust root, use `-Initialize -KeyFile <new external path>` and pin the printed public key in `crates/hopterm/src/updates/public-key.b64` before building. Changing the key without a transition release requires a manual upgrade.
 
 ## Additional desktop validation
 

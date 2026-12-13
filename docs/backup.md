@@ -1,6 +1,6 @@
 # Database sync and encrypted backups
 
-HopTerm runs offline until you set up a connection. **Database sync** connects directly to your remote database from the desktop. **Manual backup** saves an independent file or sends one snapshot at a time through an optional SSH service. You can use both. Neither feature backs up arbitrary database tables or server files.
+Local shells work offline. HopTerm checks [GitHub for updates](compatibility.md#automatic-updates) by default. Remote backups and database sync are opt-in. **Database sync** connects directly to your remote database from the desktop. **Manual backup** saves an independent file or sends one snapshot at a time through an optional SSH service. You can use both. Neither feature backs up arbitrary database tables or server files.
 
 **Before using real credentials.** Try a restore with test accounts first. The vault and sync format still need independent review. Keep a separate encrypted file before reformatting.
 

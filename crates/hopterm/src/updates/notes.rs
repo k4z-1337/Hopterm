@@ -1,0 +1,70 @@
+//! The local changelog also goes at the top of the GitHub release body.
+//! Treat remote Markdown as untrusted plain text. No rich links or embeds.
+use super::{VERSION, github};
+use crate::style::{Icon, confirm, rule};
+
+const INSTALLED: &str = include_str!(concat!(
+    "../../../../changelog/v",
+    env!("CARGO_PKG_VERSION"),
+    ".md"
+));
+
+pub(super) fn entries(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .skip_while(|s| s.is_empty() || s.starts_with('#'))
+        .take_while(|s| !s.starts_with('#') && !s.starts_with("**Unsigned downloads"))
+        .filter_map(|s| s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")))
+        .map(|s| {
+            let mut text: String = s.chars().filter(|c| !c.is_control() &&
+                !matches!(*c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+                .take(320).collect();
+            if s.chars().count() > 320 { text.push('…'); }
+            text
+        })
+        .filter(|s|!s.trim().is_empty())
+        .take(6)
+        .collect()
+}
+
+pub(super) fn show(ui: &mut egui::Ui, version: &str, items: &[String]) {
+    ui.strong(format!("What’s new in {version}"));
+    if items.is_empty() {
+        ui.weak("See the full release notes on GitHub.");
+    }
+    for line in items {
+        ui.horizontal_top(|ui| {
+            ui.colored_label(crate::style::accent(ui), "•");
+            ui.add(egui::Label::new(line).wrap().selectable(true));
+        });
+    }
+    ui.hyperlink_to("Full release notes and downloads", github::page(version));
+}
+
+pub(crate) fn installed(ui: &mut egui::Ui) -> bool {
+    ui.heading("HopTerm");
+    rule(ui);
+    show(ui, VERSION, &entries(INSTALLED));
+    ui.hyperlink_to("All releases", "https://github.com/mclol0/Hopterm/releases");
+    rule(ui);
+    confirm(ui, "Done", Icon::Check).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn notes_are_bounded_plain_text_and_stop_before_packaging_details() {
+        assert!(!entries(INSTALLED).is_empty());
+        let body =
+            "## What’s new\r\n\r\n- Copy\u{202e} text\r\n* Paste\n\n## Installation\n- Other";
+        assert_eq!(entries(body), ["Copy text", "Paste"]);
+        assert_eq!(entries(&"- item\n".repeat(50)).len(), 6);
+        assert_eq!(
+            entries(&format!("- {}", "é".repeat(512)))[0]
+                .chars()
+                .count(),
+            321
+        );
+    }
+}

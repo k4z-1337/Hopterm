@@ -2,6 +2,17 @@
 
 Open **Tools** or press **Ctrl+K** and type the name of a tool. Use ⌘ on macOS.
 
+## Copy, paste and find text
+
+Right-click inside a terminal, including a split pane or detached window. If a program handles mouse clicks itself, hold **Shift** while right-clicking to open HopTerm’s menu. Press **Esc** to dismiss it.
+
+- **Copy** keeps the current selection. Drag across text, double-click a word or triple-click a line to select it. Copy stays disabled until you select text.
+- **Paste** sends clipboard text to this pane. HopTerm asks you to review line breaks and tabs, removes trailing line breaks, and rejects unsafe controls or text over 64 KiB. To upload files from the clipboard, use the server file list.
+- **Select all** includes this pane’s available scrollback. Choose **Copy** afterward to copy it.
+- **Copy line** captures the line you clicked, including wrapped text. It stays the same if new output scrolls into view.
+- **Copy screen** copies just the visible rows, even when you’ve scrolled up.
+- **Find…** opens search in this pane. You can also press **Ctrl+Shift+F**.
+
 ## Move a terminal to another window
 
 Choose **View → Detach or return terminal** on a connected tab. Move the new window to another display or resize it independently. The main workspace keeps the tab, server explorer, file transfers and resource graphs. Use **Show window** in the original pane to bring the terminal forward.
@@ -41,4 +52,4 @@ Macros and display preferences stay on this computer in `terminal-tools.json`. T
 
 Some terminal programs use OSC 52 to send text to a local clipboard. **Tools → Clipboard requests** lets you enable this for the current tab until disconnect. It starts off. Each suggestion requires a separate review. Return to the panel and click **Copy once** or **Discard**. A later suggestion cannot replace a pending one.
 
-Clipboard reads are always blocked. Suggestions support up to 4 KiB of UTF-8 text. Check for line breaks before pasting into another shell.
+Terminal programs cannot read the clipboard through OSC 52. Suggestions support up to 4 KiB of UTF-8 text. Check for line breaks before pasting into another shell.

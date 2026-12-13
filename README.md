@@ -6,31 +6,39 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.1.0">Download 1.1.0</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
+  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.2.0">Download 1.2.0</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
 HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
+
+**Everyone is welcome to contribute.** Try a build, [report a bug](https://github.com/mclol0/Hopterm/issues/new), suggest a feature or open a pull request. See [how to get started](#contributing) and the [roadmap](docs/roadmap.md).
 
 ![HopTerm on Windows with an SSH terminal, the server’s current folder and live resource charts](design/desktop.png)
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.1.0](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0)
+## [Download HopTerm 1.2.0](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/hopterm-v1.1.0-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/hopterm-v1.2.0-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
+## What’s new in 1.2.0
+
+- **Right-click the terminal** to copy, paste, select all, copy a line or the screen or find text. Shift + right-click opens the menu in programs that capture the mouse. Multiline paste still gets a review.
+- **Help → Check for updates** shows what changed in the latest stable GitHub release. HopTerm checks daily by default, selects the matching OS and CPU package and installs verified updates when you quit. Turn off **Settings → Automatically update from GitHub** to stop checks and cancel a pending update.
+- **Coming from 1.0 or 1.1?** Install 1.2.0 once to get automatic updates. Debian installations use the system package manager. See [update behavior by platform](docs/compatibility.md#automatic-updates) and [release history](https://github.com/mclol0/Hopterm/releases).
+
 ## Planned work
 
-| Area | Available in 1.1.0 | Planned improvements |
+| Area | Available in 1.2.0 | Planned improvements |
 | --- | --- | --- |
 | Remote editing | Edit UTF-8 files up to 256 KiB and check for changes before saving. | Support more text encodings. |
 | Folder comparison | Compare names, types, sizes and timestamps one directory level at a time. | Make large directory comparisons faster and easier to review. |
@@ -50,7 +58,7 @@ The [roadmap](docs/roadmap.md) also tracks signing, macOS notarization and indep
 2. Double-click a saved host to connect, or select it and press **Enter**. Right-click to edit, duplicate, copy the address or **Open SFTP only**. [Import CSV or Windows PuTTY profiles](docs/compatibility.md#import-ssh-hosts) from **Session → Import SSH hosts**.
 3. Open a second tab and press **Ctrl+Shift+D** to split the view. Click a pane to switch the file list and graphs. Use **Ctrl+K** to search commands, hosts and tabs. Use **⌘** in place of Ctrl on macOS.
 
-**Upgrading from 1.0.0?** Version 1.1.0 fixes false “SSH channel request refused” errors. If you opt to save a password, HopTerm stores it after authentication even when the server denies a terminal. If the older client never stored your login, check **Save connection profile**, select **Password → Vault** and choose **Connect & save** once. [Troubleshoot saved logins](docs/security.md#saved-login-troubleshooting)
+**Upgrading from 1.0.0?** Version 1.1.0 fixed false “SSH channel request refused” errors. If you opt to save a password, HopTerm stores it after authentication even when the server denies a terminal. If the older client never stored your login, check **Save connection profile**, select **Password → Vault** and choose **Connect & save** once. [Troubleshoot saved logins](docs/security.md#saved-login-troubleshooting)
 
 ### Work with files
 
@@ -86,7 +94,7 @@ The separate [MCP server](docs/mcp.md) starts with an empty host list. You can a
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.1.0 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.1.0.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.2.0 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.2.0.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
@@ -99,6 +107,8 @@ For a newer development build, see [how to download CI artifacts](docs/releases.
 The separate [browser prototype](design/index.html) runs offline from an extracted checkout. Try `cd logs` at its simulated prompt. It never executes commands or sends files to a server. Browser downloads can create local copies. See the original [dark](design/terminal.png) and [light](design/explorer.png) studies.
 
 ## Contributing
+
+First contribution? A reproducible bug report, a clearer setup step or a test on your OS is a good place to start. For code changes, fork the repository, make a branch and [open a pull request](https://github.com/mclol0/Hopterm/compare). Describe what changed, how you tested it and which operating system you used. Include a screenshot with sample data for visible UI changes.
 
 Start with the [build and test guide](docs/releases.md). The [architecture](docs/architecture.md) maps the native app to its Rust crates. The [roadmap](docs/roadmap.md) lists planned improvements and manual checks you can help with.
 

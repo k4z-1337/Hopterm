@@ -138,6 +138,76 @@ pub fn face(ui: &Ui, r: Rect, response: &Response, kind: Face, enabled: bool) ->
     r.translate(vec2(0., if pressed { 1. } else { 0. }))
 }
 
+/// Draw a menu icon at the provided center point.
+pub type MenuIcon<'a> = &'a dyn Fn(&Ui, Pos2);
+
+/// Leave the menu flat at rest. A single full-width hit area includes the shortcut.
+pub fn menu_item(
+    ui: &mut Ui,
+    enabled: bool,
+    label: &str,
+    shortcut: &str,
+    icon: Option<MenuIcon<'_>>,
+) -> Response {
+    let shortcut = if cfg!(target_os = "macos") {
+        shortcut.replace("Ctrl", "Cmd")
+    } else {
+        shortcut.to_owned()
+    };
+    let text = ui.painter().layout_no_wrap(
+        label.into(),
+        TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let hint = ui.painter().layout_no_wrap(
+        shortcut,
+        FontId::proportional(12.),
+        ui.visuals().weak_text_color(),
+    );
+    let gutter = if icon.is_none() { 9. } else { 32. };
+    // Avoid inheriting the initial popup width (often 600 points).
+    let width = ui
+        .available_width()
+        .min(265.)
+        .max(gutter + text.size().x + hint.size().x + 28.);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, 27.),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled && ui.is_enabled(), label));
+    let r = if enabled {
+        face(ui, rect, &response, Face::Toolbar, true)
+    } else {
+        rect
+    };
+    if let Some(draw) = icon {
+        draw(ui, r.left_center() + vec2(15., 0.));
+    }
+    let p = ui.painter();
+    p.galley(
+        pos2(r.left() + gutter, r.center().y - text.size().y / 2.),
+        text,
+        ui.visuals().text_color(),
+    );
+    p.galley(
+        pos2(
+            r.right() - hint.size().x - 9.,
+            r.center().y - hint.size().y / 2.,
+        ),
+        hint,
+        ui.visuals().weak_text_color(),
+    );
+    if !enabled {
+        p.rect_filled(r, 0., ui.visuals().window_fill.gamma_multiply(0.5));
+    }
+    response
+}
+
 #[must_use = "Add the button to a UI"]
 pub struct Button<'a> {
     label: &'a str,

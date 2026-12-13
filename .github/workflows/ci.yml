@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: ['**']
+    paths-ignore: ['updates/*.sig']
   pull_request:
 
 permissions:
@@ -169,6 +170,9 @@ jobs:
             sed -nE 's/^(ValueError|OSError|RuntimeError): (.*)/::error::Package check failed - \2/p' "$RUNNER_TEMP/verify.log"
             exit 1
           }
+      - name: Exercise the updater on the packaged native archive
+        if: env.VERSION != ''
+        run: cargo +stable test --locked -p hopterm native_update_payload -- --ignored
       - name: Retain verified packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

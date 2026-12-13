@@ -130,13 +130,24 @@ fn frame(
     events: Vec<UiEvent>,
     enabled: bool,
 ) -> Vec<TerminalEvent> {
+    render(ctx, terminal, events, Modifiers::NONE, enabled).0
+}
+
+fn render(
+    ctx: &Context,
+    terminal: &mut Terminal,
+    events: Vec<UiEvent>,
+    modifiers: Modifiers,
+    enabled: bool,
+) -> (Vec<TerminalEvent>, egui::FullOutput) {
     let raw = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 320.0))),
         events,
+        modifiers,
         ..RawInput::default()
     };
     let mut output = Vec::new();
-    let _ = ctx.run(raw, |ctx| {
+    let full = ctx.run(raw, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             if !enabled {
                 ui.disable();
@@ -144,7 +155,7 @@ fn frame(
             output.extend(terminal.show(ui));
         });
     });
-    output
+    (output, full)
 }
 
 fn key(key: Key, modifiers: Modifiers) -> UiEvent {
@@ -260,4 +271,184 @@ fn pointer_drag_selects_visible_cells() {
     frame(&ctx, &mut term, vec![button(end, false)], true);
     assert_eq!(term.selected_text().as_deref(), Some("hello"));
     assert!(inputs(frame(&ctx, &mut term, vec![UiEvent::Copy], true)).is_empty());
+    let output = choose(&ctx, &mut term, "Copy");
+    assert_eq!(copied(&output), Some("hello"));
+    assert_eq!(term.selected_text().as_deref(), Some("hello"));
+}
+
+// Inspect native clipboard commands without ever reading/writing the OS clipboard.
+fn copied(output: &egui::FullOutput) -> Option<&str> {
+    output.platform_output.commands.iter().find_map(|command| {
+        if let egui::OutputCommand::CopyText(text) = command {
+            Some(text.as_str())
+        } else {
+            None
+        }
+    })
+}
+
+fn click(
+    ctx: &Context,
+    terminal: &mut Terminal,
+    pos: Pos2,
+    button: PointerButton,
+    modifiers: Modifiers,
+) -> (Vec<u8>, egui::FullOutput) {
+    let mut press = |pressed| {
+        let event = UiEvent::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        render(
+            ctx,
+            terminal,
+            vec![UiEvent::PointerMoved(pos), event],
+            modifiers,
+            true,
+        )
+    };
+    let mut bytes = inputs(press(true).0);
+    let (events, output) = press(false);
+    bytes.extend(inputs(events));
+    (bytes, output)
+}
+
+fn choose(ctx: &Context, terminal: &mut Terminal, label: &str) -> egui::FullOutput {
+    let (bytes, _) = click(
+        ctx,
+        terminal,
+        pos2(85., 60.),
+        PointerButton::Secondary,
+        Modifiers::NONE,
+    );
+    assert!(bytes.is_empty());
+    assert!(terminal.context_menu_open(ctx));
+    let (events, menu) = render(ctx, terminal, vec![], Modifiers::NONE, true);
+    assert!(inputs(events).is_empty());
+    let pos = menu
+        .shapes
+        .into_iter()
+        .find_map(|shape| match shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing menu item {label}"));
+    let (bytes, out) = click(ctx, terminal, pos, PointerButton::Primary, Modifiers::NONE);
+    assert!(bytes.is_empty());
+    assert!(!terminal.context_menu_open(ctx));
+    out
+}
+
+#[test]
+fn terminal_menu_copy_select_and_find_are_local() {
+    let ctx = Context::default();
+    let mut term = Terminal::new(80, 24);
+    term.request_focus();
+    frame(&ctx, &mut term, vec![], true);
+    term.feed(b"old\r\n");
+    term.feed(&b"row\r\n".repeat(20));
+    term.feed(b"last");
+    assert_eq!(copied(&choose(&ctx, &mut term, "Copy")), None);
+    let output = choose(&ctx, &mut term, "Copy screen");
+    assert_eq!(copied(&output), Some(term.visible_text().as_str()));
+    assert!(!term.visible_text().contains("old"));
+    choose(&ctx, &mut term, "Select all");
+    assert_eq!(term.selected_text(), Some(term.history_text()));
+    assert!(term.selected_text().unwrap().starts_with("old\n"));
+    choose(&ctx, &mut term, "Find…");
+    assert!(term.search.is_some());
+    frame(&ctx, &mut term, vec![], true);
+    frame(&ctx, &mut term, vec![UiEvent::Text("last".into())], true);
+    frame(
+        &ctx,
+        &mut term,
+        vec![key(Key::Enter, Modifiers::NONE)],
+        true,
+    );
+    assert_eq!(copied(&choose(&ctx, &mut term, "Copy")), Some("last"));
+    assert!(term.search.is_none());
+}
+
+#[test]
+fn copy_line_joins_wrapped_text_without_copying_nearby_commands() {
+    let ctx = Context::default();
+    let mut term = Terminal::new(80, 24);
+    frame(&ctx, &mut term, vec![], true);
+    let long = "error: ".to_owned() + &"long output ".repeat(22) + "end";
+    term.feed(format!("before\r\n{long}\r\nafter").as_bytes());
+    let result = choose(&ctx, &mut term, "Copy line");
+    assert_eq!(copied(&result), Some(long.as_str()));
+    assert_eq!(term.selected_text(), None);
+}
+
+#[test]
+fn menu_paste_requests_native_text_and_keeps_safety_checks() {
+    let ctx = Context::default();
+    let mut term = Terminal::new(80, 24);
+    term.feed(b"\x1b[?2004h");
+    frame(&ctx, &mut term, vec![], true);
+    for text in ["hello", "one\ntwo\n", "\x1b[201~"] {
+        let output = choose(&ctx, &mut term, "Paste");
+        assert!(term.has_focus());
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::RequestPaste)
+        );
+        let bytes = inputs(frame(
+            &ctx,
+            &mut term,
+            vec![UiEvent::Paste(text.into())],
+            true,
+        ));
+        match text {
+            "hello" => assert_eq!(bytes, b"\x1b[200~hello\x1b[201~"),
+            "one\ntwo\n" => {
+                assert!(bytes.is_empty());
+                assert!(
+                    matches!(term.review.take(), Some(input::Review::Confirm(t)) if t == "one\ntwo")
+                );
+                frame(&ctx, &mut term, vec![], true);
+            }
+            _ => {
+                assert!(bytes.is_empty());
+                assert!(matches!(term.review, Some(input::Review::Reject(_))));
+            }
+        }
+    }
+}
+
+#[test]
+fn mouse_reporting_respects_shift_and_menu_escape_is_not_shell_input() {
+    let ctx = Context::default();
+    let mut term = Terminal::new(80, 24);
+    term.request_focus();
+    term.feed(b"\x1b[?1000h\x1b[?1006h");
+    frame(&ctx, &mut term, vec![], true);
+    let pos = pos2(9., 15.);
+    let (bytes, _) = click(
+        &ctx,
+        &mut term,
+        pos,
+        PointerButton::Secondary,
+        Modifiers::NONE,
+    );
+    assert_eq!(bytes, b"\x1b[<2;1;1M\x1b[<2;1;1m");
+    assert!(!term.context_menu_open(&ctx));
+    let (bytes, _) = click(
+        &ctx,
+        &mut term,
+        pos,
+        PointerButton::Secondary,
+        Modifiers::SHIFT,
+    );
+    assert!(bytes.is_empty());
+    assert!(term.context_menu_open(&ctx));
+    for event in [UiEvent::Text("x".into()), key(Key::Escape, Modifiers::NONE)] {
+        assert!(inputs(frame(&ctx, &mut term, vec![event], true)).is_empty());
+    }
+    assert!(!term.context_menu_open(&ctx));
+    assert!(term.has_focus());
 }

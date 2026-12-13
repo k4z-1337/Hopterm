@@ -24,6 +24,7 @@ mod startup;
 mod style;
 mod sync;
 mod tunnels;
+mod updates;
 mod uploads;
 mod window;
 
@@ -86,6 +87,7 @@ struct App {
     productivity: productivity::Tools,
     stacked: bool,
     grid: Option<[usize; 4]>,
+    updates: updates::Controller,
     sync: sync::Controller,
     vault: Option<Vault>,
     unlocked: bool,
@@ -126,6 +128,9 @@ impl App {
                 probe.start(&mut app, ctx);
                 app.smoke = Some(probe);
             } else {
+                if let Some(message) = app.updates.start() {
+                    app.tell(message);
+                }
                 app.listener = config.and_then(|d| startup::Listener::new(d, ctx.clone()));
                 app.offer_layout(ctx, cwd);
             }
@@ -193,6 +198,7 @@ impl App {
             productivity: productivity::Tools::open(dir.as_deref().filter(|_| fatal.is_none())),
             stacked: false,
             grid: None,
+            updates: updates::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
             listener: None,
@@ -685,6 +691,9 @@ impl App {
         }
     }
     fn poll(&mut self, ctx: &Context) {
+        if let Some(message) = self.updates.poll() {
+            self.tell(message);
+        }
         let (focused, input) = ctx.input(|i| {
             (
                 i.focused
@@ -755,6 +764,11 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.smoke.is_none() && self.fatal.is_none() {
+            self.updates.install_on_exit();
+        }
+    }
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         if self.smoke.is_some() {
             smoke::isolate_input(input);

@@ -19,6 +19,8 @@ pub enum Dialog {
     Picker(crate::actions::Picker),
     TerminalTools(Box<crate::productivity::Panel>),
     Help,
+    Updates,
+    Changelog,
     Retry {
         tab: u64,
         job: u64,
@@ -394,6 +396,20 @@ impl App {
             }
             Dialog::Editor(e) => self.editor(ui, e),
             Dialog::Master(m) => self.master(ui, m),
+            Dialog::Changelog => {
+                if crate::updates::changelog(ui) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
+            Dialog::Updates => {
+                if self.updates.dialog(ui) {
+                    Action::Close
+                } else {
+                    Action::Stay
+                }
+            }
             Dialog::Settings => self.settings(ui),
             Dialog::Sync(setup) => match setup.show(
                 ui,
@@ -1187,6 +1203,9 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut Ui) -> Action {
+        if ui.ctx().content_rect().height() < 650. {
+            ui.spacing_mut().item_spacing.y = 4.;
+        }
         ui.heading("Settings");
         let mut action = Action::Stay;
         let previous = self.work.settings.clone();
@@ -1225,6 +1244,14 @@ impl App {
             ui.horizontal_wrapped(|ui| self.explorer_settings(ui));
             rule(ui);
         }
+        ui.horizontal_wrapped(|ui| {
+            self.updates.toggle(ui);
+            if action_button(ui, "Updates…", Icon::Download).clicked() {
+                action = Action::Show(Dialog::Updates);
+            }
+        });
+        self.updates.warning(ui);
+        rule(ui);
         self.recovery_setting(ui);
         rule(ui);
         ui.strong("Master key");
@@ -1309,11 +1336,18 @@ impl App {
             ui.hyperlink_to("Open setup guide", "https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md");
         });
         rule(ui);
-        ui.weak(format!(
-            "HopTerm   ·   {}   ·   MIT or Apache-2.0",
-            env!("CARGO_PKG_VERSION")
-        ));
-        if confirm(ui, "Done", Icon::Check).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        let done = ui
+            .horizontal(|ui| {
+                let clicked = confirm(ui, "Done", Icon::Check).clicked();
+                ui.add_space(6.);
+                ui.weak(format!(
+                    "HopTerm   ·   {}   ·   MIT or Apache-2.0",
+                    env!("CARGO_PKG_VERSION")
+                ));
+                clicked
+            })
+            .inner;
+        if done || ui.input(|i| i.key_pressed(Key::Escape)) {
             return Action::Close;
         }
         action

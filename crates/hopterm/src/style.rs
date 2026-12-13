@@ -236,68 +236,15 @@ pub fn check(ui: &mut Ui, checked: &mut bool, label: impl AsRef<str>) -> Respons
     resp
 }
 
-// Leave the menu flat at rest. A single full-width hit area includes the shortcut.
 pub fn menu_item(ui: &mut Ui, enabled: bool, label: &str, shortcut: &str, glyph: &str) -> Response {
-    let shortcut = if cfg!(target_os = "macos") {
-        shortcut.replace("Ctrl", "Cmd")
-    } else {
-        shortcut.to_owned()
-    };
-    let text = ui.painter().layout_no_wrap(
-        label.into(),
-        TextStyle::Button.resolve(ui.style()),
-        ui.visuals().text_color(),
-    );
-    let hint = ui
-        .painter()
-        .layout_no_wrap(shortcut, FontId::proportional(12.), muted(ui));
-    let gutter = if glyph.is_empty() { 9. } else { 32. };
-    // Avoid inheriting the initial popup width (often 600 points).
-    let width = ui
-        .available_width()
-        .min(265.)
-        .max(gutter + text.size().x + hint.size().x + 28.);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(width, 27.),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled && ui.is_enabled(), label));
-    let r = if enabled {
-        face(ui, rect, &response, Face::Toolbar, true)
-    } else {
-        rect
-    };
-    if !glyph.is_empty() {
-        chrome::icon(
-            ui,
-            glyph,
-            r.left_center() + vec2(15., 0.),
-            ui.visuals().hyperlink_color,
-        );
-    }
-    let p = ui.painter();
-    p.galley(
-        pos2(r.left() + gutter, r.center().y - text.size().y / 2.),
-        text,
-        ui.visuals().text_color(),
-    );
-    p.galley(
-        pos2(
-            r.right() - hint.size().x - 9.,
-            r.center().y - hint.size().y / 2.,
-        ),
-        hint,
-        muted(ui),
-    );
-    if !enabled {
-        p.rect_filled(r, 0., ui.visuals().window_fill.gamma_multiply(0.5));
-    }
-    response
+    let icon = |ui: &Ui, center| chrome::icon(ui, glyph, center, ui.visuals().hyperlink_color);
+    hopterm_ui::menu_item(
+        ui,
+        enabled,
+        label,
+        shortcut,
+        (!glyph.is_empty()).then_some(&icon),
+    )
 }
 
 pub fn rule(ui: &mut Ui) {

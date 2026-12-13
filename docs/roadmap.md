@@ -1,6 +1,6 @@
 # HopTerm roadmap
 
-[Desktop 1.1.0](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-110) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
+[Desktop 1.2.0](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0) is the current stable release for Windows x64, Ubuntu 24.04 x64, Apple silicon and Intel Mac. See [what ships today](mobaxterm.md#available-in-120) and [which clients you need to install separately](compatibility.md#shells-and-installed-clients).
 
 ## Planned improvements
 
@@ -18,7 +18,7 @@ These goals have no assigned release dates.
 - [ ] **Terminal tools** — Check [reviewed broadcasts](terminal.md#send-a-command-to-several-tabs) in mixed local and SSH layouts, including tabs that reconnect during review.
 - [ ] **Installed clients** — Test serial, Mosh, RDP, VNC and X11 with the [supported external programs](compatibility.md#shells-and-installed-clients) on each applicable OS.
 - [ ] **Credentials and restore** — Test all [three password choices](security.md#choose-how-to-sign-in) through screen lock, suspend, idle expiry, changed host keys and failed writes. Verify encrypted recovery on a clean computer and obtain an independent security review.
-- [ ] **Distribution** — Check installation and upgrades on clean machines. Arrange publisher signing and macOS notarization. The [1.1.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
+- [ ] **Distribution** — Test automatic upgrades on clean machines, including read-only installations, interrupted upgrades and macOS Gatekeeper behavior. Arrange publisher signing and macOS notarization. The [1.2.0 downloads](compatibility.md#check-a-download) have checksums but no publisher signatures.
 
 ## Unscheduled features
 
@@ -28,7 +28,7 @@ The [MobaXterm comparison](mobaxterm.md#coverage-limits) tracks the remaining ga
 
 The [desktop crash test](../crates/hopterm/src/recovery_tests.rs) exercises restart and consent across processes. [SSH tests](../crates/hopterm-ssh/tests/loopback.rs) cover network loss, cancelled copies, a stalled subsystem, a second active connection, partial corruption and occupied paths. The [workspace tests](../crates/hopterm/src/model.rs) exercise failed writes and keyring availability. Restore tests create an independent workspace with a new vault. This simulates a second device on one computer.
 
-The [1.1.0 build](https://github.com/mclol0/Hopterm/actions/runs/49051737027) passed all seven jobs. The [release workflow](releases.md#publish-a-desktop-release) checks that the packages came from the tested commit. The manual checks above remain open.
+See [current build results](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for automated checks. The [release workflow](releases.md#publish-a-desktop-release) checks that the packages came from the tested commit. The manual checks above remain open.
 
 ## Agent access
 

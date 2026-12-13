@@ -1,6 +1,6 @@
 # Security and stability
 
-**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.1.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
+**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.2.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
 
 Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seconds or a backwards clock jump between frames before applying an unlock. This fallback can trigger during a long native dialog. After idle expiry or a long pause it closes backup previews. An already approved server write may still finish. Check history before retrying. [Upload recovery](transfers.md#resume-an-upload) stores local and remote file paths outside the vault.
 
@@ -8,7 +8,13 @@ Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seco
 
 Double-click a host. **Unlock vault** means a login is present and HopTerm needs your master passphrase. **SSH password** means there is no usable password for that account and destination. To store one, check **Save connection profile**, select **Vault**, and choose **Connect & save**. Keep the vault unlocked until confirmation appears. A rejected password cannot replace a working one.
 
-Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.1.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
+Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.2.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
+
+## Update verification
+
+Automatic checks send the HopTerm version in a user agent to the public [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). A newer version can trigger requests to GitHub’s release storage and raw file service. No profiles, server addresses, credentials, terminal output or device identifier are attached. To disable checks, clear **Settings → Automatically update from GitHub**. The local preference stays outside database sync and backup.
+
+An [Ed25519 verification key](../crates/hopterm/src/updates/public-key.b64) ships in the desktop. The updater verifies a signature covering the stable version and exact `SHA256SUMS` bytes, checks the target package against that manifest and GitHub’s asset digest, then checks the local file again before installation. Missing signatures, older versions, ambiguous assets and mismatched packages cannot trigger automatic replacement. Release notes are bounded plain text and have no authority to run commands. The signature covers update integrity, not OS publisher identity. For first installation, follow the [download checks](compatibility.md#check-a-download).
 
 ## Choose how to sign in
 

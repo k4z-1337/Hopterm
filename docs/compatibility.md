@@ -1,18 +1,18 @@
-# HopTerm Desktop 1.1.0
+# HopTerm Desktop 1.2.0
 
-Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.1.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
+Download a single installer or portable archive from [GitHub Releases](https://github.com/mclol0/Hopterm/releases/tag/v1.2.0). The desktop includes local and SSH sessions, a remote file explorer per SSH tab, Linux resource monitoring, tunnels, optional encrypted sync and a separate MCP executable.
 
-**Publisher signing is unavailable in 1.1.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
+**Publisher signing is unavailable in 1.2.0.** Windows setup and executables are unsigned. The macOS app has only an ad hoc signature and lacks notarization. If system policy blocks the app, [build from trusted source](releases.md#build-the-desktop).
 
 ## Check a download
 
-Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.1.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
+Download [SHA256SUMS](https://github.com/mclol0/Hopterm/releases/download/v1.2.0/SHA256SUMS) alongside the file. Compare all 64 hexadecimal characters for the exact filename. Stop if they differ. These hashes detect changes to the file. They cannot prove the identity of the publisher.
 
 | System | Example command in your download directory |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\hopterm-v1.1.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum hopterm-v1.1.0-x86_64-unknown-linux-gnu.deb` |
-| macOS | `shasum -a 256 hopterm-v1.1.0-aarch64-apple-darwin.dmg` |
+| Windows PowerShell | `Get-FileHash .\hopterm-v1.2.0-x86_64-pc-windows-msvc-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum hopterm-v1.2.0-x86_64-unknown-linux-gnu.deb` |
+| macOS | `shasum -a 256 hopterm-v1.2.0-aarch64-apple-darwin.dmg` |
 
 ## Install and update
 
@@ -27,6 +27,23 @@ Close HopTerm and the optional MCP process before updating. Keep an [encrypted b
 The app stores profiles, preferences and pending upload paths in the operating system's user configuration directory, including when run from a portable archive. Installers leave these files and keychain entries in place. Keep your old portable copy until you've checked the new one. Only one process may write the workspace at once. Avoid running an older version against newer data.
 
 If you disconnected sync on a release candidate and now see **Review**, open **Tools → Sync & backups**, choose **Disconnect** to clear a leftover login reference and reconnect if needed. Remote history stays intact.
+
+## Automatic updates
+
+Install 1.2.0 or later once. HopTerm checks GitHub Releases in the background for a newer stable version, normally once a day. **Help → Check for updates** checks on demand. Click the update notice in the menu bar for the changelog and installation status. **Help → What’s new** shows the current version’s notes offline.
+
+A verified download waits for your normal quit. HopTerm never closes a session to update. Quit after transfers finish and relaunch to see the new version. Turning off **Settings → Automatically update from GitHub** cancels a pending upgrade and stops automatic network requests. You can still check manually. That setting stays on this device.
+
+| Installation | Upgrade behavior |
+| --- | --- |
+| Windows x64 setup or extracted ZIP | Updates the packaged binaries and notices in place. Keeps your Explorer shortcut preference. |
+| Linux x64 portable archive | Updates an intact user-owned, writable installation. |
+| Linux system package | Offers the matching `.deb`. Install it with your package manager. |
+| Mac app | Updates a writable, standard HopTerm.app matching the installed architecture. An Intel build running under Rosetta stays Intel. Copy the app off the disk image first. |
+
+Read-only, customized and unsupported layouts may require a manual upgrade. HopTerm never asks for administrator privileges to replace files. It checks a [signed manifest](security.md#update-verification) before installation. A newly published release may appear before its signature is ready. If verification fails, check again later. For the latest bundled guides and screenshots, use a fresh archive or the online documentation.
+
+If Windows loses power during replacement, keep any `.hopterm-previous` folder until you have a working copy. If HopTerm fails to open, reinstall a verified setup or extract the complete verified portable ZIP to a fresh directory. Your workspace is stored separately.
 
 ## Open in HopTerm
 

@@ -87,6 +87,7 @@ jobs:
           digest-mismatch: error
       - name: Compare each installer and portable archive to the native manifest
         shell: bash
+        id: verify
         working-directory: dist
         run: |
           : > SHA256SUMS
@@ -108,7 +109,10 @@ jobs:
           verify_pair aarch64-apple-darwin .tar.gz .dmg
           verify_pair x86_64-apple-darwin .tar.gz .dmg
           sha256sum --strict --check SHA256SUMS
-      - name: Publish stable tag or create manual prerelease draft
+          digest=$(sha256sum SHA256SUMS | cut -d ' ' -f 1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "SHA256SUMS digest for update signing — $digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish downloads with manifest ${{ steps.verify.outputs.digest }}
         shell: bash
         working-directory: dist
         env:
@@ -132,10 +136,12 @@ jobs:
           [[ ${#files[@]} -eq 8 ]]
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           docs="$url/blob/$GITHUB_SHA/docs"
-          cat > "$RUNNER_TEMP/notes.md" <<EOF
-          This update fixes false SSH channel refusals and saves verified passwords even if a server denies a terminal. If 1.0.0 never stored a login, choose **Password → Vault → Connect & save** once. Existing vaults still work. The minimum master passphrase is eight characters.
+          gh api "$repo/contents/changelog/$TAG.md?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/notes.md"
+          grep -q '^- ' "$RUNNER_TEMP/notes.md"
+          cat >> "$RUNNER_TEMP/notes.md" <<EOF
 
-          Double-click a host to connect. Right-click for SFTP-only access and host actions. New tools include jump hosts, interactive SSH login, remote editing, four panes, saved workspaces, terminal transcripts, and selectable live resources. See the [feature comparison]($docs/mobaxterm.md) for native features, external clients and remaining gaps.
+          ## Installation
 
           **Unsigned downloads.** Windows builds have no publisher signature. Mac apps are ad hoc signed only and are not notarized. Your OS may block the download or launch. If blocked, [build from trusted source]($docs/releases.md). Compare your download with **SHA256SUMS**. A matching checksum verifies the file contents, but cannot establish publisher identity.
 
