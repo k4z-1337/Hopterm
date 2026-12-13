@@ -1,4 +1,4 @@
-use super::Terminal;
+use super::{Terminal, highlight::Mark};
 use alacritty_terminal::{
     term::cell::Flags,
     vte::ansi::{Color, CursorShape, NamedColor, Rgb},
@@ -126,13 +126,22 @@ impl Terminal {
                 color(cell.fg, self.dark)
             };
             let mut background = color(cell.bg, self.dark);
+            let mark = self.highlight.get(point, content.display_offset);
+            // Smart colors only touch text the program left in default colors.
+            if let Some(Mark::Smart(kind)) = mark
+                && cell.fg == Color::Named(NamedColor::Foreground)
+                && cell.bg == Color::Named(NamedColor::Background)
+                && !flags.contains(Flags::INVERSE)
+            {
+                fg = kind.color(self.dark);
+            }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut background);
             }
             if flags.contains(Flags::DIM) {
                 fg = fg.lerp_to_gamma(background, 0.45);
             }
-            if let Some(tint) = self.highlight.get(point, content.display_offset) {
+            if let Some(Mark::Tint(tint)) = mark {
                 (background, fg) = tint.colors(self.dark);
             }
             if content.selection.is_some_and(|s| s.contains(point)) {

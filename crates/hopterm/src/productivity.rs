@@ -161,6 +161,7 @@ impl App {
             }
             let t = &mut tab.terminal;
             t.set_highlights(&self.productivity.rules);
+            t.set_smart_colors(self.productivity.library.display.smart_colors());
             let scroll = t.take_user_scroll();
             if self.productivity.library.display.linked
                 && scroll != 0

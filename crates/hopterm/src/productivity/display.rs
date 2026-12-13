@@ -19,6 +19,10 @@ const PALETTE: [(Tint, &str); 4] = [
 pub(super) struct Preferences {
     rules: Vec<Rule>,
     pub linked: bool,
+    /// Smart colors are on unless this is set. Written only when true so
+    /// older versions, which reject unknown fields, still read the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plain: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -31,6 +35,10 @@ struct Rule {
 }
 
 impl Preferences {
+    pub fn smart_colors(&self) -> bool {
+        !self.plain
+    }
+
     pub fn compile(&self) -> Result<Arc<[Highlight]>> {
         if self.rules.len() > MAX_RULES {
             return Err("Choose up to eight highlight rules.");
@@ -81,6 +89,14 @@ impl Editor {
             "Scroll visible terminal panes together",
         );
         ui.weak("Mirrors the wheel and Shift+Page Up or Down across split panes.");
+        rule(ui);
+        let mut smart = !self.draft.plain;
+        ui.checkbox(&mut smart, "Smart colors");
+        self.draft.plain = !smart;
+        ui.weak(
+            "Colors errors, warnings, success words, links, IP addresses and times in plain \
+             output. Text a program already colored and full-screen apps stay unchanged.",
+        );
         rule(ui);
         ui.strong("Highlight terminal output");
         ui.weak(
@@ -164,8 +180,10 @@ impl Editor {
                 next.display = self.draft.clone();
                 match app.productivity.commit(next) {
                     Ok(()) => {
+                        let smart = app.productivity.library.display.smart_colors();
                         for tab in &mut app.tabs {
                             tab.terminal.set_highlights(&app.productivity.rules);
+                            tab.terminal.set_smart_colors(smart);
                         }
                         ui.ctx().request_repaint();
                         return true;
@@ -196,5 +214,21 @@ mod tests {
         let tools = Tools::open(Some(dir.path()));
         assert!(tools.library.display.linked);
         assert_eq!(tools.rules.len(), 3);
+    }
+
+    #[test]
+    fn smart_colors_default_on_and_stay_readable_by_older_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = Tools::open(Some(dir.path()));
+        assert!(tools.library.display.smart_colors());
+        let library = tools.library.clone();
+        tools.commit(library.clone()).unwrap();
+        let saved = std::fs::read_to_string(dir.path().join("terminal-tools.json")).unwrap();
+        assert!(!saved.contains("plain"), "{saved}");
+        let mut library = library;
+        library.display.plain = true;
+        tools.commit(library).unwrap();
+        let tools = Tools::open(Some(dir.path()));
+        assert!(!tools.library.display.smart_colors());
     }
 }

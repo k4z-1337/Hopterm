@@ -11,7 +11,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-pub use highlight::{Highlight, Tint};
+pub use highlight::{Highlight, Kind, Tint};
 pub use pty::LocalShell;
 
 use alacritty_terminal::{
