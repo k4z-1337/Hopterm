@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "hopterm"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2984,6 +2984,7 @@ name = "hopterm-vpn"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "hex",
  "ipnet",
  "rustix 1.1.6",
  "serde",

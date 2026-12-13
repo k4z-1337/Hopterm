@@ -1,61 +1,38 @@
-//! SSH coordinates public pairing. Linux keeps the keys and enforcement outside the UI.
+//! SSH pairs the public identities. Local helpers keep the private keys,
+//! firewall rules and routing changes outside the desktop process.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod client;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod macos;
 use super::{App, Tab, style::*};
 use egui::{ComboBox, Key, TextEdit, Ui};
 use hopterm_ssh::{Command, VpnAction, VpnRequest};
 use hopterm_vpn::{Identity, Plan, Setup};
 use std::{
-    io::Write,
-    process::{Command as Process, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
 
-const SUPPORTED: bool = cfg!(target_os = "linux");
+const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+const SETUP: &str = "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md";
 type Reply = Result<Vec<u8>, String>;
 const LOST: &str = "Result unknown. Check the client and gateway before trying again.";
 
 fn local(action: VpnAction) -> Receiver<Reply> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let run = || -> Reply {
-            let (op, bytes) = match action {
-                VpnAction::Identity => ("client-identity", None),
-                VpnAction::Status => ("client-status", None),
-                VpnAction::Stop => ("client-stop", None),
-                VpnAction::Start(bytes) => ("client-start", Some(bytes)),
-            };
-            if !SUPPORTED || cfg!(test) {
-                return Err("This computer needs a Linux VPN helper.".into());
-            }
-            let mut child = Process::new("/usr/bin/pkexec")
-                .args(["--disable-internal-agent", "/usr/bin/hopterm-vpn", op])
-                .stdin(if bytes.is_some() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_| "Install pkexec and the Linux VPN helper first.")?;
-            if let Some(input) = bytes
-                && !child
-                    .stdin
-                    .take()
-                    .is_some_and(|mut w| w.write_all(&input).is_ok())
-            {
-                let _ = child.wait();
-                return Err(
-                    "Pairing interrupted. Check the VPN helper and administrator approval.".into(),
-                );
-            }
-            let out = child.wait_with_output().map_err(|_| LOST)?;
-            if !out.status.success() {
-                return Err("Local helper failed or approval was cancelled. Check prerequisites and status. Use Disconnect to release a remaining kill switch.".into());
-            }
-            Ok(out.stdout)
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let result = if cfg!(test) {
+            Err("Administrator actions are disabled in tests.".into())
+        } else {
+            client::run(action)
         };
-        let _ = tx.send(run());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let result = {
+            drop(action);
+            Err("The VPN client requires Linux or macOS.".into())
+        };
+        let _ = tx.send(result);
     });
     rx
 }
@@ -121,6 +98,20 @@ enum Waiting {
     ClientStop,
     Status(&'static str),
 }
+impl Waiting {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::RemoteKeys(..) => "Reading the gateway’s public keys over SSH…",
+            Self::GatewayStart(_) => "Starting the Linux gateway…",
+            Self::GatewayStop => "Stopping the Linux gateway…",
+            Self::Status("Gateway") => "Checking the Linux gateway…",
+            _ if cfg!(target_os = "macos") => {
+                "Waiting for the Mac helper. Approve the macOS administrator prompt if asked."
+            }
+            _ => "Waiting for the local VPN helper. Check for administrator approval.",
+        }
+    }
+}
 enum Review {
     Pair(Pair),
     Stop(Gateway),
@@ -128,6 +119,8 @@ enum Review {
 }
 
 pub struct Panel {
+    #[cfg(target_os = "macos")]
+    installation: macos::Installation,
     tab: u64,
     endpoint: String,
     full: bool,
@@ -146,6 +139,12 @@ impl Panel {
             .get(app.active)
             .and_then(|t| Gateway::for_tab(t, app));
         let mut panel = Self {
+            #[cfg(target_os = "macos")]
+            installation: if cfg!(test) {
+                macos::Installation::Ready
+            } else {
+                macos::Installation::check()
+            },
             tab: 0,
             endpoint: String::new(),
             full: false,
@@ -204,6 +203,9 @@ impl Panel {
             }
             Waiting::GatewayStart(pair) => {
                 exact("started")?;
+                self.note =
+                    "The gateway started. Reconnect to it over SSH to check status or stop it."
+                        .into();
                 pair.server.current(app)?;
                 let data = serde_json::to_vec(&pair.client).map_err(|_| LOST)?;
                 self.begin(Waiting::ClientStart, local(VpnAction::Start(data)));
@@ -241,6 +243,24 @@ impl Panel {
         Ok(())
     }
     fn form(&mut self, ui: &mut Ui, app: &App) {
+        #[cfg(target_os = "macos")]
+        if let Some(issue) = self.installation.issue() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, issue);
+                if ui.add(ActionButton::new("Check again")).clicked() {
+                    self.installation = macos::Installation::check();
+                }
+            });
+            ui.weak("See Setup & recovery below for installation and permissions.");
+            rule(ui);
+        }
+        #[cfg(target_os = "macos")]
+        let (can_prepare, can_manage) = (
+            self.installation == macos::Installation::Ready,
+            self.installation != macos::Installation::MissingHelper,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (can_prepare, can_manage) = (true, true);
         let choices = app
             .tabs
             .iter()
@@ -303,8 +323,10 @@ impl Panel {
                         .char_limit(512),
                 );
             }
-            ui.colored_label(accent(ui), "Kill switch always on for protected traffic");
-            ui.label("Prepare generates keys on both machines. Only public keys are exchanged.");
+            ui.colored_label(accent(ui), "Kill switch enabled before the tunnel starts");
+            ui.label("Prepare creates keys on both machines. Private keys stay on each device.");
+            #[cfg(target_os = "macos")]
+            ui.weak("macOS handles administrator approval for local VPN actions.");
             let plan = Plan::client(
                 &self.endpoint,
                 (!self.full).then_some(self.routes.as_str()),
@@ -312,7 +334,10 @@ impl Panel {
             );
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(plan.is_ok(), ActionButton::primary("Prepare keys…"))
+                    .add_enabled(
+                        can_prepare && plan.is_ok(),
+                        ActionButton::primary("Prepare keys…"),
+                    )
                     .clicked()
                     && let Ok(plan) = &plan
                 {
@@ -338,13 +363,21 @@ impl Panel {
         }
         rule(ui);
         ui.horizontal(|ui| {
-            if ui.add(ActionButton::new("Local status")).clicked() {
+            if ui
+                .add_enabled(can_manage, ActionButton::new("Local status"))
+                .clicked()
+            {
                 self.begin(Waiting::Status("This computer"), local(VpnAction::Status));
             }
-            if ui.add(ActionButton::new("Disconnect…")).clicked() {
+            if ui
+                .add_enabled(can_manage, ActionButton::new("Disconnect…"))
+                .clicked()
+            {
                 self.review = Some(Review::Disconnect);
             }
-            ui.weak("Available even without SSH");
+            if can_manage {
+                ui.weak("Available even without SSH");
+            }
         });
     }
     fn review(&mut self, ui: &mut Ui, app: &App, review: Review) -> Result<(), String> {
@@ -373,6 +406,8 @@ impl Panel {
                 }
                 ui.label("This will enable forwarding for this computer on the gateway and start Rosenpass on both machines. Your SSH session may disconnect.");
                 ui.label("The kill switch blocks protected traffic if the tunnel fails. It stays on when HopTerm closes. Disconnect locally to restore ordinary routing.");
+                #[cfg(target_os="macos")]
+                ui.weak("macOS setup stops if existing firewall rules or connections could bypass protection.");
                 "Start VPN"
             }
             Review::Stop(g) => {
@@ -419,6 +454,10 @@ impl Panel {
         if go {
             match review {
                 Review::Pair(pair) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(issue) = macos::Installation::check().issue() {
+                        return Err(format!("{issue} See Setup & recovery."));
+                    }
                     let tab = pair.server.current(app)?;
                     let data = serde_json::to_vec(&pair.gateway())
                         .map_err(|_| "Cannot prepare public keys")?;
@@ -439,10 +478,17 @@ impl Panel {
     pub fn show(&mut self, ui: &mut Ui, app: &App) -> bool {
         ui.horizontal(|ui| {
             ui.heading("WireGuard VPN");
-            ui.weak("Rosenpass   ·   Linux preview");
+            ui.weak(if cfg!(target_os = "macos") {
+                "Rosenpass   ·   macOS preview"
+            } else if cfg!(target_os = "linux") {
+                "Rosenpass   ·   Linux preview"
+            } else {
+                "Rosenpass   ·   Preview"
+            });
         });
         rule(ui);
         if let Some((step, rx)) = self.waiting.take() {
+            let gateway_running = matches!(step, Waiting::ClientStart);
             let result = match rx.try_recv() {
                 Ok(Ok(bytes)) => self.receive(app, step, bytes),
                 Ok(Err(e)) => Err(e),
@@ -453,18 +499,23 @@ impl Panel {
                 }
             };
             if let Err(error) = result {
-                self.error = error
+                self.error = error;
+                if gateway_running {
+                    self.note="The gateway started. Check local status and stop the gateway separately if needed.".into();
+                }
             }
         }
-        if self.waiting.is_some() {
-            ui.spinner();
-            ui.label("Waiting for the VPN helper. Check for administrator approval.");
+        if let Some((step, _)) = &self.waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(step.message());
+            });
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             return false;
         }
         if !SUPPORTED && !cfg!(test) {
-            ui.strong("This VPN needs Linux on both computers.");
-            ui.label("The Linux helper uses WireGuard, Rosenpass and nftables. This build cannot install a VPN or enforce its kill switch on this operating system.");
+            ui.strong("The VPN client is available on Linux and macOS.");
+            ui.label("Both clients connect to a Linux gateway. This build cannot install a VPN or enforce a system kill switch.");
             ui.label("For individual apps, use Tools → SSH tunnels → SOCKS5. That option leaves system routes unchanged and has no kill switch.");
         } else if let Some(review) = self.review.take() {
             if let Err(e) = ui
@@ -485,10 +536,7 @@ impl Panel {
         rule(ui);
         ui.horizontal(|ui| {
             let done = ui.add(ActionButton::new("Done")).clicked();
-            ui.hyperlink_to(
-                "Setup & recovery",
-                "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md",
-            );
+            ui.hyperlink_to("Setup & recovery", SETUP);
             done || ui.input(|i| i.key_pressed(Key::Escape))
         })
         .inner

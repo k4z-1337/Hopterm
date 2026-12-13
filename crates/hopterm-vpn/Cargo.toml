@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 publish = false
-description = "Public VPN pairing data and privileged Linux WireGuard/Rosenpass helper"
+description = "Public VPN pairing data and privileged WireGuard/Rosenpass helpers"
 
 [dependencies]
 base64ct = { version = "1.8", features = ["alloc"] }
@@ -13,10 +13,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1.6", features = ["fs","process"] }
 tempfile = "3"
 zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hex = "0.4"
 
 [lints]
 workspace = true

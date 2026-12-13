@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -141,13 +142,19 @@ def verify_mac(root, image, version, target, files, binaries, original):
             if info.get(key) != value:
                 raise ValueError(f"Incorrect macOS {key}")
         arch = "arm64" if target.startswith("aarch64") else "x86_64"
-        for name in binaries:
+        helper = "VPN/hopterm-vpn"
+        kit = {f"VPN/{name}": ROOT / "scripts" / name for name in (
+            "setup-macos-vpn.py", "wireguard-macos.py", "rosenpass-macos.py", "rosenpass_loopback.py")}
+        _verify(kit, mount, [helper])
+        _run(sys.executable, "-I", mount / "VPN/setup-macos-vpn.py", "--verify-only")
+        for name in [*binaries, helper]:
             if arch not in _run("lipo", "-archs", mount / name).split():
                 raise ValueError(f"Missing {arch} architecture in {name}")
-        # Signing modifies the desktop binary but preserves its build UUID.
-        uuid = _run("dwarfdump", "--uuid", original).split()
-        if len(uuid) < 2 or uuid[:2] != _run("dwarfdump", "--uuid", mount / MAC_MAIN).split()[:2]:
-            raise ValueError("macOS application does not match the Cargo build UUID")
+        # Ad hoc signing changes the executable but preserves its build UUID.
+        for built, packaged in ((original, MAC_MAIN), (original.parent / "hopterm-vpn", helper)):
+            uuid = _run("dwarfdump", "--uuid", built).split()
+            if len(uuid) < 2 or uuid[:2] != _run("dwarfdump", "--uuid", mount / packaged).split()[:2]:
+                raise ValueError(f"macOS {packaged} does not match the Cargo build UUID")
     finally:
         _run("hdiutil", "detach", mount)
 

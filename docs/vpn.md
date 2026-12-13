@@ -1,15 +1,43 @@
 # WireGuard VPN with Rosenpass
 
-**Linux preview, one client and one gateway.** Use a trusted Linux server you administer. Start on a disposable pair with console access. The gateway can see your destinations and any unencrypted traffic. An independent security review and testing on physical networks are still open.
+**Preview for Mac and Linux clients, with one Linux gateway.** Use a trusted Linux server you administer. Start on a disposable pair with console access. The gateway can see your destinations and any unencrypted traffic. An independent security review and testing on physical networks are still open.
 
-Use **Tools → WireGuard VPN** on the Linux desktop. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
+Use **Tools → WireGuard VPN** on your Mac or Linux desktop. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
 
-Windows and macOS cannot start this VPN. Installing WireGuard alone does not supply the Linux routing, Rosenpass and firewall services. [SOCKS5](tunnels.md#use-a-socks5-proxy) works for individual applications on all three desktops and has no system kill switch.
+| Computer | Supported roles | What to install |
+| --- | --- | --- |
+| Mac with Apple silicon or Intel | Client | The VPN kit from the matching HopTerm disk image |
+| Linux | Client or gateway | The Linux helper, WireGuard, Rosenpass and system tools below |
+| Windows | Neither | [SSH tunnels and SOCKS5](tunnels.md#use-a-socks5-proxy) work per application, without a system kill switch |
 
-## Prepare both machines
+## Set up a Mac client
+
+The optional installer builds [WireGuard for macOS](https://github.com/WireGuard/wireguard-go), [wg](https://github.com/WireGuard/wireguard-tools) and [Rosenpass 0.2.3](https://github.com/rosenpass/rosenpass/releases/tag/v0.2.3) on your Mac. Use a native terminal on your Mac’s own architecture. Install the Xcode Command Line Tools, Python 3.11 or newer, stable Rust via rustup, current Go, CMake and pkg-config. Allow time and internet access for the builds.
+
+1. [Verify the disk image](compatibility.md#check-a-download) for your Mac and open it. The app and helper have ad hoc signatures only. If your security policy blocks installation, use a reviewed source build.
+2. Disconnect any active HopTerm VPN. Review the setup scripts in the **VPN** folder. From your regular account, run the command below. Adjust the volume name if needed.
+
+```sh
+python3 /Volumes/HopTerm/VPN/setup-macos-vpn.py
+```
+
+3. Setup checks the upstream source archives against pinned hashes and builds the tools as your user. Review the prompt before approving the install. The installer uses `sudo` to place four root-owned executables under `/Library/PrivilegedHelperTools/`. The helper is `io.github.mclol0.hopterm.vpn` and the three tools live in `io.github.mclol0.hopterm.vpn-tools/`. Desktop updates leave these files alone. Use a fresh kit to update them after disconnecting.
+4. Open **Tools → WireGuard VPN**. Use the setup check again if the window was already open. macOS requests administrator authorization for local helper commands. No login password goes to the gateway for this step.
+
+Alternatively, build from the matching source tree at its root.
+
+```sh
+cargo build --locked --release -p hopterm-vpn
+codesign --force --sign - target/release/hopterm-vpn
+python3 scripts/setup-macos-vpn.py --helper target/release/hopterm-vpn
+```
+
+Use a direct Wi-Fi or Ethernet connection (`en` interface) with Internet Sharing and IP forwarding off. The helper checks that the standard `com.apple/*` packet filter (PF) anchor can enforce its rules first. It refuses custom root filters, stateful inbound passes, skipped external interfaces and conflicting PF connection states. Full mode requires an empty PF state table. Close conflicting connections or use selected networks. Do not flush firewall state or disable security software. Full mode adds a temporary DNS resolver and checks that macOS selected it. This can conflict with managed DNS.
+
+## Set up a Linux gateway or Linux client
 
 - Use a Linux system with systemd, kernel WireGuard, iproute2, nftables, wireguard-tools, and [Rosenpass 0.2.3](https://github.com/rosenpass/rosenpass/releases/tag/v0.2.3). Install the upstream `rosenpass` executable in an administrator-owned directory in the system path. The `rp` wrapper alone is insufficient. Verify the download against the upstream release before using it. The client needs a working graphical polkit agent and `/usr/bin/pkexec`. Full routing also requires systemd-resolved.
-- Install HopTerm’s Debian package on the client. It includes `/usr/bin/hopterm-vpn`. The portable archive cannot install an administrative helper. For a headless gateway or a source build, build the matching helper on the target Linux system and install only that binary from a reviewed checkout.
+- Install HopTerm’s Debian package on a Linux client. It includes `/usr/bin/hopterm-vpn`. The portable archive cannot install an administrative helper. For a headless gateway or a source build, build the matching helper on the target Linux system and install only that binary from a reviewed checkout.
 
 ```sh
 cargo build --locked --release -p hopterm-vpn
@@ -30,17 +58,30 @@ sudo install -o root -g root -m 0755 target/release/hopterm-vpn /usr/bin/hopterm
 
 ## Kill switch and recovery
 
-The client applies the nftables kill switch before bringing up WireGuard. If the interface disappears, protected IPv4 destinations stay blocked. Full mode also blocks external IPv6. Loopback stays available. The gateway's two UDP transports have narrow exceptions for marked WireGuard packets and the system Rosenpass process. Selected mode allows unrelated destinations to use the normal network. This PC does not share the tunnel with other LAN devices.
+The client applies its kill switch (PF on Mac, nftables on Linux) before bringing up WireGuard. If the interface disappears, protected IPv4 destinations stay blocked. Full mode also blocks external IPv6. Loopback stays available. The gateway's two UDP transports have narrow exceptions for the root-owned transports on Mac, or marked WireGuard packets and system Rosenpass on Linux. Selected mode allows unrelated destinations to use the normal network. This PC does not share the tunnel with other LAN devices.
 
-If Rosenpass exits, a systemd cleanup action tries to bring the owned WireGuard link down without removing the kill switch. This depends on systemd and an intact helper. Check status after a failure.
+On Mac, a temporary launchd job supervises WireGuard and Rosenpass. If either exits, the worker stops the other. Its PF guard remains until you disconnect. If the uplink changes or your Mac wakes from sleep, check status and disconnect before reconnecting.
+
+On Linux, if Rosenpass exits, a systemd cleanup action tries to bring the owned WireGuard link down without removing the kill switch. This depends on systemd and an intact helper. Check status after a failure.
 
 Closing HopTerm leaves the VPN and protection running. A failed start can also leave protection active. **Disconnect** removes this computer's rules and restores ordinary routing. If the SSH session ended, reconnect after disconnecting locally, then choose **Stop gateway**. Both sides must stop before pairing again. If setup lost its acknowledgement, check both sides before retrying.
 
 If the GUI is unavailable, use the appropriate command directly on that machine.
 
-| Action | Local computer | Gateway |
+| Action | Linux client | Linux gateway |
 | --- | --- | --- |
 | Check | `sudo /usr/bin/hopterm-vpn client-status` | `sudo /usr/bin/hopterm-vpn gateway-status` |
 | Stop | `sudo /usr/bin/hopterm-vpn client-stop` | `sudo /usr/bin/hopterm-vpn gateway-stop` |
 
+On a Mac, check the local status with the first command. The second command **disconnects** and removes protection. If cleanup reports that a route, DNS entry or PF anchor has changed, inspect it before retrying. Keep the helper and its private recovery record in place.
+
+```sh
+sudo /Library/PrivilegedHelperTools/io.github.mclol0.hopterm.vpn client-status
+sudo /Library/PrivilegedHelperTools/io.github.mclol0.hopterm.vpn client-stop
+```
+
 The kill switch protects ordinary host IP traffic in this session. It cannot constrain an administrator, separate network namespaces or a firewall reset. These runtime rules do not persist across reboot. Disconnect both sides before removing or replacing the helper. Retained private keys are outside HopTerm profiles, backups and sync. Never copy a machine's key directory to its peer.
+
+## Test coverage
+
+Disposable Mac runners check key rotation, a loopback WireGuard handshake, launchd lifecycle, PF syntax and a selected test subnet. The tests leave the runner’s default route and DNS alone. Test full mode, DNS, sleep, roaming and link failure on a spare machine before relying on them. The Linux checks exercise routing and blocking in isolated networks. No automated check proves that a specific ISP, managed device or gateway configuration is leak-free.

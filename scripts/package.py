@@ -113,6 +113,15 @@ def archive(target, version, release_dir, dist):
         if installer.suffix == ".deb":
             # Install the admin helper in a root-owned system path only.
             shutil.copy2(release_dir / "hopterm-vpn", stage)
+        elif installer.suffix == ".dmg":
+            # The automatic updater never stages system helpers.
+            kit = stage / "VPN"
+            kit.mkdir()
+            helper = shutil.copy2(release_dir / "hopterm-vpn", kit)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", helper], check=True)
+            for script in ("setup-macos-vpn.py", "rosenpass-macos.py",
+                           "rosenpass_loopback.py", "wireguard-macos.py"):
+                shutil.copy2(ROOT / "scripts" / script, kit)
         build(stage, installer, version)
         checks = dist / f"{name}.sha256"
         manifest = ""

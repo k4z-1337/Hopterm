@@ -158,7 +158,7 @@ def _dmg(stage, image, version, tmp):
         _digest(app / "Contents/Resources/HopTerm.icns")
         _run("codesign", "--verify", "--deep", "--strict", app)
         files = {p.relative_to(stage): p for p in stage.rglob("*") if p.is_file()}
-        binaries = ["HopTerm.app/Contents/MacOS/hopterm", "hopterm-mcp"]
+        binaries = ["HopTerm.app/Contents/MacOS/hopterm", "hopterm-mcp", "VPN/hopterm-vpn"]
         _verify(files, mount, binaries)
         arch = {"x86_64-apple-darwin": "x86_64", "aarch64-apple-darwin": "arm64"}
         expected = arch.get(os.environ.get("TARGET"))

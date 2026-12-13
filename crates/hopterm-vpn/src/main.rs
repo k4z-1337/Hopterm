@@ -1,4 +1,18 @@
 //! Explicitly invoked administrative helper. Never setuid.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod common;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    match macos::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hopterm-vpn: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 #[cfg(target_os = "linux")]
 use hopterm_vpn::{Identity, Plan, Role, Setup};
 #[cfg(target_os = "linux")]
@@ -117,8 +131,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> std::process::ExitCode {
-    eprintln!("The WireGuard/Rosenpass helper requires Linux.");
+    eprintln!("The WireGuard/Rosenpass helper requires Linux or macOS.");
     std::process::ExitCode::FAILURE
 }

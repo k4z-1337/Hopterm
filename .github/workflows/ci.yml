@@ -165,6 +165,33 @@ jobs:
           cargo +stable test --locked -p hopterm saved_login_survives -- --ignored
           cargo +stable test --locked -p hopterm productivity:: -- --ignored
       - run: cargo +stable build --release --locked -p hopterm -p hopterm-mcp -p hopterm-vpn
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: runner.os == 'macOS'
+        with:
+          go-version: stable
+          cache: false
+      - name: Build native tools and check real key rotation
+        if: runner.os == 'macOS'
+        run: |
+          set -eo pipefail
+          function checked() {
+            "$@" >"$RUNNER_TEMP/details" 2>&1 || {
+              tail -45 "$RUNNER_TEMP/details"
+              tail -40 "$RUNNER_TEMP/details" | tr '\n' ' ' | cut -c1-3500 | sed 's/^/::error::/'
+              exit 1
+            }
+          }
+          checked python3 scripts/wireguard-macos.py --directory "$RUNNER_TEMP/tools"
+          echo "::notice::WireGuard binaries verified for $(uname -m)"
+          checked python3 scripts/rosenpass-macos.py --output "$RUNNER_TEMP/tools/rosenpass" --test
+          echo "::notice::Rosenpass built and rekeyed for $(uname -m)"
+      - name: Check macOS VPN setup, pairing, handshake and teardown
+        if: runner.os == 'macOS'
+        run: |
+          set -o pipefail
+          cargo +stable test --locked -p hopterm macos_osascript_roundtrip_public_identity -- --ignored | tee "$RUNNER_TEMP/identity.log"
+          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/identity.log"
+          python3 scripts/check-mac-vpn.py
       - name: Smoke-test the desktop with local and SSH shells on X11
         if: runner.os == 'Linux'
         env:

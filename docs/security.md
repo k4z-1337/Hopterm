@@ -1,6 +1,6 @@
 # Security and stability
 
-**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.4.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
+**Security and stability take priority over new features.** Keep real passwords out of development builds. The desktop uses the [Rust vault](../crates/hopterm-vault) and an optional system keyring. Desktop 1.5.0 has no publisher signature or macOS notarization. Independent security review and cross-platform testing of native lock events remain open. Verify recovery with disposable accounts first.
 
 Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seconds or a backwards clock jump between frames before applying an unlock. This fallback can trigger during a long native dialog. After idle expiry or a long pause it closes backup previews. An already approved server write may still finish. Check history before retrying. [Transfer recovery](transfers.md#pause-and-resume-files) keeps local paths, remote paths and download checkpoint hashes outside the vault. Partial files contain plaintext. Choose a trusted download folder.
 
@@ -10,7 +10,7 @@ Focus loss cancels pending unlocks. The desktop also checks for a gap of 15 seco
 
 Double-click a host. **Unlock vault** means a login is present and HopTerm needs your master passphrase. **SSH password** means there is no usable password for that account and destination. To store one, check **Save connection profile**, select **Vault**, and choose **Connect & save**. Keep the vault unlocked until confirmation appears. A rejected password cannot replace a working one.
 
-Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.4.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
+Version 1.0.0 could treat an SSH channel window update as a refusal. It could also miss saving a successful login if the terminal failed to open. In 1.5.0, try the saved host again. If the password field is empty and has no saved-login indicator, enter the SSH password once in HopTerm. If the server really denies a terminal or shell, try **SFTP only** for file access. A changed host fingerprint still blocks saved credentials. Verify the new key independently.
 
 ## SSH key exchange
 
@@ -89,4 +89,4 @@ Run `cargo test --locked -p hopterm-vault` with synthetic data. Require independ
 
 ## VPN trust and privileges
 
-The [Linux VPN preview](vpn.md) manages a single peer. The desktop stays unprivileged and sends only public pairing data to a pinned direct SSH session. The privileged Linux helper creates persistent local keys, a transient systemd unit, scoped firewall rules and an interface. A session may outlive the desktop. Disconnect explicitly on each end. No privileged change is required for ordinary SSH or SFTP.
+The [Mac and Linux VPN preview](vpn.md) manages a single peer. The desktop stays unprivileged and sends only public pairing data to a pinned direct SSH session. The privileged Linux helper creates persistent local keys, a transient systemd unit, scoped firewall rules and an interface. On macOS an administrator installs the helper and its tools separately. A launchd job manages a temporary tunnel interface, routes, a dedicated PF anchor and full-mode DNS. A session may outlive the desktop. Disconnect explicitly on each end. No privileged change is required for ordinary SSH or SFTP.
