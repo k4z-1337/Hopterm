@@ -14,14 +14,44 @@ use zeroize::Zeroizing;
 
 const MAX_INPUT: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT: usize = 1024 * 1024;
+const MAX_DIAGNOSTICS: usize = 64 * 1024;
+const MAX_REASON: usize = 200;
 const INTERRUPTED: &str = "VPN request interrupted. Check gateway status before retrying.";
 const FAILED: &str =
     "Gateway action failed. Choose Set up gateway to check the Linux tools and sudo access.";
+const FAILED_WITH: &str = "Choose Set up gateway to check the Linux tools and sudo access.";
 const AUTH: &str = "Gateway administrator approval failed. Check your sudo access and password.";
 const SETUP_FAILED: &str =
     "Could not run setup on this server. Verify administrator access and run Set up gateway again.";
 const CHECK: &str = include_str!("gateway/check.sh");
 const INSTALL: &str = include_str!("gateway/install.sh");
+
+/// Only the helper's own final "hopterm-vpn: " line is relayed, reduced to
+/// printable ASCII and bounded. Any other server text stays hidden.
+fn reason(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .split(['\n', '\r'])
+        .rev()
+        .find_map(|line| line.strip_prefix("hopterm-vpn: "))?;
+    let clean = line
+        .chars()
+        .filter(|c| matches!(c, ' '..='~'))
+        .collect::<String>();
+    let mut clean = clean.trim().trim_end_matches('.').trim_end().to_owned();
+    if clean.len() > MAX_REASON {
+        clean.truncate(MAX_REASON - 3);
+        clean.push_str("...");
+    }
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn failed(stderr: &[u8], relay: bool) -> String {
+    match relay.then(|| reason(stderr)).flatten() {
+        Some(reason) => format!("Gateway action failed: {reason}. {FAILED_WITH}"),
+        None => FAILED.into(),
+    }
+}
 
 fn literal(script: &str) -> String {
     format!("'{}'", script.replace(char::from(39), "'\\''"))
@@ -147,7 +177,7 @@ impl Manager {
         let transport = transport.clone();
         self.active.spawn(async move {
             let result = invoke(&transport, request.action, request.sudo).await;
-            let _ = request.reply.try_send(result.map_err(String::from));
+            let _ = request.reply.try_send(result);
         });
     }
 }
@@ -189,21 +219,24 @@ async fn invoke(
     transport: &Transport,
     action: VpnAction,
     sudo: Option<Zeroizing<String>>,
-) -> Outcome<Vec<u8>> {
+) -> Result<Vec<u8>, String> {
     if sudo
         .as_ref()
         .is_some_and(|s| s.is_empty() || s.len() > 1024 || s.contains(['\r', '\n', '\0']))
     {
-        return Err(AUTH);
+        return Err(AUTH.into());
     }
     let install = matches!(action, VpnAction::InstallGateway { .. });
+    // The fixed scripts report through stdout. Only the helper itself may
+    // explain a failure, and only through its sanitized final error line.
+    let relay = !install && !matches!(action, VpnAction::CheckGateway);
     // Recheck each operation on the same pinned session. A failed lookup must
     // never silently replay a privileged command against a different helper.
     let managed = if install || matches!(action, VpnAction::CheckGateway) {
         false
     } else {
         let cmd = format!("/bin/sh -c {} hopterm-route", literal(CHECK));
-        match exchange(transport, cmd, Vec::new(), None, false)
+        match exchange(transport, cmd, Vec::new(), None, false, false)
             .await?
             .as_slice()
         {
@@ -211,18 +244,20 @@ async fn invoke(
             b"legacy\n" => false,
             b"missing\n" => {
                 return Err(
-                    "No usable gateway helper. Choose Set up gateway to install the isolated tools.",
+                    "No usable gateway helper. Choose Set up gateway to install the isolated tools."
+                        .into(),
                 );
             }
             _ => {
                 return Err(
-                    "Unable to verify the gateway helper. Choose Set up gateway to check its installation.",
+                    "Unable to verify the gateway helper. Choose Set up gateway to check its installation."
+                        .into(),
                 );
             }
         }
     };
     let (command, input) = action.invocation(sudo.is_some(), managed)?;
-    exchange(transport, command, input, sudo, install).await
+    exchange(transport, command, input, sudo, install, relay).await
 }
 
 async fn exchange(
@@ -231,7 +266,8 @@ async fn exchange(
     input: Vec<u8>,
     sudo: Option<Zeroizing<String>>,
     install: bool,
-) -> Outcome<Vec<u8>> {
+    relay: bool,
+) -> Result<Vec<u8>, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut channel = timeout_at(deadline, transport.channel_open_session())
         .await
@@ -260,57 +296,58 @@ async fn exchange(
         }
         let write = async {
             if !input.is_empty() {
-                tx.data_bytes(input).await.map_err(|_| INTERRUPTED)?;
+                tx.data_bytes(input)
+                    .await
+                    .map_err(|_| String::from(INTERRUPTED))?;
             }
-            tx.eof().await.map_err(|_| INTERRUPTED)
+            tx.eof().await.map_err(|_| String::from(INTERRUPTED))
         };
-        let ((), output) = tokio::try_join!(write, read(&mut rx)).map_err(|error| {
+        let ((), output) = tokio::try_join!(write, read(&mut rx, relay)).map_err(|error| {
             if install && error == FAILED {
-                SETUP_FAILED
+                SETUP_FAILED.into()
             } else {
                 error
             }
         })?;
         if transport.is_closed() {
-            return Err(INTERRUPTED);
+            return Err(INTERRUPTED.into());
         }
         Ok(output)
     })
     .await
-    .unwrap_or(Err(INTERRUPTED));
+    .unwrap_or_else(|_| Err(INTERRUPTED.into()));
     if result.is_err() {
         let _ = timeout(Duration::from_millis(250), tx.close()).await;
     }
     result
 }
 
-async fn read(rx: &mut ChannelReadHalf) -> Outcome<Vec<u8>> {
+async fn read(rx: &mut ChannelReadHalf, relay: bool) -> Result<Vec<u8>, String> {
     let mut output = Vec::new();
     let mut succeeded = false;
     let mut eof = false;
-    let mut diagnostics = 0;
+    let mut diagnostics = Vec::new();
     loop {
         match rx.wait().await {
             Some(ChannelMsg::Data { data }) if !eof => {
                 if output.len() + data.len() > MAX_OUTPUT {
-                    return Err("VPN gateway reply too large");
+                    return Err("VPN gateway reply too large".into());
                 }
                 output.extend_from_slice(&data);
             }
             Some(ChannelMsg::ExtendedData { data, .. }) if !eof => {
-                diagnostics += data.len();
-                if diagnostics > 64 * 1024 {
-                    return Err(FAILED);
+                if diagnostics.len() + data.len() > MAX_DIAGNOSTICS {
+                    return Err(FAILED.into());
                 }
+                diagnostics.extend_from_slice(&data);
             }
             Some(ChannelMsg::WindowAdjusted { .. } | ChannelMsg::XonXoff { .. }) => (),
             Some(ChannelMsg::Eof) if !eof => eof = true,
             Some(ChannelMsg::ExitStatus { exit_status: 0 }) if !succeeded => succeeded = true,
-            Some(
-                ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. } | ChannelMsg::Failure,
-            ) => return Err(FAILED),
+            Some(ChannelMsg::ExitStatus { .. }) => return Err(failed(&diagnostics, relay)),
+            Some(ChannelMsg::ExitSignal { .. } | ChannelMsg::Failure) => return Err(FAILED.into()),
             Some(ChannelMsg::Close) if succeeded => return Ok(output),
-            _ => return Err(INTERRUPTED),
+            _ => return Err(INTERRUPTED.into()),
         }
     }
 }
@@ -318,6 +355,37 @@ async fn read(rx: &mut ChannelReadHalf) -> Outcome<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_helpers_final_error_line_is_relayed_as_printable_ascii() {
+        assert_eq!(
+            failed(
+                b"noise\nhopterm-vpn: first\nhopterm-vpn: Disconnect the existing VPN first\n",
+                true
+            ),
+            format!("Gateway action failed: Disconnect the existing VPN first. {FAILED_WITH}")
+        );
+        assert_eq!(
+            reason(b"hopterm-vpn: bad\x1b[2J\x07 key\t\xff\xfe here.\r\n").as_deref(),
+            Some("bad[2J key here")
+        );
+        let long = format!("hopterm-vpn: {}\n", "x".repeat(5000));
+        let cut = reason(long.as_bytes()).unwrap();
+        assert!(cut.len() <= MAX_REASON && cut.ends_with("..."));
+        for missing in [
+            &b""[..],
+            b"sudo: a password is required\n",
+            b"fixture-diagnostic\x1b[2J",
+            b" hopterm-vpn: indented\n",
+            b"hopterm-vpn: \x1b\x07\n",
+            b"HT_ADMIN_READY",
+        ] {
+            assert_eq!(reason(missing), None);
+            assert_eq!(failed(missing, true), FAILED);
+        }
+        // Setup scripts and the preflight never relay server text.
+        assert_eq!(failed(b"hopterm-vpn: secret\n", false), FAILED);
+    }
 
     #[test]
     fn start_only_accepts_bounded_stdin_and_never_expands_the_command() {

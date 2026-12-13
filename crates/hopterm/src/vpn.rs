@@ -5,6 +5,7 @@ mod client;
 mod gateway;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 mod macos;
+mod pairing;
 #[cfg(target_os = "macos")]
 use macos::Installation;
 #[cfg(windows)]
@@ -105,7 +106,7 @@ enum Waiting {
     LocalKeys(Gateway, Plan),
     RemoteKeys(Gateway, Plan, Identity),
     GatewayStart(Pair),
-    ClientStart,
+    ClientStart(Pair),
     GatewayStop,
     ClientStop,
     Status(&'static str),
@@ -157,6 +158,12 @@ pub struct Panel {
     note: String,
     error: String,
     consent: bool,
+    /// Reviewed pairings: public fingerprints and routing choices only.
+    pairings: Vec<pairing::Saved>,
+    /// Set by Connect. Skips the repeat review only if nothing changed.
+    quick: Option<pairing::Saved>,
+    /// A gateway that may still hold a session after a failed start.
+    offer_stop: Option<Gateway>,
 }
 impl Panel {
     pub fn open(app: &App) -> Self {
@@ -182,11 +189,22 @@ impl Panel {
             note: String::new(),
             error: String::new(),
             consent: false,
+            pairings: Vec::new(),
+            quick: None,
+            offer_stop: None,
         };
+        let loaded = app.recovery.dir().map(pairing::load).transpose();
+        panel.pairings = loaded.clone().ok().flatten().unwrap_or_default();
         if let Some(g) = best {
             panel.select(&g)
         }
+        if let Err(e) = loaded {
+            panel.note = e.into();
+        }
         panel
+    }
+    fn saved(&self, g: &Gateway) -> Option<&pairing::Saved> {
+        self.pairings.iter().find(|s| s.matches(g))
     }
     fn select(&mut self, g: &Gateway) {
         self.admin = None;
@@ -196,14 +214,45 @@ impl Panel {
             .parse::<std::net::Ipv4Addr>()
             .map_or_else(|_| String::new(), |ip| ip.to_string());
         self.consent = false;
+        self.quick = None;
+        self.offer_stop = None;
         self.note.clear();
         self.error.clear();
+        // Restore the reviewed settings so Connect is one click away.
+        if let Some(plan) = self.saved(g).map(|s| s.plan.clone()) {
+            self.endpoint = plan.endpoint.to_string();
+            self.full = plan.dns.is_some();
+            self.dns = plan.dns.map(|ip| ip.to_string()).unwrap_or_default();
+            self.routes = plan
+                .routes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
     }
     fn begin(&mut self, step: Waiting, rx: Receiver<Reply>) {
         self.note.clear();
         self.error.clear();
+        self.offer_stop = None;
         self.waiting = Some((step, rx));
         self.consent = false;
+    }
+    /// Send the reviewed public keys to the gateway, then start this computer.
+    fn start(&mut self, app: &App, pair: Pair) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(issue) = if cfg!(test) {
+            None
+        } else {
+            Installation::check().issue()
+        } {
+            return Err(format!("{issue} See Setup & recovery."));
+        }
+        pair.server.current(app)?;
+        let data = serde_json::to_vec(&pair.gateway()).map_err(|_| "Cannot prepare public keys")?;
+        let rx = self.remote(app, &pair.server, VpnAction::Start(data))?;
+        self.begin(Waiting::GatewayStart(pair), rx);
+        Ok(())
     }
     fn receive(&mut self, app: &App, step: Waiting, bytes: Vec<u8>) -> Result<(), String> {
         let exact = |ok: &str| {
@@ -238,7 +287,18 @@ impl Panel {
                     peer: Identity::decode(&bytes)?,
                 };
                 client.validate()?;
-                self.review = Some(Review::Pair(Pair { server, client }));
+                let pair = Pair { server, client };
+                if let Some(saved) = self.quick.take() {
+                    let changes = saved.changes(&pair);
+                    if changes.is_empty() {
+                        return self.start(app, pair);
+                    }
+                    self.note = format!(
+                        "Changed since the saved pairing: {}. Review both fingerprints before starting.",
+                        changes.join(", ")
+                    );
+                }
+                self.review = Some(Review::Pair(pair));
             }
             Waiting::GatewayStart(pair) => {
                 exact("started")?;
@@ -247,11 +307,28 @@ impl Panel {
                         .into();
                 pair.server.current(app)?;
                 let data = serde_json::to_vec(&pair.client).map_err(|_| LOST)?;
-                self.begin(Waiting::ClientStart, local(VpnAction::Start(data)));
+                self.begin(Waiting::ClientStart(pair), local(VpnAction::Start(data)));
             }
-            Waiting::ClientStart => {
+            Waiting::ClientStart(pair) => {
                 exact("started")?;
                 self.note="VPN started. Check local status for a recent handshake. Closing HopTerm leaves protection active.".into();
+                let saved = pairing::Saved::from(&pair);
+                if self.saved(&pair.server) != Some(&saved) {
+                    match app.recovery.dir() {
+                        Some(dir) => match pairing::remember(dir, &mut self.pairings, saved) {
+                            Ok(()) => self
+                                .note
+                                .push_str(" Pairing saved. Next time choose Connect."),
+                            Err(e) => {
+                                self.note.push(' ');
+                                self.note.push_str(e);
+                            }
+                        },
+                        None => self.note.push_str(
+                            " Local storage is unavailable, so the pairing was not saved.",
+                        ),
+                    }
+                }
             }
             Waiting::ClientStop => {
                 exact("stopped")?;
@@ -263,11 +340,18 @@ impl Panel {
                     "Gateway stopped. Local protection stays active until you disconnect.".into()
             }
             Waiting::Status(label) => {
+                let gateway = label == "Gateway";
                 let status = match bytes.as_slice() {
                     b"Stopped\n" => "Stopped",
                     b"Connected\n" => "Recent WireGuard handshake and Rosenpass running",
                     b"Waiting for handshake\n" => "Waiting for handshake",
                     b"WireGuard handshake is stale\n" => "WireGuard handshake is stale",
+                    b"VPN protection incomplete. Disconnect and retry\n" if gateway => {
+                        "Protection incomplete. Choose Stop gateway, then Connect or Prepare keys again."
+                    }
+                    b"Rosenpass is not running. Disconnect and retry\n" if gateway => {
+                        "Rosenpass stopped. Choose Stop gateway, then Connect or Prepare keys again."
+                    }
                     b"VPN protection incomplete. Disconnect and retry\n" => {
                         "Protection incomplete. Disconnect and retry."
                     }
@@ -395,19 +479,57 @@ impl Panel {
                 (!self.full).then_some(self.routes.as_str()),
                 &self.dns,
             );
-            ui.horizontal(|ui| {
+            let saved = self.saved(g).cloned();
+            let connect = saved
+                .as_ref()
+                .filter(|s| plan.as_ref().is_ok_and(|p| *p == s.plan));
+            ui.horizontal_wrapped(|ui| {
+                if let Some(saved) = connect
+                    && ui
+                        .add_enabled(can_prepare, ActionButton::primary("Connect"))
+                        .clicked()
+                    && let Ok(plan) = &plan
+                {
+                    self.quick = Some(saved.clone());
+                    self.check_gateway(app, g, Some(plan.clone()));
+                    if self.waiting.is_none() {
+                        self.quick = None;
+                    }
+                }
+                let prepare = if connect.is_some() {
+                    ActionButton::new("Prepare keys…")
+                } else {
+                    ActionButton::primary("Prepare keys…")
+                };
                 if ui
-                    .add_enabled(
-                        can_prepare && plan.is_ok(),
-                        ActionButton::primary("Prepare keys…"),
-                    )
+                    .add_enabled(can_prepare && plan.is_ok(), prepare)
                     .clicked()
                     && let Ok(plan) = &plan
                 {
                     self.check_gateway(app, g, Some(plan.clone()));
+                    self.quick = None;
                 }
-                ui.weak("Next, review fingerprints and choose Start VPN.");
+                if saved.is_some() && ui.add(ActionButton::new("Forget pairing")).clicked() {
+                    let result = app
+                        .recovery
+                        .dir()
+                        .ok_or("Local storage is unavailable.")
+                        .and_then(|dir| pairing::forget(dir, &mut self.pairings, g));
+                    match result {
+                        Ok(()) => {
+                            self.note = "Saved pairing removed. Prepare keys to pair again.".into()
+                        }
+                        Err(e) => self.error = e.into(),
+                    }
+                }
             });
+            if connect.is_some() {
+                ui.weak("Connect checks the gateway and both fingerprints. It starts without another review only if nothing changed since you paired.");
+            } else if saved.is_some() {
+                ui.weak("These settings differ from the saved pairing. Prepare keys to review and pair again.");
+            } else {
+                ui.weak("Next, review fingerprints and choose Start VPN. HopTerm then saves the pairing for Connect.");
+            }
             if let Err(e) = plan {
                 ui.weak(e);
             }
@@ -538,17 +660,7 @@ impl Panel {
                     });
                     self.begin(Waiting::Install, rx);
                 }
-                Review::Pair(pair) => {
-                    #[cfg(any(target_os = "macos", windows))]
-                    if let Some(issue) = Installation::check().issue() {
-                        return Err(format!("{issue} See Setup & recovery."));
-                    }
-                    pair.server.current(app)?;
-                    let data = serde_json::to_vec(&pair.gateway())
-                        .map_err(|_| "Cannot prepare public keys")?;
-                    let rx = self.remote(app, &pair.server, VpnAction::Start(data))?;
-                    self.begin(Waiting::GatewayStart(pair), rx);
-                }
+                Review::Pair(pair) => self.start(app, pair)?,
                 Review::Stop(g) => {
                     self.begin(Waiting::GatewayStop, self.remote(app, &g, VpnAction::Stop)?)
                 }
@@ -579,7 +691,13 @@ impl Panel {
             self.admin = None;
         }
         if let Some((step, rx)) = self.waiting.take() {
-            let gateway_running = matches!(step, Waiting::ClientStart);
+            // After a start request the gateway may keep a session, even if
+            // this computer could not finish.
+            let started = match &step {
+                Waiting::GatewayStart(p) => Some((p.server.clone(), false)),
+                Waiting::ClientStart(p) => Some((p.server.clone(), true)),
+                _ => None,
+            };
             let result = match rx.try_recv() {
                 Ok(Ok(bytes)) => self.receive(app, step, bytes),
                 Ok(Err(e)) => Err(e),
@@ -591,9 +709,18 @@ impl Panel {
             };
             if let Err(error) = result {
                 self.admin = None;
+                self.quick = None;
                 self.error = error;
-                if gateway_running {
-                    self.note="The gateway started. Check local status and stop the gateway separately if needed.".into();
+                match started {
+                    Some((g, true)) => {
+                        self.note = "The gateway is still running. Choose Stop gateway to end it, and Local status to check this computer.".into();
+                        self.offer_stop = Some(g);
+                    }
+                    Some((g, false)) => {
+                        self.note = "The gateway may have kept its VPN session. Choose Stop gateway first, then Connect or Prepare keys again.".into();
+                        self.offer_stop = Some(g);
+                    }
+                    None => (),
                 }
             }
         }
@@ -629,6 +756,16 @@ impl Panel {
         if !self.note.is_empty() {
             ui.label(&self.note);
         }
+        if self.review.is_none()
+            && let Some(g) = self.offer_stop.clone()
+            && ui
+                .add(ActionButton::primary("Stop this gateway…"))
+                .clicked()
+        {
+            self.consent = false;
+            self.offer_stop = None;
+            self.review = Some(Review::Stop(g));
+        }
         rule(ui);
         ui.horizontal(|ui| {
             let done = ui.add(ActionButton::new("Done")).clicked();
@@ -645,6 +782,62 @@ impl Panel {
             done || ui.input(|i| i.key_pressed(Key::Escape))
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+impl Panel {
+    fn test_gateway(app: &App) -> Gateway {
+        Gateway::for_tab(&app.tabs[0], app).unwrap()
+    }
+    /// Save a reviewed pairing for the first tab and reselect it.
+    pub(crate) fn simulate_saved_pairing(&mut self, app: &App) {
+        let g = Self::test_gateway(app);
+        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        let saved = pairing::Saved::from(&pairing::tests::pair(g.clone(), plan, 1, 2));
+        pairing::remember(app.recovery.dir().unwrap(), &mut self.pairings, saved).unwrap();
+        self.select(&g);
+    }
+    pub(crate) fn pairings_on_disk(app: &App) -> usize {
+        pairing::load(app.recovery.dir().unwrap()).unwrap().len()
+    }
+    pub(crate) fn simulate_connect_pending(&mut self, app: &App) {
+        self.quick = self.saved(&Self::test_gateway(app)).cloned();
+        assert!(self.quick.is_some());
+    }
+    /// Deliver the gateway's public identity after Connect.
+    pub(crate) fn simulate_connect_keys(&mut self, app: &App, peer: u8) -> Result<(), String> {
+        let g = Self::test_gateway(app);
+        self.quick = self.saved(&g).cloned();
+        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        let own = pairing::tests::identity(1);
+        let reply = serde_json::to_vec(&pairing::tests::identity(peer)).unwrap();
+        self.receive(app, Waiting::RemoteKeys(g, plan, own), reply)
+    }
+    /// Queue a reply to a gateway (false) or client (true) start request.
+    pub(crate) fn simulate_start_reply(&mut self, app: &App, client: bool, reply: Reply) {
+        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        let pair = pairing::tests::pair(Self::test_gateway(app), plan, 1, 2);
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(reply).unwrap();
+        let step = if client {
+            Waiting::ClientStart(pair)
+        } else {
+            Waiting::GatewayStart(pair)
+        };
+        self.begin(step, rx);
+    }
+    pub(crate) fn starting_gateway(&self) -> bool {
+        matches!(self.waiting, Some((Waiting::GatewayStart(_), _)))
+    }
+    pub(crate) fn reviewing_pair(&self) -> bool {
+        matches!(self.review, Some(Review::Pair(_)))
+    }
+    pub(crate) fn offers_stop(&self) -> bool {
+        self.offer_stop.is_some()
+    }
+    pub(crate) fn messages(&self) -> (&str, &str) {
+        (&self.error, &self.note)
     }
 }
 

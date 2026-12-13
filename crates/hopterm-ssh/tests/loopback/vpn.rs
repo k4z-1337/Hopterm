@@ -193,6 +193,12 @@ fn bounded_non_pty_exchange_filters_diagnostics_and_requires_success() {
         let error = request(&session, VpnAction::Start(fault.as_bytes().to_vec())).unwrap_err();
         assert!(!error.contains("fixture-diagnostic") && !error.contains('\x1b'));
     }
+    let error = request(&session, VpnAction::Start(b"explain".to_vec())).unwrap_err();
+    assert!(
+        error.starts_with("Gateway action failed: Disconnect the existing VPN first[2J. "),
+        "{error}"
+    );
+    assert!(!error.contains("fixture-diagnostic") && !error.contains('\x1b'));
     assert_eq!(request(&session, VpnAction::Status).unwrap(), b"status");
     session.tx.send(Command::Close).unwrap();
     until(&session, |event| {

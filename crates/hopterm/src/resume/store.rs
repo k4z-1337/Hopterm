@@ -33,7 +33,7 @@ pub(super) fn read(dir: &Path) -> Result<Option<Layout>, &'static str> {
     Ok(Some(layout))
 }
 
-pub(super) fn read_bytes(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, &'static str> {
+pub(crate) fn read_bytes(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, &'static str> {
     let parent = dir.symlink_metadata().map_err(|_| INVALID)?;
     if !plain(&parent) || !parent.is_dir() {
         return Err(INVALID);
@@ -84,7 +84,7 @@ pub(super) fn write(dir: &Path, layout: &Layout) -> Result<(), &'static str> {
     write_bytes(dir, NAME, &bytes, existed)
 }
 
-pub(super) fn write_bytes(
+pub(crate) fn write_bytes(
     dir: &Path,
     name: &str,
     bytes: &[u8],

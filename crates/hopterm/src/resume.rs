@@ -1,7 +1,7 @@
 //! Local layout recovery. Saved profiles remain the only source of identities,
 //! credentials and trust. Never replay terminal input or restart a tunnel.
 pub(crate) mod collections;
-mod store;
+pub(crate) mod store;
 
 use crate::{
     App, Dialog, Editor, State, Tab,
@@ -190,6 +190,10 @@ pub struct Recovery {
 }
 
 impl Recovery {
+    /// The private per-workspace folder for small local-only files.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
     pub fn open(dir: Option<&Path>) -> Self {
         let Some(dir) = dir else {
             return Self::default();

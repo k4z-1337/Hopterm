@@ -1453,6 +1453,134 @@ fn vpn_control_requires_pretrusted_ssh_and_rejects_a_reconnected_session() {
     assert!(h.app.dialog.is_none());
 }
 
+fn trusted_vpn_harness() -> Harness {
+    let mut h = Harness::new();
+    h.dimensions = [860., 760.];
+    let tab = &mut h.app.tabs[0];
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    tab.key = Some(fingerprint.clone());
+    tab.pinned_at_connect = true;
+    h.app.work.trust.insert(
+        tab.profile.as_ref().unwrap().address.endpoint(),
+        fingerprint,
+    );
+    h
+}
+
+fn take_vpn(h: &mut Harness) -> Box<crate::vpn::Panel> {
+    let Some(crate::dialogs::Dialog::Vpn(panel)) = h.app.dialog.take() else {
+        panic!("expected VPN panel")
+    };
+    panel
+}
+
+#[test]
+fn saved_vpn_pairing_offers_connect_and_skips_review_only_when_unchanged() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
+    let mut panel = take_vpn(&mut h);
+    panel.simulate_saved_pairing(&h.app);
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    // The saved settings are restored, so Connect is offered right away.
+    h.button("Connect");
+    h.button("Forget pairing");
+    let mut panel = take_vpn(&mut h);
+    panel.simulate_connect_keys(&h.app, 2).unwrap();
+    assert!(panel.starting_gateway() && !panel.reviewing_pair());
+    panel.simulate_connect_keys(&h.app, 3).unwrap();
+    assert!(panel.reviewing_pair());
+    assert!(panel.messages().1.contains("gateway VPN key"));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.activate("Back");
+    // Different settings fall back to Prepare keys only.
+    h.activate("Selected networks");
+    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
+    h.activate("Full tunnel");
+    h.activate("Forget pairing");
+    h.button("Prepare keys…");
+    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
+    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 0);
+    h.activate("Done");
+}
+
+#[test]
+fn failed_vpn_starts_offer_stop_gateway_and_success_saves_the_pairing() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    let mut panel = take_vpn(&mut h);
+    panel.simulate_start_reply(
+        &h.app,
+        false,
+        Err("Gateway action failed: Disconnect the existing VPN first. Choose Set up gateway to check the Linux tools and sudo access.".into()),
+    );
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Stop this gateway…");
+    let panel = take_vpn(&mut h);
+    let (error, note) = panel.messages();
+    assert!(error.contains("Disconnect the existing VPN first"));
+    assert!(note.contains("Choose Stop gateway first"));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.activate("Stop this gateway…");
+    h.button("Stop gateway");
+    h.activate("Back");
+    // The local start failed after the gateway started.
+    let mut panel = take_vpn(&mut h);
+    panel.simulate_start_reply(&h.app, true, Err("Approval cancelled".into()));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Stop this gateway…");
+    let mut panel = take_vpn(&mut h);
+    assert!(panel.messages().1.contains("gateway is still running"));
+    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 0);
+    panel.simulate_start_reply(&h.app, true, Ok(b"started\n".to_vec()));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Prepare keys…");
+    let panel = take_vpn(&mut h);
+    assert!(!panel.offers_stop());
+    assert!(panel.messages().1.contains("Next time choose Connect"));
+    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 1);
+}
+
+#[test]
+fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    let mut panel = take_vpn(&mut h);
+    // Installed and forwarding, but sudo needs a password: no install review.
+    let error = panel
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0\n")
+        .unwrap_err();
+    assert!(error.contains("Use a server sudo password") && !panel.reviewing_pair());
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    assert!(
+        !h.visible
+            .iter()
+            .any(|(name, _)| name == "Install on gateway")
+    );
+    let mut panel = take_vpn(&mut h);
+    let error = panel
+        .simulate_prepare_check(&h.app, b"error active\n")
+        .unwrap_err();
+    assert!(error.starts_with("A VPN session is still active on the gateway."));
+    assert!(panel.offers_stop());
+    // Connect can't prove a running session belongs to this computer.
+    panel.simulate_saved_pairing(&h.app);
+    panel.simulate_connect_pending(&h.app);
+    let error = panel
+        .simulate_prepare_check(&h.app, b"error active\n")
+        .unwrap_err();
+    assert!(error.starts_with("Gateway already running."));
+    assert!(error.ends_with("Choose Stop gateway, then Connect."));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.activate("Stop this gateway…");
+    h.button("Stop gateway");
+    h.activate("Back");
+    h.activate("Done");
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_vpn_setup_can_be_reviewed_and_cancelled_without_ssh() {

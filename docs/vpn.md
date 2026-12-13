@@ -91,7 +91,8 @@ sudo install -o root -g root -m 0755 target/release/hopterm-vpn /usr/bin/hopterm
 2. Choose **Tools → WireGuard VPN**. Check the account, server and public IPv4 address. Supply the address manually for a DNS name.
 3. Choose **Selected networks** for up to sixteen comma-separated IPv4 networks such as `10.40.0.0/16, 172.20.0.0/16`. Other traffic, including IPv6 and ordinary DNS, remains local. Or choose **Full tunnel** and enter the IPv4 address of a DNS resolver reachable through the gateway. Full mode routes IPv4 and blocks IPv6. It may interrupt existing connections, including the SSH session used for setup.
 4. Select **Prepare keys**. Each helper creates or reuses its own keys in `/etc/hopterm-vpn/keys` on Linux and Mac or `C:\Program Files\HopTerm VPN\private` on Windows. Private keys stay on that machine. Only public identities and routing choices cross SSH. Review the SSH fingerprint, both identity fingerprints and routes before approving **Start VPN**. Approve the local operating system prompt.
-5. Use **Local status** to check for a recent WireGuard handshake and a running Rosenpass service. Confirm the intended route from a test application. The status cannot prove the exact time of the last Rosenpass rekey. Neither login nor startup automatically activates the VPN.
+5. HopTerm saves the reviewed pairing after both sides start. It stores only the SSH host key fingerprint, account, routing choices and the two public identity fingerprints. Next time, choose **Connect**. It runs the same gateway check and reads both public identities again. If anything changed, it shows the review with what changed. Otherwise it starts without another review. Use **Prepare keys** to pair again or **Forget pairing** to remove the saved pairing. Connect cannot rejoin a session that is already running on the gateway. Choose **Stop gateway** first.
+6. Use **Local status** to check for a recent WireGuard handshake and a running Rosenpass service. Confirm the intended route from a test application. The status cannot prove the exact time of the last Rosenpass rekey. Neither login nor startup automatically activates the VPN.
 
 ## Kill switch and recovery
 
@@ -101,7 +102,7 @@ On Mac, a temporary launchd job supervises WireGuard and Rosenpass. If either ex
 
 On Linux, if Rosenpass exits, a systemd cleanup action tries to bring the owned WireGuard link down without removing the kill switch. This depends on systemd and an intact helper. Check status after a failure.
 
-Closing HopTerm leaves the VPN and protection running. A failed start can also leave protection active. **Disconnect** removes this computer's rules and restores ordinary routing. If the SSH session ended, reconnect after disconnecting locally, then choose **Stop gateway**. Both sides must stop before pairing again. If setup lost its acknowledgement, check both sides before retrying.
+Closing HopTerm leaves the VPN and protection running. A failed start can also leave protection active. **Disconnect** removes this computer's rules and restores ordinary routing. If the SSH session ended, reconnect after disconnecting locally, then choose **Stop gateway**. Both sides must stop before pairing again. If the gateway start fails, HopTerm shows the gateway helper's reason and offers **Stop this gateway**, since the gateway keeps its session record until an explicit stop. If setup lost its acknowledgement, check both sides before retrying.
 
 If the GUI is unavailable, use the appropriate command directly on that machine.
 

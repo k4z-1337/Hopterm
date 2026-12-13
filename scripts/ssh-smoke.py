@@ -719,6 +719,10 @@ async def main():
             if payload == b"hold":
                 await stopping.wait()
                 return
+            if payload == b"explain":
+                process.stderr.write(b"\nhopterm-vpn: fixture-diagnostic\nhopterm-vpn: Disconnect the existing VPN first\x1b[2J.\n")
+                process.stdout.write(b"fixture-diagnostic")
+                return process.exit(1)
             if payload == b"oversize":
                 process.stdout.write(b"!" * (1024 * 1024 + 1))
             else:

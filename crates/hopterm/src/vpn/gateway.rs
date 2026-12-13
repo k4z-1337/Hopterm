@@ -14,6 +14,11 @@ pub(super) struct Check {
 }
 
 const UNEXPECTED: &str = "Unexpected gateway reply. Check the server and run Set up gateway again.";
+const RUNNING: &str = "Gateway already running. HopTerm cannot confirm that its session belongs to this computer. Choose Stop gateway, then Connect.";
+const SUDO: &str = "This server needs a sudo password for gateway actions. Select Use a server sudo password, enter it, then choose Prepare keys or Connect again.";
+fn active(bytes: &[u8]) -> bool {
+    matches!(bytes, b"error active\n" | b"error ACTIVE\n")
+}
 pub(super) fn failure(bytes: &[u8]) -> &'static str {
     match bytes {
         b"error platform\n" | b"error PLATFORM\n" => {
@@ -21,7 +26,7 @@ pub(super) fn failure(bytes: &[u8]) -> &'static str {
         }
         b"error systemd\n" => "This Linux gateway needs a running systemd service manager.",
         b"error active\n" | b"error ACTIVE\n" => {
-            "A VPN session or ht-vpn0 interface exists. Check Gateway status before changing tools."
+            "A VPN session is still active on the gateway. Choose Stop gateway, then Prepare keys again."
         }
         b"error forwarding\n" | b"error FORWARD\n" => {
             "Could not check or enable IPv4 forwarding. Verify that this server allows packet forwarding."
@@ -260,6 +265,18 @@ impl Panel {
         bytes: Vec<u8>,
     ) -> Result<(), String> {
         g.current(app)?;
+        if active(&bytes) {
+            // The 1.6.2 helper's status never names the paired client, and its
+            // session record is root-only, so a running session can't be
+            // matched to this computer. Offer an explicit stop instead.
+            self.offer_stop = Some(g);
+            return Err(if self.quick.is_some() {
+                RUNNING
+            } else {
+                failure(&bytes)
+            }
+            .into());
+        }
         // Keep manually provisioned servers on other distributions usable.
         if bytes == b"error platform\n"
             && let Some(plan) = plan
@@ -286,6 +303,16 @@ impl Panel {
                     "Gateway tools and forwarding are available. Choose Prepare keys to continue."
                         .into();
             }
+        } else if check.missing.is_empty()
+            && check.forwarding
+            && check.resume.is_some()
+            && !check.admin
+            && !check.status
+            && !authenticated
+        {
+            // Everything is installed. Only passwordless sudo is unavailable,
+            // so reinstalling would not help.
+            return Err(SUDO.into());
         } else {
             self.review = Some(Review::Gateway(check));
         }
@@ -356,6 +383,16 @@ impl Panel {
         let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
         self.checked(app, g, None, bytes.to_vec()).unwrap();
     }
+    /// Run a Prepare (or Connect, if one is pending) preflight reply.
+    pub(crate) fn simulate_prepare_check(&mut self, app: &App, bytes: &[u8]) -> Result<(), String> {
+        let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
+        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        let result = self.checked(app, g, Some(plan), bytes.to_vec());
+        if let Err(e) = &result {
+            self.error = e.clone();
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +416,16 @@ mod tests {
         );
         let debian = Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1\n").unwrap();
         assert!(debian.missing.is_empty() && debian.forwarding && debian.status && !debian.admin);
+    }
+
+    #[test]
+    fn an_active_gateway_session_points_to_stop_gateway() {
+        for bytes in [&b"error active\n"[..], b"error ACTIVE\n"] {
+            assert!(active(bytes));
+            assert!(failure(bytes).contains("Choose Stop gateway"));
+        }
+        assert!(!active(b"error active"));
+        assert!(RUNNING.contains("Stop gateway, then Connect"));
     }
 
     #[test]
