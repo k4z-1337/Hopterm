@@ -489,6 +489,9 @@ impl Panel {
 #[cfg(test)]
 impl Panel {
     pub(crate) fn simulate_gateway_check(&mut self, app: &App, bytes: &[u8]) {
+        // A check reply arrives only after the previous wait ended. Drop any
+        // pending local request so its timing cannot hide the next review.
+        self.waiting = None;
         let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
         self.checked(app, g, None, bytes.to_vec()).unwrap();
     }
@@ -504,6 +507,7 @@ impl Panel {
         bytes: &[u8],
     ) -> Result<(), String> {
         let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
+        self.waiting = None;
         self.port_note.clear();
         let result = self.checked(app, g, Some(plan), bytes.to_vec());
         if let Err(e) = &result {
