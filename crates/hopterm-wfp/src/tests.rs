@@ -1,5 +1,5 @@
 use super::*;
-use policy::{Layer, Rule, Test};
+use policy::{Layer, Rule, TOP, Test};
 
 const SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 251);
 const LOCAL: Ipv4Addr = Ipv4Addr::new(10, 203, 74, 2);
@@ -18,8 +18,8 @@ fn recovery_requires_the_same_session_and_a_canonical_policy() {
     let id = Uuid::new_v4();
     for routes in [&[][..], &networks()[..]] {
         let plan = Policy::new(id, LUID, SERVER, PORTS, routes).unwrap();
-        let bytes = plan.record();
-        assert_eq!(Policy::parse(id, &bytes).unwrap(), plan);
+        let bytes = plan.record(TOP);
+        assert_eq!(Policy::parse(id, &bytes).unwrap(), (plan, TOP));
         assert!(Policy::parse(Uuid::new_v4(), &bytes).is_err());
         for len in 0..36 {
             assert!(Policy::parse(id, &bytes[..len]).is_err());
@@ -45,17 +45,17 @@ fn recovery_requires_the_same_session_and_a_canonical_policy() {
 fn moved_ports_use_a_new_record_and_default_ports_keep_the_old_one() {
     let id = Uuid::new_v4();
     let old = Policy::new(id, LUID, SERVER, PORTS, &networks()).unwrap();
-    assert!(old.record().starts_with(b"HT-WFP01"));
-    assert_eq!(old.record().len(), 36 + 2 * 5);
+    assert!(old.record(TOP).starts_with(b"HT-WFP01"));
+    assert_eq!(old.record(TOP).len(), 36 + 2 * 5);
     let most = (0..16)
         .map(|n| format!("198.51.100.{n}/32").parse().unwrap())
         .collect::<Vec<Ipv4Net>>();
     for routes in [&[][..], &networks()[..], &most[..]] {
         let moved = Policy::new(id, LUID, SERVER, (51830, 51831), routes).unwrap();
-        let bytes = moved.record();
+        let bytes = moved.record(TOP);
         assert!(bytes.starts_with(b"HT-WFP02"));
-        assert_eq!(Policy::parse(id, &bytes).unwrap(), moved);
-        assert_ne!(Policy::parse(id, &bytes).unwrap(), old);
+        assert_eq!(Policy::parse(id, &bytes).unwrap().0, moved);
+        assert_ne!(Policy::parse(id, &bytes).unwrap().0, old);
         for len in 0..40 {
             assert!(Policy::parse(id, &bytes[..len]).is_err());
         }
@@ -79,6 +79,56 @@ fn moved_ports_use_a_new_record_and_default_ports_keep_the_old_one() {
             "{ports:?}"
         );
     }
+}
+
+#[test]
+fn an_assigned_lower_weight_uses_a_new_record_that_names_it() {
+    let id = Uuid::new_v4();
+    let most = (0..16)
+        .map(|n| format!("198.51.100.{n}/32").parse().unwrap())
+        .collect::<Vec<Ipv4Net>>();
+    for ports in [PORTS, (51830, 51831)] {
+        for routes in [&[][..], &networks()[..], &most[..]] {
+            let plan = Policy::new(id, LUID, SERVER, ports, routes).unwrap();
+            let bytes = plan.record(65532);
+            assert!(bytes.starts_with(b"HT-WFP03"));
+            assert_eq!(bytes.len(), 42 + routes.len() * 5);
+            assert!(bytes.len() <= policy::MAX_RECORD);
+            let (parsed, weight) = Policy::parse(id, &bytes).unwrap();
+            assert_eq!((parsed, weight), (plan, 65532));
+            assert!(Policy::parse(Uuid::new_v4(), &bytes).is_err());
+            for len in 0..42 {
+                assert!(Policy::parse(id, &bytes[..len]).is_err());
+            }
+            // Version 3 never names the top weight.
+            let mut top = bytes.clone();
+            top[40..42].copy_from_slice(&TOP.to_le_bytes());
+            assert!(Policy::parse(id, &top).is_err());
+            // Another weight is another record, never the same session.
+            let mut other = bytes.clone();
+            other[40..42].copy_from_slice(&65000u16.to_le_bytes());
+            assert_eq!(Policy::parse(id, &other).unwrap().1, 65000);
+            // Older markers cannot reinterpret the longer layout.
+            for marker in [b"HT-WFP01", b"HT-WFP02"] {
+                let mut old = bytes.clone();
+                old[..8].copy_from_slice(marker);
+                assert_ne!(
+                    Policy::parse(id, &old).ok(),
+                    Some((Policy::new(id, LUID, SERVER, ports, routes).unwrap(), 65532))
+                );
+            }
+        }
+    }
+    // The top weight keeps the old records, so older helpers can disconnect.
+    let plan = Policy::new(id, LUID, SERVER, PORTS, &[]).unwrap();
+    assert!(plan.record(TOP).starts_with(b"HT-WFP01"));
+    let full = Policy::new(id, LUID, SERVER, PORTS, &[]).unwrap();
+    assert_eq!(full.layers().len(), 5);
+    let split = Policy::new(id, LUID, SERVER, PORTS, &networks()).unwrap();
+    assert_eq!(
+        split.layers(),
+        [Layer::Connect4, Layer::Transport4, Layer::Packet4]
+    );
 }
 
 #[test]
@@ -284,5 +334,24 @@ fn hosted_session_lifecycle() -> Result<(), String> {
         disarm(id)?;
         assert!(!armed(id, LUID, SERVER, PORTS, &routes)?);
     }
+
+    // Another product already holds the top weight. Setup verifies at
+    // whatever weight Windows assigns, while that product has no rule that
+    // could overrule a block. A hard permit above the kill switch is refused,
+    // and disconnect still works.
+    let rival = native::Rival::open()?;
+    let other = Uuid::new_v4();
+    let _second = Cleanup(other);
+    arm(other, LUID, SERVER, PORTS, &routes)?;
+    assert!(armed(other, LUID, SERVER, PORTS, &routes)?);
+    rival.hard_permit(Ipv4Addr::new(192, 0, 2, 77))?;
+    let refused = armed(other, LUID, SERVER, PORTS, &routes).unwrap_err();
+    assert!(refused.contains("higher priority"), "{refused}");
+    let third = Uuid::new_v4();
+    assert!(arm(third, LUID, SERVER, PORTS, &routes).is_err());
+    assert!(!armed(third, LUID, SERVER, PORTS, &routes)?);
+    disarm(other)?;
+    assert!(!armed(other, LUID, SERVER, PORTS, &routes)?);
+    drop(rival);
     Ok(())
 }

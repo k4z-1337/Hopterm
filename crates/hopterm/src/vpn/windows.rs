@@ -174,12 +174,31 @@ pub(super) fn run(action: VpnAction) -> Reply {
     if reply.len() > 1024 * 1024 {
         return Err(LOST.into());
     }
-    match reply.as_slice(){
-        b"failed\n" if request.token.starts_with("client-identity.")=>Err(IDENTITY.into()),
-        b"failed\n"=>Err("The Windows VPN helper failed. Check Setup & recovery.".into()),
-        b"guarded\n"=>Err("VPN setup stopped. The kill switch may still be active. Choose Disconnect before retrying.".into()),
-        b"conflict\n"=>Err("Check your physical connection, IP forwarding and conflicting VPN routes. Disconnect before retrying.".into()),
-        _=>Ok(reply)
+    outcome(&request.token, reply)
+}
+
+/// A failure reply starts with a fixed outcome line. Helpers from 1.6.8 add
+/// a second line with their own error, which is shown after the advice only
+/// as bounded printable ASCII. Older helpers send the outcome line alone.
+fn outcome(token: &str, reply: Vec<u8>) -> Reply {
+    let (head, rest) = match reply.iter().position(|&b| b == b'\n') {
+        Some(i) => (&reply[..i], &reply[i + 1..]),
+        None => (&reply[..], &[][..]),
+    };
+    let advice = match head {
+        b"failed" if token.starts_with("client-identity.") => IDENTITY,
+        b"failed" => "The Windows VPN helper failed. Check Setup & recovery.",
+        b"guarded" => {
+            "VPN setup stopped. The kill switch may still be active. Choose Disconnect before retrying."
+        }
+        b"conflict" => {
+            "Check your physical connection, IP forwarding and conflicting VPN routes. Disconnect before retrying."
+        }
+        _ => return Ok(reply),
+    };
+    match std::str::from_utf8(rest).ok().and_then(hopterm_vpn::reason) {
+        Some(reason) => Err(format!("{advice} Reason: {reason}.")),
+        None => Err(advice.into()),
     }
 }
 
@@ -211,5 +230,54 @@ mod tests {
         drop(req);
         assert!(!path.exists());
         assert!(Request::stage(VpnAction::Start(vec![]), dir.path()).is_err());
+    }
+
+    #[test]
+    fn helper_failures_show_advice_then_the_sanitized_reason() {
+        let start = "client-start.x.y";
+        // Replies from helpers up to 1.6.7 keep their exact messages.
+        assert_eq!(
+            outcome(start, b"guarded\n".to_vec()).unwrap_err(),
+            "VPN setup stopped. The kill switch may still be active. Choose Disconnect before retrying."
+        );
+        assert_eq!(
+            outcome("client-identity.x", b"failed\n".to_vec()).unwrap_err(),
+            IDENTITY
+        );
+        let shown = outcome(
+            start,
+            b"guarded\nThe HopTerm VPN filter policy has changed. No rules were removed\n".to_vec(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            shown,
+            "VPN setup stopped. The kill switch may still be active. Choose Disconnect before retrying. Reason: The HopTerm VPN filter policy has changed. No rules were removed."
+        );
+        let identity = outcome(
+            "client-identity.x",
+            b"failed\nDisconnect the existing VPN first\n".to_vec(),
+        )
+        .unwrap_err();
+        assert!(identity.starts_with(IDENTITY));
+        assert!(identity.ends_with("Reason: Disconnect the existing VPN first."));
+        let conflict =
+            outcome(start, b"conflict\nThe VPN subnet is in use\n".to_vec()).unwrap_err();
+        assert!(conflict.starts_with("Check your physical connection"));
+        assert!(conflict.ends_with("Reason: The VPN subnet is in use."));
+        let hostile = outcome(
+            start,
+            format!("failed\n\x1b]0;x\x07{}\nsecond\n", "z".repeat(900)).into_bytes(),
+        )
+        .unwrap_err();
+        assert!(!hostile.contains('\x1b') && !hostile.contains('\n'));
+        assert!(hostile.len() < 300);
+        assert_eq!(
+            outcome(start, b"failed\n\xff\xfe\n".to_vec()).unwrap_err(),
+            "The Windows VPN helper failed. Check Setup & recovery."
+        );
+        // Success replies pass through untouched.
+        for ok in [&b"started\n"[..], b"Stopped\n", b"{\"wg\":\"x\"}\n"] {
+            assert_eq!(outcome(start, ok.to_vec()).unwrap(), ok);
+        }
     }
 }

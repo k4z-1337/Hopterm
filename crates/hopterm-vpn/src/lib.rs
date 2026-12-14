@@ -228,5 +228,31 @@ impl Setup {
     }
 }
 
+/// Longest helper error a desktop shows, in bytes of printable ASCII.
+pub const MAX_REASON: usize = 200;
+
+/// Reduce a helper error to one bounded line of printable ASCII for the
+/// desktop: the final "hopterm-vpn: " line when there is one, otherwise the
+/// last non-blank line. Control characters and anything outside ASCII are
+/// dropped, so no terminal escape or second line reaches the window.
+pub fn reason(text: &str) -> Option<String> {
+    let lines = text.split(['\n', '\r']).collect::<Vec<_>>();
+    let line = lines
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("hopterm-vpn: "))
+        .or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty()).copied())?;
+    let clean = line
+        .chars()
+        .filter(|c| matches!(c, ' '..='~'))
+        .collect::<String>();
+    let mut clean = clean.trim().trim_end_matches('.').trim_end().to_owned();
+    if clean.len() > MAX_REASON {
+        clean.truncate(MAX_REASON - 3);
+        clean.push_str("...");
+    }
+    (!clean.is_empty()).then_some(clean)
+}
+
 #[cfg(test)]
 mod tests;

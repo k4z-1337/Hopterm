@@ -88,7 +88,7 @@ pub(super) fn start(pair: Setup, action: &Action<'_>, control: File) -> Result<(
         return Err(INVALID.into());
     }
     let peer = keys::decode(pair.peer.wg.as_bytes())?;
-    let uplink = network::preflight(&pair.plan).map_err(|_| CONFLICT)?;
+    let uplink = network::preflight(&pair.plan).map_err(|e| format!("{CONFLICT} {e}"))?;
     let id = Uuid::new_v4();
     let dev = Adapter::create(&format!("HopTerm-{}", &id.simple().to_string()[..12]))?;
     let r = Record {

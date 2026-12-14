@@ -6,7 +6,7 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.6.7">Download 1.6.7</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
+  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.6.8">Download 1.6.8</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
 HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
@@ -17,34 +17,34 @@ HopTerm is an open-source terminal built with Rust and egui. Run local shells an
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.6.7](https://github.com/mclol0/Hopterm/releases/tag/v1.6.7)
+## [Download HopTerm 1.6.8](https://github.com/mclol0/Hopterm/releases/tag/v1.6.8)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/hopterm-v1.6.7-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/hopterm-v1.6.8-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.6.7/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.6.8/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
-## What’s new in 1.6.7
+## What’s new in 1.6.8
 
-- **Gateway tools that support other ports.** **Set up gateway** now installs the 1.6.6 gateway tools. If another program, such as an existing WireGuard interface, already uses UDP 51820 on your server, **Prepare keys** picks a free pair from 51820 to 51899 and leaves that program alone.
-- **Update older gateways in place.** A gateway set up with an earlier HopTerm offers an update under **Set up gateway**. Only HopTerm's private helper is replaced, after checking its signed checksum, and your gateway keys stay the same.
-- Also in 1.6.6: the gateway check reports busy VPN ports, the What’s new window shows long notes in full, and turning Smart colors off no longer stops 1.6.4 from reading your terminal tools settings.
+- **Windows VPN works beside Mullvad and similar products.** The Windows VPN now starts when another VPN or firewall product, such as Mullvad, already holds the top Windows Filtering Platform priority. HopTerm keeps the priority Windows assigns and still refuses to start if one of that product's rules could let traffic bypass the kill switch.
+- **Real reasons for Windows VPN errors.** When the Windows VPN helper stops, HopTerm now shows its actual reason after the advice, instead of only “VPN setup stopped”. After updating on Windows, disconnect, then choose **Refresh tools…** in **Tools → WireGuard VPN** once to install the new helper.
+- Also in 1.6.7: **Set up gateway** installs the 1.6.6 gateway tools, which pick free VPN ports when another program uses UDP 51820, and updates an older gateway helper in place.
 
-**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.7](https://github.com/mclol0/Hopterm/releases/tag/v1.6.7) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
+**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.8](https://github.com/mclol0/Hopterm/releases/tag/v1.6.8) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
 
-**Upgrading from 1.2 through 1.6.7?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.6.7 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/mclol0/Hopterm/releases)
+**Upgrading from 1.2 through 1.6.7?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.6.8 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/mclol0/Hopterm/releases)
 
 ## Planned work
 
 [Roadmap and testing priorities](docs/roadmap.md) · [VPN coverage by platform](docs/roadmap.md#vpn-preview) · [Unscheduled features](docs/roadmap.md#unscheduled-features)
 
-| Area | Available in 1.6.7 | Remaining work |
+| Area | Available in 1.6.8 | Remaining work |
 | --- | --- | --- |
 | Distribution | Automatic updates on supported installations, with signed checksums. | Publisher signing, Mac notarization and clean-machine validation. |
 | Connections and recovery | Use jump hosts, interactive login, local, reverse or SOCKS5 tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
@@ -103,7 +103,7 @@ The separate [MCP server](docs/mcp.md) starts with an empty host list. You can a
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.7 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.6.7.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.8 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.6.8.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm

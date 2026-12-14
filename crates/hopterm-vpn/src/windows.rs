@@ -211,20 +211,33 @@ pub(super) fn run() -> Result<()> {
         }
     }
     if let Err(error) = action.perform() {
-        // Never copy subprocess diagnostics, user paths or key material to the desktop.
         if action.id.is_some() {
-            let reason: &[u8] = if error == CONFLICT {
-                b"conflict".as_slice()
-            } else if action.name == "client-start" && session::exists().unwrap_or(true) {
-                b"guarded"
-            } else {
-                b"failed"
-            };
-            let _ = action.answer(reason.to_vec());
+            let _ = action.answer(failure(&error, || {
+                action.name == "client-start" && session::exists().unwrap_or(true)
+            }));
         }
         return Err(error);
     }
     Ok(())
+}
+
+/// The first line is the fixed outcome that every desktop since 1.6.0 reads.
+/// A second line carries the helper's own error, reduced to bounded printable
+/// ASCII. Helper errors are fixed texts and status codes: they never contain
+/// subprocess output, user paths or key material.
+fn failure(error: &str, guarded: impl FnOnce() -> bool) -> Vec<u8> {
+    // A preflight conflict appends the specific network check to CONFLICT.
+    let (outcome, detail): (&[u8], &str) = match error.strip_prefix(CONFLICT) {
+        Some(detail) => (b"conflict", detail),
+        None if guarded() => (b"guarded", error),
+        None => (b"failed", error),
+    };
+    let mut reply = outcome.to_vec();
+    if let Some(reason) = hopterm_vpn::reason(detail) {
+        reply.push(b'\n');
+        reply.extend(reason.as_bytes());
+    }
+    reply
 }
 
 const CONFLICT: &str =

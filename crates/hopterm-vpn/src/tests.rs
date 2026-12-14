@@ -134,3 +134,28 @@ fn automatic_ports_take_the_first_free_adjacent_pair_in_range() {
     let last = Ports::SEARCH.filter(|&p| p < 51898).collect::<Vec<_>>();
     assert_eq!(Ports::first_free(&last).unwrap().wg, 51898);
 }
+
+#[test]
+fn helper_reasons_are_one_bounded_line_of_printable_ascii() {
+    let wfp = "The HopTerm VPN filter policy has changed. No rules were removed. Sublayer weight=65532, recorded weight=65535.";
+    assert_eq!(
+        crate::reason(wfp).as_deref(),
+        Some(wfp.trim_end_matches('.'))
+    );
+    assert_eq!(
+        crate::reason(
+            "noise\nhopterm-vpn: first\nhopterm-vpn: Disconnect the existing Windows VPN first\n"
+        )
+        .as_deref(),
+        Some("Disconnect the existing Windows VPN first")
+    );
+    assert_eq!(
+        crate::reason("bad\x1b[2J\x07 key\t\u{fffd} here.\r\n").as_deref(),
+        Some("bad[2J key here")
+    );
+    let cut = crate::reason(&"x".repeat(5000)).unwrap();
+    assert!(cut.len() <= crate::MAX_REASON && cut.ends_with("..."));
+    for empty in ["", " . ", "\x1b\x07", "hopterm-vpn: \x1b"] {
+        assert_eq!(crate::reason(empty), None, "{empty:?}");
+    }
+}
