@@ -59,6 +59,8 @@ fn read(dir: &Path) -> Result<Identity, String> {
 }
 
 /// The WireGuard private key, read by this helper (not by wg) for a pipe.
+/// The macOS helper shares this module but configures wg differently.
+#[cfg(target_os = "linux")]
 pub(super) fn private_key() -> Result<Zeroizing<Vec<u8>>, String> {
     use std::io::Read;
     private_dir(ROOT, false)?;
