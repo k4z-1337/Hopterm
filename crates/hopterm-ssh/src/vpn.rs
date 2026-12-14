@@ -19,7 +19,6 @@ const MAX_REASON: usize = 200;
 const INTERRUPTED: &str = "VPN request interrupted. Check gateway status before retrying.";
 const FAILED: &str =
     "Gateway action failed. Choose Set up gateway to check the Linux tools and sudo access.";
-const FAILED_WITH: &str = "Choose Set up gateway to check the Linux tools and sudo access.";
 const AUTH: &str = "Gateway administrator approval failed. Check your sudo access and password.";
 const SETUP_FAILED: &str =
     "Could not run setup on this server. Verify administrator access and run Set up gateway again.";
@@ -27,7 +26,9 @@ const CHECK: &str = include_str!("gateway/check.sh");
 const INSTALL: &str = include_str!("gateway/install.sh");
 
 /// Only the helper's own final "hopterm-vpn: " line is relayed, reduced to
-/// printable ASCII and bounded. Any other server text stays hidden.
+/// printable ASCII and bounded. Any other server text stays hidden. A relayed
+/// reason replaces the generic Set up gateway advice, which can point the
+/// wrong way (for example when another program holds the WireGuard port).
 fn reason(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);
     let line = text
@@ -48,7 +49,7 @@ fn reason(stderr: &[u8]) -> Option<String> {
 
 fn failed(stderr: &[u8], relay: bool) -> String {
     match relay.then(|| reason(stderr)).flatten() {
-        Some(reason) => format!("Gateway action failed: {reason}. {FAILED_WITH}"),
+        Some(reason) => format!("Gateway action failed: {reason}."),
         None => FAILED.into(),
     }
 }
@@ -363,8 +364,14 @@ mod tests {
                 b"noise\nhopterm-vpn: first\nhopterm-vpn: Disconnect the existing VPN first\n",
                 true
             ),
-            format!("Gateway action failed: Disconnect the existing VPN first. {FAILED_WITH}")
+            "Gateway action failed: Disconnect the existing VPN first."
         );
+        let peer = failed(
+            b"hopterm-vpn: Could not configure the WireGuard peer. VPN setup incomplete. Disconnect to remove any remaining network rules.\n",
+            true,
+        );
+        assert!(peer.contains("Could not configure the WireGuard peer"));
+        assert!(!peer.contains("Set up gateway"));
         assert_eq!(
             reason(b"hopterm-vpn: bad\x1b[2J\x07 key\t\xff\xfe here.\r\n").as_deref(),
             Some("bad[2J key here")

@@ -1517,7 +1517,7 @@ fn failed_vpn_starts_offer_stop_gateway_and_success_saves_the_pairing() {
     panel.simulate_start_reply(
         &h.app,
         false,
-        Err("Gateway action failed: Disconnect the existing VPN first. Choose Set up gateway to check the Linux tools and sudo access.".into()),
+        Err("Gateway action failed: Disconnect the existing VPN first.".into()),
     );
     h.app.dialog = Some(Dialog::Vpn(panel));
     h.button("Stop this gateway…");
@@ -1554,7 +1554,7 @@ fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
     let mut panel = take_vpn(&mut h);
     // Installed and forwarding, but sudo needs a password: no install review.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 0\n")
         .unwrap_err();
     assert!(error.contains("Use a server sudo password") && !panel.reviewing_pair());
     h.app.dialog = Some(Dialog::Vpn(panel));
@@ -1580,6 +1580,46 @@ fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
     h.app.dialog = Some(Dialog::Vpn(panel));
     h.activate("Stop this gateway…");
     h.button("Stop gateway");
+    h.activate("Back");
+    h.activate("Done");
+}
+
+#[test]
+fn vpn_busy_gateway_ports_block_prepare_and_connect_but_not_setup() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    let mut panel = take_vpn(&mut h);
+    // An existing WireGuard interface holds 51820: refuse before any keys.
+    let error = panel
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 1\n")
+        .unwrap_err();
+    assert!(error.starts_with("UDP port 51820 on the gateway is already used by another program"));
+    assert!(error.contains("existing WireGuard interface"));
+    assert!(!panel.reviewing_pair() && !panel.offers_stop());
+    // Busy ports refuse even before missing tools would offer setup.
+    let error = panel
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 3\n")
+        .unwrap_err();
+    assert!(error.starts_with("UDP ports 51820 and 51821 on the gateway"));
+    panel.simulate_saved_pairing(&h.app);
+    panel.simulate_connect_pending(&h.app);
+    let error = panel
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 2\n")
+        .unwrap_err();
+    assert!(error.starts_with("UDP port 51821 on the gateway"));
+    // Set up gateway still runs and only reports the busy port.
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 1\n");
+    let (_, note) = panel.messages();
+    assert!(note.starts_with("Gateway tools and forwarding are available. UDP port 51820"));
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 1\n");
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Install on gateway");
+    assert!(
+        h.visible
+            .iter()
+            .any(|(text, _)| text.starts_with("UDP port 51820 on the gateway"))
+    );
     h.activate("Back");
     h.activate("Done");
 }
@@ -1620,7 +1660,7 @@ fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
     let Some(crate::dialogs::Dialog::Vpn(mut panel)) = h.app.dialog.take() else {
         panic!()
     };
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0\n");
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 0\n");
     h.app.dialog = Some(crate::dialogs::Dialog::Vpn(panel));
     h.activate("Install on gateway");
     h.button("I reviewed and approve this change");

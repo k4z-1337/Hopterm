@@ -85,9 +85,10 @@ def preflight(installed, forwarding):
     present = str(int(installed))
     wg, nft, ip = (int(installed or bool(shutil.which(tool, path="/usr/sbin:/usr/bin")))
                    for tool in ("wg", "nft", "ip"))
-    flags = f"{present} {wg} {present} {nft} {ip} {forwarding} 1 {present}"
+    # The disposable host runs no other WireGuard or Rosenpass listener.
+    flags = f"{present} {wg} {present} {nft} {ip} {forwarding} 1 {present} 0"
     if output != f"ready ubuntu-24.04 {flags}\n":
-        safe = re.fullmatch(r"(?:ready ubuntu-24\.04(?: [01]){8}|error [A-Za-z_]+)\n", output)
+        safe = re.fullmatch(r"(?:ready ubuntu-24\.04(?: [01]){8} [0-3]|error [A-Za-z_]+)\n", output)
         detail = output.strip() if safe else "unexpected reply"
         raise RuntimeError(f"Incorrect preflight (installed={installed}): {detail}")
 

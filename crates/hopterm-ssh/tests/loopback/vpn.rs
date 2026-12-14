@@ -69,7 +69,7 @@ fn only_the_direct_previously_pinned_shell_can_run_the_helper() {
     }
 }
 
-const EMPTY: &[u8] = b"ready ubuntu-24.04 0 0 0 1 1 0 1 0\n";
+const EMPTY: &[u8] = b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 0\n";
 
 #[test]
 #[ignore = "requires local AsyncSSH fixtures"]
@@ -90,9 +90,9 @@ fn setup_preserves_the_reviewed_forwarding_choice_and_quotes_the_exact_scripts()
             b"installed\n"
         );
         let expected = if forward {
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1\n"
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 0\n"
         } else {
-            b"ready ubuntu-24.04 1 1 1 1 1 0 1 1\n"
+            b"ready ubuntu-24.04 1 1 1 1 1 0 1 1 0\n"
         };
         assert_eq!(
             request(&session, VpnAction::CheckGateway).unwrap(),
@@ -194,9 +194,10 @@ fn bounded_non_pty_exchange_filters_diagnostics_and_requires_success() {
         assert!(!error.contains("fixture-diagnostic") && !error.contains('\x1b'));
     }
     let error = request(&session, VpnAction::Start(b"explain".to_vec())).unwrap_err();
-    assert!(
-        error.starts_with("Gateway action failed: Disconnect the existing VPN first[2J. "),
-        "{error}"
+    // The helper's reason replaces the generic Set up gateway advice.
+    assert_eq!(
+        error,
+        "Gateway action failed: Disconnect the existing VPN first[2J."
     );
     assert!(!error.contains("fixture-diagnostic") && !error.contains('\x1b'));
     assert_eq!(request(&session, VpnAction::Status).unwrap(), b"status");

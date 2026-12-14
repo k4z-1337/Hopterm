@@ -10,12 +10,29 @@ pub(super) struct Check {
     forwarding: bool,
     admin: bool,
     status: bool,
+    /// Bit 1: UDP 51820 is bound by another program. Bit 2: UDP 51821.
+    ports: u8,
     enable: bool,
 }
 
 const UNEXPECTED: &str = "Unexpected gateway reply. Check the server and run Set up gateway again.";
 const RUNNING: &str = "Gateway already running. HopTerm cannot confirm that its session belongs to this computer. Choose Stop gateway, then Connect.";
 const SUDO: &str = "This server needs a sudo password for gateway actions. Select Use a server sudo password, enter it, then choose Prepare keys or Connect again.";
+/// The pinned 1.6.2 gateway helper always listens on these two ports.
+pub(super) fn busy_ports(ports: u8) -> Option<&'static str> {
+    match ports {
+        1 => Some(
+            "UDP port 51820 on the gateway is already used by another program, such as an existing WireGuard interface. Stop it or move it to another port, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+        ),
+        2 => Some(
+            "UDP port 51821 on the gateway is already used by another program, such as a Rosenpass service. Stop it or move it to another port, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+        ),
+        3 => Some(
+            "UDP ports 51820 and 51821 on the gateway are already used by other programs, such as an existing WireGuard interface. Stop them or move them to other ports, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+        ),
+        _ => None,
+    }
+}
 fn active(bytes: &[u8]) -> bool {
     matches!(bytes, b"error active\n" | b"error ACTIVE\n")
 }
@@ -127,11 +144,25 @@ impl Check {
             .and_then(|s| s.strip_suffix('\n'))
             .ok_or(UNEXPECTED)?;
         let fields = line.split(' ').collect::<Vec<_>>();
-        let ["ready", os, helper, wg, rp, nft, ip, forward, admin, status] = fields.as_slice()
+        let [
+            "ready",
+            os,
+            helper,
+            wg,
+            rp,
+            nft,
+            ip,
+            forward,
+            admin,
+            status,
+            ports,
+        ] = fields.as_slice()
         else {
             return Err(failure(bytes).into());
         };
-        if !fields[2..].iter().all(|s| matches!(*s, "0" | "1")) || *helper == "0" && *status == "1"
+        if !fields[2..10].iter().all(|s| matches!(*s, "0" | "1"))
+            || !matches!(*ports, "0" | "1" | "2" | "3")
+            || *helper == "0" && *status == "1"
         {
             return Err(UNEXPECTED.into());
         }
@@ -155,6 +186,7 @@ impl Check {
             forwarding: *forward == "1",
             admin: *admin == "1",
             status: *status == "1",
+            ports: ports.parse().map_err(|_| UNEXPECTED)?,
             enable: false,
         })
     }
@@ -192,6 +224,9 @@ impl Check {
             ui.weak("Required to route traffic. This affects all interfaces and stays on after disconnect. Only enable it on a server with appropriate firewall rules.");
         }
         ui.weak("Firewall rules are unchanged. Allow inbound UDP 51820 and 51821 from your PC and forwarding for the VPN subnet.");
+        if let Some(busy) = busy_ports(self.ports) {
+            ui.colored_label(ui.visuals().warn_fg_color, busy);
+        }
         if !self.admin && admin.is_none() {
             *admin = Some((self.server.clone(), Secret::default()));
         }
@@ -285,6 +320,12 @@ impl Panel {
             return Ok(());
         }
         let check = Check::parse(g, plan, &bytes)?;
+        // Starting would fail at the WireGuard or Rosenpass listen port and
+        // could leave a half-configured session. Setup alone stays available.
+        let busy = busy_ports(check.ports);
+        if let (Some(busy), Some(_)) = (busy, &check.resume) {
+            return Err(busy.into());
+        }
         let authenticated = self
             .admin
             .as_ref()
@@ -299,9 +340,10 @@ impl Panel {
                     local(VpnAction::Identity),
                 );
             } else {
-                self.note =
-                    "Gateway tools and forwarding are available. Choose Prepare keys to continue."
-                        .into();
+                self.note = match busy {
+                    Some(busy) => format!("Gateway tools and forwarding are available. {busy}"),
+                    None => "Gateway tools and forwarding are available. Choose Prepare keys to continue.".into(),
+                };
             }
         } else if check.missing.is_empty()
             && check.forwarding
@@ -408,14 +450,32 @@ mod tests {
     }
     #[test]
     fn gateway_review_keeps_forwarding_off_until_selected() {
-        let check = Check::parse(server(), None, b"ready ubuntu-24.04 0 0 0 1 1 0 1 0\n").unwrap();
+        let check =
+            Check::parse(server(), None, b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 0\n").unwrap();
         assert!(!check.enable && !check.forwarding && check.admin);
         assert_eq!(
             check.missing,
             ["HopTerm helper", "WireGuard tools", "Rosenpass"]
         );
-        let debian = Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1\n").unwrap();
+        let debian = Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 0\n").unwrap();
         assert!(debian.missing.is_empty() && debian.forwarding && debian.status && !debian.admin);
+    }
+
+    #[test]
+    fn busy_gateway_ports_are_parsed_and_named() {
+        for (flag, ports) in [("0", 0), ("1", 1), ("2", 2), ("3", 3)] {
+            let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {flag}\n");
+            let check = Check::parse(server(), None, line.as_bytes()).unwrap();
+            assert_eq!(check.ports, ports);
+            assert_eq!(busy_ports(ports).is_some(), ports != 0);
+        }
+        assert!(busy_ports(1).unwrap().starts_with("UDP port 51820 "));
+        assert!(busy_ports(2).unwrap().starts_with("UDP port 51821 "));
+        assert!(
+            busy_ports(3)
+                .unwrap()
+                .starts_with("UDP ports 51820 and 51821 ")
+        );
     }
 
     #[test]
@@ -431,11 +491,16 @@ mod tests {
     #[test]
     fn gateway_never_displays_untrusted_ssh_output() {
         for value in [
-            "ready ubuntu-24.04 0 0 0 0 0 0 0 1\n",
-            "ready ubuntu-22.04 1 1 1 1 1 1 1 1\n",
-            "ready ubuntu-24.04 1 2 1 1 1 1 1 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1\nignored\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1",
+            "ready ubuntu-24.04 0 0 0 0 0 0 0 1 0\n",
+            "ready ubuntu-22.04 1 1 1 1 1 1 1 1 0\n",
+            "ready ubuntu-24.04 1 2 1 1 1 1 1 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0\nignored\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 4\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 -1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 01\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0 0\n",
             "error PASSWORD secret\u{1b}\n",
             "arbitrary server error\n",
         ] {

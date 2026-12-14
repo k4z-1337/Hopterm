@@ -107,6 +107,17 @@ done
 if [ -e /sys/class/net/ht-vpn0 ] || [ -e /run/hopterm-vpn/session ]; then
     reject active
 fi
+# The 1.6.2 helper always listens on UDP 51820 (WireGuard) and 51821
+# (Rosenpass). Report sockets other programs already hold, such as an existing
+# wg-quick interface, without relaying their details. Kernel WireGuard sockets
+# have no owning process, so only the bound port is checked. Without ss the
+# result is unknown and reported as free so setup is never blocked.
+bound() { sockets=$(ss -Hlun "sport = :$1") && [ -n "$sockets" ]; }
+ports=0
+if [ "$(present ss)" = 1 ]; then
+    if bound 51820; then ports=$((ports | 1)); fi
+    if bound 51821; then ports=$((ports | 2)); fi
+fi
 forwarding=$(cat /proc/sys/net/ipv4/ip_forward) || reject forwarding
 case "$forwarding" in 0|1) ;; *) reject forwarding ;; esac
 
@@ -125,6 +136,6 @@ if [ "$installed" = 1 ]; then
         status=1
     fi
 fi
-printf 'ready %s-%s %s %s %s %s %s %s %s %s\n' "$os" "$version" "$installed" \
+printf 'ready %s-%s %s %s %s %s %s %s %s %s %s\n' "$os" "$version" "$installed" \
     "$(present wg)" "$rp" "$(present nft)" "$(present ip)" \
-    "$forwarding" "$admin" "$status"
+    "$forwarding" "$admin" "$status" "$ports"

@@ -691,7 +691,7 @@ async def main():
                     return process.exit(126)
                 tools = int(gateway_mode is not None)
                 forward = int(gateway_mode == "forward")
-                report = f"ready ubuntu-24.04 {tools} {tools} {tools} 1 1 {forward} 1 {tools}\n"
+                report = f"ready ubuntu-24.04 {tools} {tools} {tools} 1 1 {forward} 1 {tools} 0\n"
                 process.stdout.write(report.encode())
                 return process.exit(0)
             else:
