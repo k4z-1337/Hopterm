@@ -50,7 +50,7 @@ Each SSH tab starts with **Follow terminal** enabled. The optional [Bash setup](
 
 [OSC 7](https://wezterm.org/shell-integration.html#osc-7-escape-sequence-to-set-the-working-directory) reports a directory. The [parser](../crates/hopterm-terminal/src/osc.rs) bounds the sequence, decodes an absolute UTF-8 path once and rejects malformed escapes, controls and traversal components. A named host must match the profile. A hostless report belongs only to that terminal stream. The tab resolves and lists the folder through its own SFTP channel. It never injects `pwd` or `cd` into the shell.
 
-Any program with terminal output can emit a directory hint. It can redirect the file **view** within the connected account. It cannot switch SSH connections. Always check the destination in upload review. Manual navigation pins the displayed directory while the tab continues tracking shell hints. Turning follow back on requests the latest path. See the [transfer checks](transfers.md#smoke-tests-and-release-criteria) for pending gestures and queued jobs.
+Any program with terminal output can emit a directory hint. It can redirect the file **view** within the connected account. It cannot switch SSH connections. Check the folder shown in Files before dropping files. Manual navigation pins the displayed directory while the tab continues tracking shell hints. Turning follow back on requests the latest path. See the [transfer checks](transfers.md#smoke-tests-and-release-criteria) for pending gestures and queued jobs.
 
 ## Local secrets and recovery
 

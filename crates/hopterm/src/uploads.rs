@@ -71,7 +71,13 @@ impl Receipt {
         }
     }
 
-    pub fn command(self, id: u64, resume: bool, verify_remote: bool) -> hopterm_ssh::Command {
+    pub fn command(
+        self,
+        id: u64,
+        resume: bool,
+        verify_remote: bool,
+        replace: bool,
+    ) -> hopterm_ssh::Command {
         use hopterm_ssh::Command;
         match self.download_sha256 {
             Some(digest) => Command::DownloadResumable {
@@ -93,6 +99,7 @@ impl Receipt {
             None => Command::UploadResumable {
                 id,
                 resume,
+                replace,
                 local: self.local,
                 remote: self.remote,
                 token: self.token,
@@ -148,6 +155,15 @@ impl Receipt {
 
     pub fn endpoint(&self) -> String {
         format!("[{}]:{}", self.host, self.port)
+    }
+
+    /// The local source still has the recorded size and time.
+    pub fn unchanged(&self) -> bool {
+        regular(&self.local).is_ok_and(|meta| {
+            meta.is_file()
+                && meta.len() == self.total
+                && meta.modified().ok() == Some(self.modified)
+        })
     }
 
     pub fn available(&self, t: &Tab) -> bool {

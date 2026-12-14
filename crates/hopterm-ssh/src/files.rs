@@ -56,7 +56,7 @@ fn same_file(a: &FileAttributes, b: &FileAttributes) -> bool {
 }
 
 enum Operation {
-    Upload,
+    Upload { replace: bool },
     Download,
     Resumable(ApprovedUpload),
     TrackedDownload(ApprovedDownload),
@@ -77,6 +77,7 @@ struct ApprovedDownload {
 struct ApprovedUpload {
     token: uuid::Uuid,
     resume: bool,
+    replace: bool,
     expected_size: u64,
     expected_modified: std::time::SystemTime,
 }
@@ -304,7 +305,12 @@ impl Manager {
                 });
                 return;
             }
-            Command::Upload { id, local, remote } => (id, Operation::Upload, local, remote),
+            Command::Upload {
+                id,
+                local,
+                remote,
+                replace,
+            } => (id, Operation::Upload { replace }, local, remote),
             Command::Download { id, local, remote } => (id, Operation::Download, local, remote),
             Command::DownloadResumable {
                 id,
@@ -337,6 +343,7 @@ impl Manager {
                 remote,
                 token,
                 resume,
+                replace,
                 expected_size,
                 expected_modified,
             } => (
@@ -344,6 +351,7 @@ impl Manager {
                 Operation::Resumable(ApprovedUpload {
                     token,
                     resume,
+                    replace,
                     expected_size,
                     expected_modified,
                 }),
@@ -506,16 +514,10 @@ impl Progress {
                     Operation::TrackedDownload(approved) => {
                         copy::download::resumable(sftp, self, &local, &remote, approved).await
                     }
-                    other => {
-                        copy::tree(
-                            sftp,
-                            self,
-                            matches!(other, Operation::Upload),
-                            local,
-                            remote,
-                        )
-                        .await
+                    Operation::Upload { replace } => {
+                        copy::tree(sftp, self, Some(replace), local, remote).await
                     }
+                    Operation::Download => copy::tree(sftp, self, None, local, remote).await,
                 }
             })
             .await

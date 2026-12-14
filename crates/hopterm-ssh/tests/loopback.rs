@@ -660,7 +660,12 @@ fn transfer(
     let remote = path.to_owned();
     let local = PathBuf::from(local);
     let command = if upload {
-        Command::Upload { id, remote, local }
+        Command::Upload {
+            id,
+            remote,
+            local,
+            replace: false,
+        }
     } else {
         Command::Download { id, remote, local }
     };
@@ -687,6 +692,7 @@ fn upload(id: u64, source: &Path, dest: &str, token: Uuid, resume: bool) -> Comm
         remote: dest.into(),
         token,
         resume,
+        replace: false,
         expected_size: meta.len(),
         expected_modified: meta.modified().unwrap(),
     }
@@ -1228,6 +1234,7 @@ fn interrupted_upload_and_download_retry_on_fresh_pinned_sessions() {
             id: 1,
             local: src.clone(),
             remote: remote.into(),
+            replace: false,
         })
         .unwrap();
     interrupted(&sender, 1, false);
@@ -1472,12 +1479,41 @@ fn real_ssh_and_sftp_use_only_the_loopback_fixture() {
     transfer(&a, 3, false, &single, existing).unwrap();
     assert_eq!(fs::read(&single).unwrap(), b"ready\n");
     fs::write(&single, b"unchanged").unwrap();
-    assert!(transfer(&a, 4, true, &single, existing).is_err());
+    assert_eq!(
+        transfer(&a, 4, true, &single, existing),
+        Err(hopterm_ssh::FILE_EXISTS.to_owned())
+    );
     assert!(transfer(&a, 5, false, &single, existing).is_err());
     assert_eq!(fs::read(&single).unwrap(), b"unchanged");
     let confirm = root.path().join("confirm.txt");
     transfer(&b, 6, false, &confirm, existing).unwrap();
     assert_eq!(fs::read(confirm).unwrap(), b"ready\n");
+
+    // An approved replace swaps one regular file and leaves no staging behind.
+    let replace = |session: &Session, id, local: &Path, remote: &str| {
+        session
+            .tx
+            .send(Command::Upload {
+                id,
+                local: local.into(),
+                remote: remote.into(),
+                replace: true,
+            })
+            .unwrap();
+        completed(session, id)
+    };
+    replace(&a, 20, &single, existing).unwrap();
+    let replaced = root.path().join("replaced.txt");
+    transfer(&b, 21, false, &replaced, existing).unwrap();
+    assert_eq!(fs::read(replaced).unwrap(), b"unchanged");
+    assert!(
+        !list(&a, "/srv/app")
+            .iter()
+            .any(|e| e.starts_with(".hopterm-"))
+    );
+    // Folders are never replaced, even when asked.
+    assert!(replace(&a, 22, &single, remote).is_err());
+    assert!(list(&a, remote).iter().any(|e| e == "nested"));
 
     let big = root.path().join("big.bin");
     fs::write(&big, vec![3; 8 * 1024 * 1024]).unwrap();
@@ -1485,6 +1521,7 @@ fn real_ssh_and_sftp_use_only_the_loopback_fixture() {
         id: 7,
         local: big,
         remote: "/srv/app/cancel.bin".into(),
+        replace: false,
     })
     .unwrap();
     until(&a, |e| {

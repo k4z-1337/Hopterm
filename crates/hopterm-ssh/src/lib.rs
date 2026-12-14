@@ -26,6 +26,9 @@ pub use russh::kex::Name as KeyExchange;
 pub use tunnels::{TunnelDirection, TunnelSpec, TunnelState};
 pub use vpn::{VpnAction, VpnRequest};
 
+/// An upload found a regular file with the same name. Retry with `replace`
+/// to overwrite it. Other collisions keep the ordinary "already exists" error.
+pub const FILE_EXISTS: &str = "A file with this name already exists.";
 /// Cancellation receipt for a resumable upload whose verified staging file
 /// was removed or confirmed absent. Other errors keep the recovery record.
 pub const PARTIAL_REMOVED: &str = "Upload cancelled. No partial file remains.";
@@ -226,10 +229,13 @@ pub enum Command {
         from: String,
         to: String,
     },
+    /// `replace` lets one regular file overwrite an existing regular file
+    /// with the same name. Folders, links and special files are never replaced.
     Upload {
         id: u64,
         local: PathBuf,
         remote: String,
+        replace: bool,
     },
     /// Persist one regular upload across session shutdown. The caller binds
     /// the random job token to the original endpoint, account, fingerprint,
@@ -240,6 +246,7 @@ pub enum Command {
         remote: String,
         token: uuid::Uuid,
         resume: bool,
+        replace: bool,
         expected_size: u64,
         expected_modified: std::time::SystemTime,
     },

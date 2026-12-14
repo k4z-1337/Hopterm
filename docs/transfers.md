@@ -7,8 +7,8 @@ Each SSH tab has **one remote explorer**. An SFTP-only tab uses that same explor
 | Action | How it works in the desktop app |
 | --- | --- |
 | Browse | Double-click a directory, move up, or enter an absolute path. The arrow beside an unchanged path refreshes it. Click the account or the **Name / Size** header for filters, hidden files, new folders and same-directory renames. Hover over the account to see the port. |
-| Upload | Drop local files or folders into Files. A detected folder under the pointer becomes the target. Otherwise check the displayed path in the upload review. **Upload → Choose files** or **Choose folder** uses [native pickers](https://docs.rs/rfd/latest/rfd/struct.FileDialog.html). |
-| Paste files | Copy files in the OS file manager, click the remote list and press Ctrl+V (⌘V on macOS). Alternatively, click **Drop here or paste files** or choose **Upload → Paste files**. HopTerm asks for a native file list. Plain text and terminal paste cannot trigger an upload. Review the account, folder and file list before confirming. |
+| Upload | Drop local files or folders into Files. A detected folder under the pointer becomes the target, otherwise the folder shown in Files. Uploads start at once. If a file with the same name exists, HopTerm asks **Replace** or **Skip** (see [Existing files](#existing-files)). **Upload → Choose files** or **Choose folder** uses [native pickers](https://docs.rs/rfd/latest/rfd/struct.FileDialog.html). |
+| Paste files | Copy files in the OS file manager, click the remote list and press Ctrl+V (⌘V on macOS). Alternatively, click **Drop here or paste files** or choose **Upload → Paste files**. HopTerm asks for a native file list. Plain text and terminal paste cannot trigger an upload. |
 | Select | Ctrl-click (⌘-click on macOS) toggles an item. Shift-click extends a range. Ctrl+A (⌘A) selects every visible file and folder while the list has focus. Links are excluded. Filtering removes hidden items from the selection. |
 | Download | Select one or more remote items, choose **Download**, then pick one local parent folder for the whole selection. Double-clicking a file opens the same picker for that file. Each item is a separate job. Existing names cause errors, so choose an empty destination when possible. |
 | Copy file | Right-click a single item and choose **Copy file**, or select it and press Ctrl+C (⌘C). HopTerm downloads a temporary copy. Paste it in your OS file manager. **Tools → Transfers → Copy file** copies a completed download to the clipboard again. |
@@ -26,7 +26,7 @@ Select one text file up to 256 KiB and press **F4**, or right-click **Edit text�
 - **Ctrl+S** saves in place. **Save a copy…** creates a sibling under a different name. **Close** asks before discarding unsaved edits. Copy the text elsewhere before closing if the session disconnects.
 - Right-click **Copy path** to copy the absolute server path as text. **Copy file** still stages a local copy for a file manager.
 
-The [save worker](../crates/hopterm-ssh/src/files/editor.rs) writes a draft in a private directory, reads the bytes back and checks the original contents, size, modification time, owner, group and mode before replacement. Saving in place needs the [OpenSSH POSIX rename extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). It never deletes the original to emulate replacement. If the original changes or atomic replacement is unavailable, keep your edits with **Save a copy…**. New files use mode `0600` and a no-overwrite rename. Ordinary transfers still refuse occupied names.
+The [save worker](../crates/hopterm-ssh/src/files/editor.rs) writes a draft in a private directory, reads the bytes back and checks the original contents, size, modification time, owner, group and mode before replacement. Saving in place needs the [OpenSSH POSIX rename extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). It never deletes the original to emulate replacement. If the original changes or atomic replacement is unavailable, keep your edits with **Save a copy…**. New files use mode `0600` and a no-overwrite rename. Uploads ask before [replacing an existing file](#existing-files).
 
 On Windows OpenSSH, an open file can report different permission bits from its directory entry. When only the recognized Windows permission discrepancy is present and the file’s other identity checks pass, HopTerm offers **Read only** with search and copy. It refuses an editor save, new file or permission change when it cannot verify the relevant access mode. This depends on the server, regardless of your desktop OS.
 
@@ -59,6 +59,12 @@ HopTerm uses both existing SSH logins. File bytes pass through bounded buffers o
 
 Select up to 64 regular files. Folders and links are excluded. Each file is a separate job. Completed files remain if a later one fails. A change to either tab, the selected directory or the source metadata can require a new review. File size and modification time cannot detect every in-place edit. Avoid copying files that are actively changing.
 
+## Existing files
+
+When an uploaded file meets a file with the same name, HopTerm asks **Replace existing file?** with **Replace** and **Skip**. Check **Remember my choice** to stop asking. Change it later under **Settings → General → Uploads**: **Ask each time**, **Always replace** or **Always skip**. The choice lives in `upload-prefs.json` beside the workspace, so older versions ignore it.
+
+Replace works for regular files only. HopTerm uploads the new file to a hidden `.hopterm-<identifier>.part` first, moves the old file aside, renames the new one into place with the old file's mode, then deletes the old copy. If the rename fails it puts the old file back. Folders, links and special files are never replaced.
+
 ## Keyboard controls
 
 Press F6 in an SSH session to focus Files. F6 returns to the terminal. Use Tab to move between the path, filter and list. Arrow keys, Home, End and Page Up or Page Down move the selection. Hold Shift to select a range. Enter opens the selection. Backspace goes up one level. Use F2 for rename, F5 for refresh and Shift+F10 for options. Esc clears the filter or selection.
@@ -67,11 +73,11 @@ Ctrl+L edits the path, Ctrl+F filters, Ctrl+N creates a folder, Ctrl+U opens Upl
 
 ## Pause and resume files
 
-Open **Tools → Transfers** and choose **Pause** on a tracked upload or download. You can close the app, change tabs or disconnect. HopTerm offers to resume when you reopen it. **Later** leaves the entry available under **Tools → Transfers → Resume transfers**. No transfer restarts automatically.
+Open **Tools → Transfers** and choose **Pause** on a tracked upload or download. You can close the app, change tabs or disconnect. HopTerm offers to resume when you reopen it. **Later** leaves the entry available under **Tools → Transfers → Resume transfers**. Uploads resume on their own when you reconnect to the same trusted server, and dropping the same unchanged file again continues it. Downloads wait for you here.
 
 1. Check the direction, both full paths, SSH account, port and fingerprint. An upload sends a local file. A download writes a file on this computer.
 2. Connect to the same account, or switch to its trusted tab. The key must already have been trusted when this session started. A changed or missing key blocks the transfer.
-3. Select **Resume on tab**. If the partial is missing, HopTerm starts again at byte zero. If the final name exists it refuses to replace it. Only one tab can resume a particular job at a time.
+3. Select **Resume on tab**. If the partial is missing, HopTerm starts again at byte zero. If the final name exists HopTerm asks Replace or Skip, as for new uploads. Only one tab can resume a particular job at a time.
 
 This works for individual regular files, including files selected together. Folder trees, temporary drag and clipboard copies and transfers between servers do not offer Pause. Keep the source stable and use trusted folders.
 
@@ -85,7 +91,7 @@ For a stable source, the default uses the local checkpoint and skips requesting 
 
 ### Resume an upload
 
-Leave **Offer to resume interrupted file uploads** checked when approving an upload. Clearing it affects subsequent uploads on that tab. HopTerm checks the local size and modification time, waits for the remote partial to stop changing and verifies the prefix byte for byte. It sends only the missing data. A plaintext `.hopterm-<identifier>.part` file holds the partial in the remote folder.
+Every upload of a regular file is tracked. HopTerm checks the local size and modification time, waits for the remote partial to stop changing and verifies the prefix byte for byte. It sends only the missing data. A plaintext `.hopterm-<identifier>.part` file holds the partial in the remote folder.
 
 ### Cancel or forget a transfer
 
@@ -109,15 +115,15 @@ A matching or hostless [OSC 7 report](https://wezterm.org/shell-integration.html
 
 ## Transfer engine
 
-- The [upload planner](../crates/hopterm-transfers) checks the tab, authenticated endpoint and folder revision at approval. Changes after a target is captured invalidate the pending upload. Native drag targets may only become available at drop, which makes the review important. Accepted jobs keep their original paths.
+- The [upload planner](../crates/hopterm-transfers) checks the tab, authenticated endpoint and folder revision at approval. Changes after a target is captured invalidate the pending upload. Native drag targets may only become available at drop. Accepted jobs keep their original paths.
 - One [SFTP subsystem](https://docs.rs/russh/latest/russh/struct.Channel.html#method.request_subsystem) supports browsing and two active transfers per session. [Monitoring](resources.md) uses its own channel. The queue accepts up to 64 unfinished top-level items per tab. An individual tree has limits of 50,000 entries and 64 nested levels.
 - The [copy worker](../crates/hopterm-ssh/src/files/copy.rs) checks [local metadata](https://doc.rust-lang.org/std/fs/fn.symlink_metadata.html) and [remote LSTAT results](https://www.ietf.org/archive/id/draft-ietf-secsh-filexfer-02.txt). It requires supported UTF-8 names and rejects links, special files and [Windows reparse points](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points-and-file-operations). Use trusted, stable local directories. Path checks cannot rule out concurrent filesystem changes.
-- [russh-sftp](https://docs.rs/russh-sftp/latest/russh_sftp/client/struct.SftpSession.html) streams data in 32 KiB chunks. Regular files are staged beside their destinations. The worker checks length and source metadata, closes handles and refuses occupied names. Uploads use SFTP v3 rename, avoiding the [OpenSSH overwrite extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). Downloads use a no-clobber local persist.
+- [russh-sftp](https://docs.rs/russh-sftp/latest/russh_sftp/client/struct.SftpSession.html) streams data in 32 KiB chunks. Regular files are staged beside their destinations. The worker checks length and source metadata, closes handles and refuses occupied names. Uploads use SFTP v3 rename, avoiding the [OpenSSH overwrite extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL). An approved replace moves the old file aside first and restores it if the rename fails. Downloads use a no-clobber local persist.
 - These checks do not verify end-to-end hashes. Transfer state is excluded from [backups](backup.md).
 
 ## Native compatibility checks
 
-Windows and macOS use [drag](https://docs.rs/drag/2.1.1/drag/) to offer existing staged files. Linux uses a separate [Wayland adapter](../crates/hopterm/src/linux_drag.rs) built on [guth-wayland-dnd](https://docs.rs/guth-wayland-dnd/0.3.1/guth_wayland_dnd/). Incoming Wayland drops pass through the same upload review. The adapter accepts copy operations only. On X11, HopTerm keeps an [arboard clipboard handle](https://docs.rs/arboard/3.7.0/arboard/struct.Clipboard.html) alive for the window's lifetime. Staged paths still depend on the SSH tab remaining open.
+Windows and macOS use [drag](https://docs.rs/drag/2.1.1/drag/) to offer existing staged files. Linux uses a separate [Wayland adapter](../crates/hopterm/src/linux_drag.rs) built on [guth-wayland-dnd](https://docs.rs/guth-wayland-dnd/0.3.1/guth_wayland_dnd/). Incoming Wayland drops use the same upload path. The adapter accepts copy operations only. On X11, HopTerm keeps an [arboard clipboard handle](https://docs.rs/arboard/3.7.0/arboard/struct.Clipboard.html) alive for the window's lifetime. Staged paths still depend on the SSH tab remaining open.
 
 The following matrix describes tests and possible future adapters. Virtual-file streaming, file promises and portal-based drag-out remain future work.
 

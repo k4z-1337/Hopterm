@@ -88,6 +88,8 @@ pub struct Files {
     pub error: Option<String>,
     pub jobs: Vec<Job>,
     pub refresh_targets: Vec<u64>,
+    /// Finished uploads that met an existing file and wait for Replace or Skip.
+    pub conflicts: Vec<u64>,
     next_job: u64,
     pub temp: Option<tempfile::TempDir>,
     pub dragging: Option<u64>,
@@ -463,7 +465,44 @@ impl Tab {
             }
             Direction::Stage | Direction::Relay => false,
         };
-        self.queue(direction, local, remote, None, track)
+        self.queue(direction, local, remote, None, track, false)
+    }
+    /// Upload one dropped or pasted item. An interrupted upload of the same
+    /// unchanged file to the same place picks up where it stopped. `idle`
+    /// holds recovery tokens that no tab is running right now.
+    pub fn upload(
+        &mut self,
+        local: PathBuf,
+        remote: String,
+        replace: bool,
+        idle: &std::collections::HashSet<Uuid>,
+    ) -> u64 {
+        if self.recover_uploads
+            && let Some(journal) = self.journal.clone()
+            && let Some(old) = journal.all().into_iter().find(|item| {
+                idle.contains(&item.token)
+                    && item.direction() == Direction::Upload
+                    && item.remote == remote
+                    && self.profile.as_ref().is_some_and(|p| item.matches(p))
+                    && self.key.as_ref() == Some(&item.fingerprint)
+            })
+        {
+            if old.local == local && old.available(self) && old.unchanged() {
+                return self.queue(
+                    Direction::Upload,
+                    local,
+                    remote,
+                    Some((old, false)),
+                    true,
+                    replace,
+                );
+            }
+            // A different or edited source starts over. Keep the stale record
+            // only if it cannot be cleared, so the new upload reports why.
+            let _ = journal.forget(old.token);
+        }
+        let track = self.recover_uploads;
+        self.queue(Direction::Upload, local, remote, None, track, replace)
     }
     pub fn trusted(&self, work: &crate::model::Workspace) -> bool {
         let (Some(p), Some(key)) = (&self.profile, &self.key) else {
@@ -487,6 +526,7 @@ impl Tab {
             j.remote.clone(),
             None,
             j.recovery_requested,
+            false,
         );
     }
     pub fn resume(&mut self, item: Receipt, verify_remote: bool) {
@@ -496,6 +536,7 @@ impl Tab {
             item.remote.clone(),
             Some((item, verify_remote)),
             true,
+            false,
         );
     }
     fn queue(
@@ -505,6 +546,7 @@ impl Tab {
         remote: String,
         resume: Option<(Receipt, bool)>,
         track: bool,
+        replace: bool,
     ) -> u64 {
         let checking_partial = resume.is_some();
         let (mut receipt, verify_remote) = match resume {
@@ -556,9 +598,14 @@ impl Tab {
             return id;
         }
         self.send(if let Some(item) = receipt {
-            item.command(id, checking_partial, verify_remote)
+            item.command(id, checking_partial, verify_remote, replace)
         } else if direction == Direction::Upload {
-            Command::Upload { id, local, remote }
+            Command::Upload {
+                id,
+                local,
+                remote,
+                replace,
+            }
         } else {
             Command::Download { id, remote, local }
         });
@@ -704,12 +751,20 @@ impl Tab {
                     j.rate.update(bytes, std::time::Instant::now());
                     j.done = done || error.is_some();
                     j.error = error;
+                    // Replace and Skip both start from a fresh record, so an
+                    // existing name never leaves an "interrupted" upload behind.
+                    let exists = j.direction == Direction::Upload
+                        && j.error.as_deref() == Some(ssh::FILE_EXISTS);
+                    if exists {
+                        self.files.conflicts.push(id);
+                    }
                     if let (Some(token), Some(journal)) = (j.token, &self.journal) {
-                        let removed = matches!(
-                            (j.direction, j.error.as_deref()),
-                            (Direction::Upload, Some(ssh::PARTIAL_REMOVED))
-                                | (Direction::Download, Some(ssh::DOWNLOAD_REMOVED))
-                        );
+                        let removed = exists
+                            || matches!(
+                                (j.direction, j.error.as_deref()),
+                                (Direction::Upload, Some(ssh::PARTIAL_REMOVED))
+                                    | (Direction::Download, Some(ssh::DOWNLOAD_REMOVED))
+                            );
                         if j.done && (j.error.is_none() || removed) {
                             j.recovery_warning = journal.forget(token).err().map(|_| {
                                 "Recovery record could not be cleared. Inspect the destination before forgetting the entry."

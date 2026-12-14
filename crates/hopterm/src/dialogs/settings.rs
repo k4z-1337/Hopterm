@@ -303,6 +303,13 @@ impl App {
             self.explorer_settings(ui);
         }
         gap(ui);
+        section(
+            ui,
+            "Uploads",
+            "When a file you drop or paste already exists on the server.",
+        );
+        self.upload_setting(ui);
+        gap(ui);
         section(ui, "Workspace recovery", "");
         self.recovery_setting(ui);
         gap(ui);

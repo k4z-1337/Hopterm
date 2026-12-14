@@ -32,6 +32,7 @@ mod sync;
 mod transfer_view;
 mod tunnels;
 mod updates;
+mod upload_prefs;
 mod uploads;
 mod vpn;
 mod window;
@@ -100,6 +101,9 @@ struct App {
     #[cfg(windows)]
     explorer_status: Option<Result<bool>>,
     journal: Option<uploads::Journal>,
+    upload_prefs: upload_prefs::UploadPrefs,
+    /// Uploads as (tab, job) waiting for Replace or Skip.
+    conflicts: Vec<(u64, u64)>,
     work: Workspace,
     productivity: productivity::Tools,
     stacked: bool,
@@ -230,6 +234,10 @@ impl App {
             #[cfg(windows)]
             explorer_status: None,
             journal,
+            upload_prefs: upload_prefs::UploadPrefs::open(
+                dir.as_deref().filter(|_| fatal.is_none()),
+            ),
+            conflicts: Vec::new(),
             work,
             vault,
             unlocked: false,
@@ -790,8 +798,10 @@ impl App {
             }
             if authenticated {
                 self.authenticated(i);
+                self.resume_uploads(i);
             }
         }
+        self.collect_conflicts();
         if self.dialog.is_none()
             && let Some(i) = self.tabs.iter().position(|t| t.challenge.is_some())
         {

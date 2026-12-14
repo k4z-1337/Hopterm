@@ -2051,3 +2051,93 @@ fn transfers_show_progress_bytes_speed_and_state() {
     );
     h.activate("Close");
 }
+
+#[test]
+fn existing_upload_asks_replace_and_remembers_the_choice() {
+    use crate::upload_prefs::{OnExisting, UploadPrefs};
+    let mut h = Harness::new();
+    queue_download(&mut h, "unused.log"); // Pins and trusts the tab.
+    let src = h.dir.path().join("report.txt");
+    std::fs::write(&src, b"new").unwrap();
+    let conflict = |h: &mut Harness| {
+        let t = &mut h.app.tabs[0];
+        let id = t.upload(
+            src.clone(),
+            "/var/report.txt".into(),
+            false,
+            &Default::default(),
+        );
+        let job = t.files.jobs.iter_mut().find(|j| j.id == id).unwrap();
+        job.done = true;
+        job.error = Some(hopterm_ssh::FILE_EXISTS.into());
+        if let Some(token) = job.token.take() {
+            h.app.journal.as_ref().unwrap().forget(token).unwrap();
+        }
+        h.app.tabs[0].files.conflicts.push(id);
+        h.app.collect_conflicts();
+        id
+    };
+    let id = conflict(&mut h);
+    h.button("Replace existing file?");
+    h.button("/var/report.txt");
+    h.activate("Replace");
+    assert!(h.app.dialog.is_none());
+    let jobs = &mut h.app.tabs[0].files.jobs;
+    assert!(!jobs.iter().any(|j| j.id == id));
+    let retry = jobs.last_mut().unwrap();
+    assert!(!retry.done && retry.remote == "/var/report.txt");
+    assert_eq!(h.app.upload_prefs.on_existing, OnExisting::Ask);
+    retry.done = true;
+    if let Some(token) = retry.token.take() {
+        h.app.journal.as_ref().unwrap().forget(token).unwrap();
+    }
+
+    let id = conflict(&mut h);
+    h.activate("Remember my choice");
+    h.activate("Skip");
+    assert!(h.app.dialog.is_none());
+    let skipped = |h: &Harness, id| {
+        h.app.tabs[0].files.jobs.iter().any(|j| {
+            j.id == id
+                && j.error.as_deref() == Some("Skipped. A file with this name already exists.")
+        })
+    };
+    assert!(skipped(&h, id));
+    assert_eq!(
+        UploadPrefs::open(Some(h.dir.path())).on_existing,
+        OnExisting::Skip
+    );
+
+    // The remembered choice applies without asking again.
+    let id = conflict(&mut h);
+    assert!(h.app.dialog.is_none() && skipped(&h, id));
+    h.app.dialog = Some(Dialog::Settings);
+    h.activate("Ask each time");
+    assert_eq!(
+        UploadPrefs::open(Some(h.dir.path())).on_existing,
+        OnExisting::Ask
+    );
+}
+
+#[test]
+fn reconnecting_resumes_interrupted_uploads_without_asking() {
+    let mut h = Harness::new();
+    queue_download(&mut h, "unused.log");
+    h.app.tabs[0].files.jobs.clear();
+    for token in h.app.interrupted().iter().map(|i| i.token) {
+        h.app.journal.as_ref().unwrap().forget(token).unwrap();
+    }
+    let src = h.dir.path().join("big.iso");
+    std::fs::write(&src, b"partial").unwrap();
+    let t = &mut h.app.tabs[0];
+    t.upload(src, "/var/big.iso".into(), false, &Default::default());
+    let job = t.files.jobs.last_mut().unwrap();
+    job.done = true;
+    job.error = Some("Connection lost".into());
+    assert_eq!(h.app.interrupted().len(), 1);
+    h.app.resume_uploads(0);
+    assert!(h.app.interrupted().is_empty());
+    let job = h.app.tabs[0].files.jobs.last().unwrap();
+    assert!(job.checking_partial && !job.done);
+    assert!(h.app.dialog.is_none());
+}

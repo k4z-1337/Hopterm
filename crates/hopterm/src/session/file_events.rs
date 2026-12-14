@@ -230,9 +230,11 @@ fn pinned_view_ignores_a_late_follow_reply_until_reenabled() {
 }
 
 #[test]
-fn drop_requires_review_then_targets_the_hovered_folder() {
+fn drop_targets_the_hovered_folder() {
     let mut ui = Harness::new();
-    ui.drop_over_folder().submit(&mut ui.tab).unwrap();
+    ui.drop_over_folder()
+        .submit(&mut ui.tab, false, &Default::default())
+        .unwrap();
     let [job] = ui.tab.files.jobs.as_slice() else {
         panic!("expected one transfer")
     };
@@ -246,7 +248,11 @@ fn a_folder_change_invalidates_review_even_after_returning() {
     let review = ui.drop_over_folder();
     ui.directory(Listing::Follow, "/srv/other");
     ui.directory(Listing::Follow, "/srv/app");
-    assert!(review.submit(&mut ui.tab).is_err());
+    assert!(
+        review
+            .submit(&mut ui.tab, false, &Default::default())
+            .is_err()
+    );
     assert!(ui.tab.files.jobs.is_empty());
 }
 
@@ -261,7 +267,11 @@ fn folder_replaced_with_link_during_review_is_rejected() {
         path: "/srv/app".into(),
         entries,
     });
-    assert!(review.submit(&mut ui.tab).is_err());
+    assert!(
+        review
+            .submit(&mut ui.tab, false, &Default::default())
+            .is_err()
+    );
     assert!(ui.tab.files.jobs.is_empty());
 }
 
@@ -475,4 +485,58 @@ fn untracked_downloads_do_not_create_receipts_for_temporary_or_unverifiable_file
             .all(|job| !job.done && job.token.is_none())
     );
     assert!(!dir.path().join("pending-uploads.json").exists());
+}
+
+#[test]
+fn redrop_resumes_an_unchanged_upload_and_an_existing_name_asks_instead_of_lingering() {
+    use crate::uploads::Journal;
+    use std::fs;
+    let mut tab = Harness::new().tab;
+    tab.pinned_at_connect = true;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("report");
+    fs::write(&source, b"data").unwrap();
+    let journal = Journal::open(dir.path()).unwrap();
+    tab.journal = Some(journal.clone());
+    tab.recover_uploads = true;
+    let remote = "/srv/app/report";
+    let first = tab.upload(source.clone(), remote.into(), false, &Default::default());
+    tab.event(Event::Transfer {
+        id: first,
+        bytes: 2,
+        done: true,
+        error: Some("Connection lost".into()),
+    });
+    let token = journal.all()[0].token;
+
+    // Dropping the same unchanged file again continues the interrupted upload.
+    let idle = [token].into_iter().collect();
+    let again = tab.upload(source.clone(), remote.into(), false, &idle);
+    let job = tab.files.jobs.iter().find(|j| j.id == again).unwrap();
+    assert!(job.checking_partial && !job.done && job.token == Some(token));
+
+    // An existing name is queued for Replace or Skip and leaves no record.
+    tab.event(Event::Transfer {
+        id: again,
+        bytes: 0,
+        done: true,
+        error: Some(hopterm_ssh::FILE_EXISTS.into()),
+    });
+    assert_eq!(tab.files.conflicts, [again]);
+    assert!(journal.all().is_empty());
+
+    // A changed source never resumes a stale record; it starts over.
+    let stale = tab.upload(source.clone(), remote.into(), false, &Default::default());
+    tab.event(Event::Transfer {
+        id: stale,
+        bytes: 2,
+        done: true,
+        error: Some("Connection lost".into()),
+    });
+    let old = journal.all()[0].token;
+    fs::write(&source, b"changed data").unwrap();
+    let fresh = tab.upload(source, remote.into(), false, &[old].into_iter().collect());
+    let job = tab.files.jobs.iter().find(|j| j.id == fresh).unwrap();
+    assert!(!job.checking_partial && !job.done && job.token.is_some_and(|t| t != old));
+    assert_eq!(journal.all().len(), 1);
 }

@@ -57,7 +57,7 @@ impl App {
         ui.heading("Resume transfers");
         ui.label("Check the account and both paths. HopTerm verifies each partial file before continuing.");
         ui.weak(
-            "Nothing resumes automatically. Choose Later to return here from Tools → Transfers.",
+            "Uploads resume on their own when you reconnect to the same server. Downloads wait here. Choose Later to return from Tools → Transfers.",
         );
         for item in items {
             rule(ui);

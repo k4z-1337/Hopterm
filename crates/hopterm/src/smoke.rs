@@ -220,8 +220,8 @@ impl Smoke {
                         .unwrap(),
                     paths: vec![src.clone()],
                 };
-                assert!(review().submit(second).is_err());
-                review().submit(first).unwrap();
+                assert!(review().submit(second, false, &Default::default()).is_err());
+                review().submit(first, false, &Default::default()).unwrap();
                 app.select(0);
                 self.step = Step::Upload;
             }

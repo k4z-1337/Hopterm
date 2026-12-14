@@ -8,6 +8,7 @@ use super::{
 };
 use egui::*;
 use hopterm_vault::Vault;
+mod conflicts;
 pub(crate) mod groups;
 mod keychain;
 mod keygen;
@@ -48,7 +49,8 @@ pub enum Dialog {
     Import(Box<crate::import::Import>),
     Group(Box<groups::Review>),
     Recover(Option<Uuid>),
-    Upload(files::Review, bool),
+    /// Ask Replace or Skip for uploads that met an existing file. Holds "Remember my choice".
+    Replace(bool),
     FileTool(Box<files::Tool>),
     Compare(Box<crate::relay::Compare>),
     Manage {
@@ -215,7 +217,6 @@ enum Action {
     Stay,
     Close,
     Show(Dialog),
-    AcceptUpload,
     Run(crate::actions::CommandId),
 }
 
@@ -305,21 +306,6 @@ impl App {
             Action::Stay => Some(dialog),
             Action::Show(d) => Some(d),
             Action::Close => None,
-            Action::AcceptUpload => {
-                if let Dialog::Upload(r, track) = dialog {
-                    let t = &mut self.tabs[self.active];
-                    if !t.trusted(&self.work) {
-                        self.tell("Host trust changed. Reconnect before uploading.");
-                        return;
-                    }
-                    let previous = std::mem::replace(&mut t.recover_uploads, track);
-                    if let Err(e) = r.submit(t) {
-                        t.recover_uploads = previous;
-                        self.tell(e);
-                    }
-                }
-                None
-            }
         };
         if self.dialog.is_none() && !self.files_focus {
             self.tabs[self.active].terminal.request_focus();
@@ -689,44 +675,7 @@ impl App {
                 }
                 Action::Stay
             }
-            Dialog::Upload(r, track) => {
-                ui.heading("Upload to server?");
-                let d = r.pending.destination();
-                ui.strong(format!(
-                    "{}@{}:{}   ·   tab #{}",
-                    d.connection.account, d.connection.host, d.connection.port, r.tab
-                ));
-                ui.monospace(&d.directory);
-                rule(ui);
-                ScrollArea::vertical()
-                    .id_salt("review")
-                    .max_height(140.)
-                    .show(ui, |ui| {
-                        for path in &r.paths {
-                            ui.label(path.display().to_string());
-                        }
-                    });
-                ui.weak("Existing names are skipped with an error. No files will be overwritten.");
-                let tab = &mut self.tabs[self.active];
-                if tab.journal.is_some() {
-                    check(ui, track, "Offer to resume interrupted file uploads");
-                    if *track {
-                        ui.weak("Keeps paths and progress on this computer and a hidden partial on the server. Folders restart from the beginning.");
-                    }
-                } else {
-                    warn(ui, "Upload recovery is unavailable for this workspace.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if confirm(ui, "Upload", Icon::Upload).clicked() {
-                        return Action::AcceptUpload;
-                    }
-                    if cancel(ui) {
-                        return Action::Close;
-                    }
-                    Action::Stay
-                })
-                .inner
-            }
+            Dialog::Replace(remember) => self.replace_dialog(ui, remember),
             Dialog::Transfers => self.transfers(ui),
             Dialog::Compare(view) => {
                 use crate::relay::Comparison;

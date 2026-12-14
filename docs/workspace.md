@@ -27,7 +27,7 @@ The server needs a POSIX shell, tmux with exact session targeting and client PID
 - **Fresh SSH login** starts a new shell on that verified saved host. **Fresh shell** starts a new local process in the original starting folder when one was chosen. Ordinary SSH and local processes cannot be recovered by replaying input.
 - HopTerm remembers tab order, the active split, sidebar visibility and pinned SFTP folders. An unpinned explorer follows the actual shell directory when the server provides one. Unsaved SSH profiles are omitted.
 - **Later** keeps the last layout available from the Session menu. **Start fresh** replaces the saved layout. Neither action terminates a remote job. A launch from Explorer opens its requested folder first.
-- [Interrupted uploads and downloads](transfers.md#pause-and-resume-files) have their own review. Check the account, source and destination before resuming. Tunnels, server copies and commands never restart automatically.
+- [Interrupted uploads](transfers.md#pause-and-resume-files) resume when the same trusted server reconnects. Interrupted downloads have their own review. Check the account, source and destination before resuming. Tunnels, server copies and commands never restart automatically.
 
 ## Privacy
 

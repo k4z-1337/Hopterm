@@ -391,9 +391,7 @@ impl App {
             match req {
                 files::Request::Transfers => self.dialog = Some(Dialog::Transfers),
                 files::Request::Notice(msg) => self.tell(msg),
-                files::Request::Upload(review) => {
-                    self.dialog = Some(Dialog::Upload(review, t.recover_uploads))
-                }
+                files::Request::Upload(review) => self.upload_dropped(review),
                 files::Request::Relay(names) => {
                     let source = t.id;
                     match crate::relay::Review::new(self, source, names) {

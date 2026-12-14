@@ -102,10 +102,23 @@ pub(super) async fn vacant(sftp: &Sftp, path: &str) -> Outcome<()> {
     }
 }
 
+/// An existing regular file at `path`, or nothing. Folders, links and special
+/// files are reported as plain collisions and can never be replaced.
+async fn replaceable(sftp: &Sftp, path: &str) -> Outcome<Option<FileAttributes>> {
+    match sftp.lstat(path).await {
+        Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+        Err(e) => Err(sftp_error(e)),
+        Ok(reply) if reply.attrs.file_type().is_file() => Ok(Some(reply.attrs)),
+        Ok(_) => Err(EXISTS),
+    }
+}
+
+/// `upload` is `Some(replace)` for uploads and `None` for downloads. Only the
+/// top-level file may replace; children of a new folder never collide.
 pub(super) async fn tree(
     sftp: &Sftp,
     job: &mut Progress,
-    upload: bool,
+    upload: Option<bool>,
     local: PathBuf,
     remote: String,
 ) -> Outcome<()> {
@@ -117,13 +130,17 @@ pub(super) async fn tree(
         if depth > 64 || seen > MAX_ITEMS || remote.len() > 8192 {
             return Err("Folder transfer limit exceeded");
         }
-        if upload {
+        if let Some(replace) = upload {
             let meta = local_meta(&local).await?;
-            vacant(sftp, &remote).await?;
             if meta.is_file() {
-                upload_file(sftp, job, &local, &remote, None).await?;
+                let replace = replace && depth == 0;
+                if replaceable(sftp, &remote).await?.is_some() && !replace {
+                    return Err(crate::FILE_EXISTS);
+                }
+                upload_file(sftp, job, &local, &remote, None, replace).await?;
                 continue;
             }
+            vacant(sftp, &remote).await?;
             let mut children = fs::read_dir(&local).await.map_err(local_error)?;
             sftp.mkdir(
                 &remote[..],
@@ -205,8 +222,10 @@ pub(super) async fn resumable(
     {
         return Err("Only regular files support resume");
     }
-    vacant(sftp, remote).await?;
-    upload_file(sftp, job, local, remote, Some(approved)).await
+    if replaceable(sftp, remote).await?.is_some() && !approved.replace {
+        return Err(crate::FILE_EXISTS);
+    }
+    upload_file(sftp, job, local, remote, Some(approved), approved.replace).await
 }
 
 impl ApprovedUpload {
@@ -227,6 +246,7 @@ async fn upload_file(
     local: &Path,
     remote: &str,
     persistent: Option<ApprovedUpload>,
+    replace: bool,
 ) -> Outcome<()> {
     let mut input = fs::File::open(local).await.map_err(local_error)?;
     let before = input.metadata().await.map_err(local_error)?;
@@ -343,13 +363,8 @@ async fn upload_file(
             return Err(CHANGED);
         }
         resume::check_closed(&staged, handle_attrs.as_ref().map_err(|e| *e)?)?;
-        vacant(sftp, remote).await?;
         job.check()?;
-        // Standard RENAME is no-replace. Never use the POSIX overwrite extension.
-        sftp.rename(&staging[..], remote)
-            .await
-            .map_err(sftp_error)?;
-        Ok(())
+        publish(sftp, &staging, remote, parent, token, replace).await
     }
     .await;
     if publish.is_err()
@@ -370,6 +385,47 @@ async fn upload_file(
         }
     }
     publish
+}
+
+/// Standard RENAME is no-replace. Never use the POSIX overwrite extension:
+/// an approved replace moves the old file aside first and restores it if
+/// the new file cannot take its place.
+async fn publish(
+    sftp: &Sftp,
+    staging: &str,
+    remote: &str,
+    parent: &str,
+    token: Uuid,
+    replace: bool,
+) -> Outcome<()> {
+    let Some(old) = replaceable(sftp, remote).await? else {
+        sftp.rename(staging, remote).await.map_err(sftp_error)?;
+        return Ok(());
+    };
+    if !replace {
+        return Err(crate::FILE_EXISTS);
+    }
+    // Keep the replaced file's mode instead of the private staging mode.
+    if let Some(mode) = old.permissions {
+        let _ = sftp
+            .setstat(
+                staging,
+                FileAttributes {
+                    permissions: Some(mode & 0o7777),
+                    ..Default::default()
+                },
+            )
+            .await;
+    }
+    let backup = format!("{parent}/.hopterm-{token}.old");
+    vacant(sftp, &backup).await?;
+    sftp.rename(remote, &backup[..]).await.map_err(sftp_error)?;
+    if let Err(e) = sftp.rename(staging, remote).await {
+        let _ = sftp.rename(&backup[..], remote).await;
+        return Err(sftp_error(e));
+    }
+    let _ = sftp.remove(&backup[..]).await;
+    Ok(())
 }
 
 #[cfg(test)]

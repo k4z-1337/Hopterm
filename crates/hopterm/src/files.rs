@@ -19,7 +19,12 @@ pub struct Review {
     pub paths: Vec<PathBuf>,
 }
 impl Review {
-    pub fn submit(self, t: &mut Tab) -> Result<()> {
+    pub fn submit(
+        self,
+        t: &mut Tab,
+        replace: bool,
+        idle: &std::collections::HashSet<uuid::Uuid>,
+    ) -> Result<()> {
         let x = t.files.explorer.as_ref().ok_or("Explorer closed")?;
         let folder = &self.pending.destination().directory;
         let current = &x.destination().directory;
@@ -44,7 +49,7 @@ impl Review {
             return Err("Queue up to 64 transfers at a time.");
         }
         for i in plan.items() {
-            t.transfer(Direction::Upload, i.local.clone(), i.remote.clone());
+            t.upload(i.local.clone(), i.remote.clone(), replace, idle);
         }
         Ok(())
     }
@@ -539,7 +544,7 @@ fn footnote(ui: &Ui, rect: Rect, f: &Files) -> Option<Request> {
         )
     } else {
         (
-            "SFTP transfers never overwrite existing files.".to_owned(),
+            "Drop files here to upload. HopTerm asks before replacing a file.".to_owned(),
             dim,
         )
     };
