@@ -32,12 +32,18 @@ pub(super) fn show(ui: &mut egui::Ui, version: &str, items: &[String]) {
     if items.is_empty() {
         ui.weak("See the full release notes on GitHub.");
     }
-    for line in items {
-        ui.horizontal_top(|ui| {
-            ui.colored_label(crate::style::accent(ui), "•");
-            ui.add(egui::Label::new(line).wrap().selectable(true));
+    // Long notes scroll so the buttons below stay reachable at the minimum window size.
+    egui::ScrollArea::vertical()
+        .id_salt("release-notes")
+        .max_height((ui.ctx().content_rect().height() - 330.).max(110.))
+        .show(ui, |ui| {
+            for line in items {
+                ui.horizontal_top(|ui| {
+                    ui.colored_label(crate::style::accent(ui), "•");
+                    ui.add(egui::Label::new(line).wrap().selectable(true));
+                });
+            }
         });
-    }
     ui.hyperlink_to("Full release notes and downloads", github::page(version));
 }
 

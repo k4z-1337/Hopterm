@@ -440,7 +440,30 @@ impl App {
         {
             action = Action::Run(CommandId::Highlight);
         }
-        // TODO(smart-colors): the Smart colors options join this page after rebase.
+        gap(ui);
+        section(
+            ui,
+            "Smart colors",
+            "Text a program already colored and full-screen apps are left alone.",
+        );
+        let mut smart = self.productivity.smart_colors();
+        if check(
+            ui,
+            &mut smart,
+            "Color errors, warnings, links, addresses and times",
+        )
+        .changed()
+        {
+            match self.productivity.save_smart_colors(smart) {
+                Ok(()) => {
+                    for tab in &mut self.tabs {
+                        tab.terminal.set_smart_colors(smart);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                Err(e) => self.tell(e),
+            }
+        }
         action
     }
 

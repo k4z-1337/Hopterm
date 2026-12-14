@@ -80,6 +80,18 @@ impl Tools {
         })
     }
 
+    pub fn smart_colors(&self) -> bool {
+        self.library.display.smart_colors()
+    }
+
+    /// Save the Smart colors choice with the same file and rules as
+    /// Highlight & scrolling. Open terminals follow on the next frame.
+    pub fn save_smart_colors(&mut self, on: bool) -> Result<()> {
+        let mut next = self.library.clone();
+        next.display.set_smart_colors(on);
+        self.commit(next)
+    }
+
     fn commit(&mut self, library: Library) -> Result<()> {
         let path = self.path.as_ref().map_err(|&e| e)?;
         let rules = library.validate()?;

@@ -22,7 +22,7 @@ This protects session key agreement. Server and user signatures, GitHub update s
 
 ## Update verification
 
-Automatic checks send the HopTerm version in a user agent to the public [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). A newer version can trigger requests to GitHub’s release storage and raw file service. No profiles, server addresses, credentials, terminal output or device identifier are attached. To disable checks, clear **Settings → Automatically update from GitHub**. The local preference stays outside database sync and backup.
+Automatic checks send the HopTerm version in a user agent to the public [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). A newer version can trigger requests to GitHub’s release storage and raw file service. No profiles, server addresses, credentials, terminal output or device identifier are attached. To disable checks, clear **Settings → General → Automatically update from GitHub**. The local preference stays outside database sync and backup.
 
 An [Ed25519 verification key](../crates/hopterm/src/updates/public-key.b64) ships in the desktop. The updater verifies a signature covering the stable version and exact `SHA256SUMS` bytes, checks the target package against that manifest and GitHub’s asset digest, then checks the local file again before installation. Missing signatures, older versions, ambiguous assets and mismatched packages cannot trigger automatic replacement. Release notes are bounded plain text and have no authority to run commands. The signature covers update integrity, not OS publisher identity. For first installation, follow the [download checks](compatibility.md#check-a-download).
 
@@ -38,7 +38,7 @@ The master password is optional. Switching modes must never unlock existing reco
 
 ### When to unlock
 
-Under **Settings → Master key**, choose a policy for this device. The selection persists locally. The unlocked key never survives a restart. Active SSH sessions stay connected when the vault locks.
+Under **Settings → Security → Master key**, choose a policy for this device. The selection persists locally. The unlocked key never survives a restart. Active SSH sessions stay connected when the vault locks.
 
 | Option | When HopTerm asks again |
 | --- | --- |
@@ -48,7 +48,7 @@ Under **Settings → Master key**, choose a policy for this device. The selectio
 
 ### Use no master password
 
-For a new login, choose **Password → System keychain → Connect & save**. To avoid saving a password entirely, select **Ask each time**. If you already have a vault, choose **Settings → Master key → No master password…**. Enter your current master password and confirm. HopTerm moves protected logins to new OS keychain entries, reads each one back, then switches the local workspace in a single save. If the operation fails, the original vault stays in place. The OS may request permission. Anyone able to use your unlocked OS account may be able to use those logins.
+For a new login, choose **Password → System keychain → Connect & save**. To avoid saving a password entirely, select **Ask each time**. If you already have a vault, choose **Settings → Security → No master password…**. Enter your current master password and confirm. HopTerm moves protected logins to new OS keychain entries, reads each one back, then switches the local workspace in a single save. If the operation fails, the original vault stays in place. The OS may request permission. Anyone able to use your unlocked OS account may be able to use those logins.
 
 This does not remove encryption from database snapshots or backups. Creating a new master key later does not automatically move existing keychain entries into the vault. Choose **Vault** when saving an individual replacement login.
 

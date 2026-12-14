@@ -1709,3 +1709,24 @@ fn new_themes_apply_live_persist_locally_and_keep_the_workspace_readable() {
     assert_eq!(reopened.appearance.look.theme().id, "polar");
     assert_eq!(ctx.style().visuals.panel_fill, style::color(0x2e3440));
 }
+
+#[test]
+fn smart_colors_toggle_in_settings_shares_the_highlight_preference() {
+    let mut h = Harness::new();
+    assert!(h.app.productivity.smart_colors());
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    h.activate("Terminal");
+    h.activate("Color errors, warnings, links, addresses and times");
+    assert!(!h.app.productivity.smart_colors());
+    let saved = std::fs::read_to_string(h.dir.path().join("terminal-tools.json")).unwrap();
+    assert!(saved.contains("\"plain\":true"), "{saved}");
+    h.activate("Color errors, warnings, links, addresses and times");
+    assert!(h.app.productivity.smart_colors());
+    let Harness { ctx, app, dir, .. } = h;
+    drop(app);
+    assert!(
+        App::open(&ctx, Some(dir.path().to_owned()))
+            .productivity
+            .smart_colors()
+    );
+}

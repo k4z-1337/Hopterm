@@ -623,13 +623,19 @@ impl App {
             WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "New SSH connection")
         });
         let new = face(ui, new, &b, Face::Primary, true);
-        Icon::Plus.paint(ui, new.center() - vec2(59., 0.), C::WHITE);
+        // A dialog disables the sidebar and the face turns pale: white text would vanish.
+        let ink = if ui.is_enabled() {
+            C::WHITE
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        Icon::Plus.paint(ui, new.center() - vec2(59., 0.), ink);
         ui.painter().text(
             new.center() + vec2(10., 0.),
             Align2::CENTER_CENTER,
             "New connection",
             bold(13.),
-            C::WHITE,
+            ink,
         );
         if b.clicked() {
             self.run(Cmd::New, ui.ctx())

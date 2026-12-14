@@ -39,6 +39,10 @@ impl Preferences {
         !self.plain
     }
 
+    pub fn set_smart_colors(&mut self, on: bool) {
+        self.plain = !on;
+    }
+
     pub fn compile(&self) -> Result<Arc<[Highlight]>> {
         if self.rules.len() > MAX_RULES {
             return Err("Choose up to eight highlight rules.");

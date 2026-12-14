@@ -8,7 +8,7 @@ HopTerm opens fresh sessions. External clients, unsaved hosts, credentials, shel
 
 ## Startup recovery
 
-Use **Session → Resume workspace…** or **Settings → Offer to resume my workspace on startup**. The option starts off. Opening the app presents the previous layout for review. Nothing reconnects until you choose **Resume workspace**.
+Use **Session → Resume workspace…** or **Settings → General → Offer to resume my workspace on startup**. The option starts off. Opening the app presents the previous layout for review. Nothing reconnects until you choose **Resume workspace**.
 
 ![Resume workspace in the Windows app with sample tabs](../design/resume.png)
 
