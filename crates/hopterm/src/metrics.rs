@@ -87,33 +87,91 @@ fn size(mut amount: f64, decimal: bool) -> String {
     }
 }
 
+fn unit(mut amount: f64) -> (f64, &'static str) {
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        if amount < 1024. {
+            break;
+        }
+        amount /= 1024.;
+        unit = next;
+    }
+    (amount, unit)
+}
+
+fn number(amount: f64, unit: &str) -> String {
+    if amount < 100. && unit != "B" && (amount * 10.).round() % 10. != 0. {
+        format!("{amount:.1}")
+    } else {
+        format!("{amount:.0}")
+    }
+}
+
+/// "664 / 935 GiB", or "512 MiB / 16 GiB" when the units differ.
+fn used_of(used: f64, total: f64) -> String {
+    let (t, total_unit) = unit(total);
+    let (u, used_unit) = unit(used.clamp(0., total.max(0.)));
+    if used_unit == total_unit {
+        format!(
+            "{} / {} {total_unit}",
+            number(u, used_unit),
+            number(t, total_unit)
+        )
+    } else {
+        format!(
+            "{} {used_unit} / {} {total_unit}",
+            number(u, used_unit),
+            number(t, total_unit)
+        )
+    }
+}
+
 struct Reading<'a> {
     label: &'a str,
     value: String,
     extra: String,
+    /// Shown instead of `extra` when the meter is too narrow.
+    short: String,
 }
 fn readings(m: &Metrics) -> [Reading<'_>; 4] {
     let unknown = || "—".to_owned();
     let rate = |v: Option<f64>| v.map_or_else(unknown, |n| format!("{}/s", size(n, false)));
+    let percent = |used: f64, total: f64| format!("{:.0}%", used * 100. / total);
+    let ram = m.used_kib.zip(m.total_kib.filter(|t| *t > 0));
+    let disk = m.disk.zip(m.disk_total_kib);
     [
         Reading {
             label: "CPU",
             value: m.cpu.map_or_else(unknown, |n| format!("{n:.0}%")),
             extra: String::new(),
+            short: String::new(),
         },
         Reading {
             label: "RAM",
-            value: m
-                .used_kib
-                .map_or_else(unknown, |n| size(n as f64 * 1024., true)),
-            extra: m.total_kib.map_or_else(String::new, |n| {
-                format!("/ {}", size(n as f64 * 1024., false))
+            value: ram.map_or_else(
+                || {
+                    m.used_kib
+                        .map_or_else(unknown, |n| size(n as f64 * 1024., true))
+                },
+                |(u, t)| percent(u as f64, t as f64),
+            ),
+            extra: ram.map_or_else(String::new, |(u, t)| {
+                used_of(u as f64 * 1024., t as f64 * 1024.)
+            }),
+            short: m.total_kib.map_or_else(String::new, |n| {
+                format!("of {}", size(n as f64 * 1024., false))
             }),
         },
         Reading {
             label: "Disk /",
             value: m.disk.map_or_else(unknown, |n| format!("{n}%")),
-            extra: m.disk_total_kib.map_or_else(String::new, |n| {
+            // The server reports a whole percent and the size, so the used
+            // amount is derived from both.
+            extra: disk.map_or_else(String::new, |(pct, t)| {
+                let total = t as f64 * 1024.;
+                used_of(total * pct.min(100) as f64 / 100., total)
+            }),
+            short: m.disk_total_kib.map_or_else(String::new, |n| {
                 format!("of {}", size(n as f64 * 1024., false))
             }),
         },
@@ -121,6 +179,7 @@ fn readings(m: &Metrics) -> [Reading<'_>; 4] {
             label: m.interface.as_deref().unwrap_or("Network"),
             value: format!("↓ {}", rate(m.rx)),
             extra: format!("↑ {}", rate(m.tx)),
+            short: String::new(),
         },
     ]
 }
@@ -294,16 +353,15 @@ fn label(ui: &Ui, r: Rect, item: &Reading<'_>, index: usize) {
         FontId::monospace(if small { 11.5 } else { 13. }),
         ink,
     );
-    let extra = p.layout_no_wrap(
-        item.extra.clone(),
-        FontId::monospace(if small || index == 3 { 11. } else { 12. }),
-        muted(ui),
-    );
+    let font = FontId::monospace(if small || index == 3 { 11. } else { 12. });
     let room = r.width() - main.size().x;
+    let need = 5. + if index == 3 { 0. } else { name.size().x + 4. };
+    let mut extra = p.layout_no_wrap(item.extra.clone(), font.clone(), muted(ui));
+    if room < extra.size().x + need && !item.short.is_empty() {
+        extra = p.layout_no_wrap(item.short.clone(), font, muted(ui));
+    }
     let mut start = r.right() - main.size().x;
-    if !item.extra.is_empty()
-        && room >= extra.size().x + 5. + if index == 3 { 0. } else { name.size().x + 4. }
-    {
+    if !item.extra.is_empty() && room >= extra.size().x + need {
         p.galley(
             pos2(r.right() - extra.size().x, y - extra.size().y / 2.),
             extra.clone(),
@@ -589,9 +647,35 @@ mod tests {
         };
         let rows = readings(&sample);
         assert_eq!(rows[0].value, "—");
-        assert_eq!(rows[1].value, "3.0 GiB");
-        assert_eq!(rows[1].extra, "/ 8 GiB");
-        assert_eq!(rows[2].extra, "of 80 GiB");
+        assert_eq!(rows[1].value, "38%");
+        assert_eq!(rows[1].extra, "3 / 8 GiB");
+        assert_eq!(rows[1].short, "of 8 GiB");
+        assert_eq!(rows[2].value, "—");
+        assert_eq!(rows[2].extra, "");
+        assert_eq!(rows[2].short, "of 80 GiB");
         assert_eq!(rows[3].value, "↓ —");
+        let disk = Metrics {
+            disk: Some(71),
+            disk_total_kib: Some(935 * 1024 * 1024),
+            used_kib: Some(512 * 1024),
+            ..Default::default()
+        };
+        let rows = readings(&disk);
+        assert_eq!(rows[1].value, "512 MiB");
+        assert_eq!(rows[1].extra, "");
+        assert_eq!(rows[2].value, "71%");
+        assert_eq!(rows[2].extra, "664 / 935 GiB");
+    }
+
+    #[test]
+    fn used_and_total_share_a_unit_unless_magnitudes_differ() {
+        const GIB: f64 = 1024. * 1024. * 1024.;
+        assert_eq!(used_of(664. * GIB, 935. * GIB), "664 / 935 GiB");
+        assert_eq!(used_of(0.5 * GIB, 16. * GIB), "512 MiB / 16 GiB");
+        assert_eq!(used_of(7.8 * GIB, 15.6 * GIB), "7.8 / 15.6 GiB");
+        assert_eq!(used_of(1.5 * 1024. * GIB, 2. * 1024. * GIB), "1.5 / 2 TiB");
+        assert_eq!(used_of(0., 8. * GIB), "0 B / 8 GiB");
+        // A full or over-reported disk never shows more than the total.
+        assert_eq!(used_of(9. * GIB, 8. * GIB), "8 / 8 GiB");
     }
 }
