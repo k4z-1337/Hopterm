@@ -4,7 +4,6 @@
 #[cfg(windows)]
 use super::warn;
 use super::{Action, App, Dialog, Master, VaultLock, rule};
-#[cfg(windows)]
 use crate::style::check;
 use crate::{
     actions::CommandId,
