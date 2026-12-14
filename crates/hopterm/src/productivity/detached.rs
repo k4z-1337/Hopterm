@@ -60,11 +60,8 @@ fn render(ctx: &Context, tab: &mut Tab, blocked: bool, font: f32) -> Action {
     if action == Action::Return {
         return action;
     }
-    let bg = if ctx.style().visuals.dark_mode {
-        color(0x0c111a)
-    } else {
-        egui::Color32::WHITE
-    };
+    let bg =
+        hopterm_terminal::Scheme::current(ctx, ctx.style().visuals.dark_mode).background_color();
     CentralPanel::default()
         .frame(Frame::NONE.fill(bg).inner_margin(12))
         .show(ctx, |ui| {
