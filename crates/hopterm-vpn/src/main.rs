@@ -39,6 +39,10 @@ fn run() -> Result<(), String> {
         println!("{}", hopterm_vpn::CAPABILITIES);
         return Ok(());
     }
+    if action == "tools" {
+        println!("{}", hopterm_vpn::TOOLS);
+        return Ok(());
+    }
     if rustix::process::getuid().as_raw() != 0 || rustix::process::geteuid().as_raw() != 0 {
         return Err("Administrator approval is required".into());
     }

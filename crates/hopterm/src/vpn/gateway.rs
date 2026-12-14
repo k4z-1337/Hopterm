@@ -1,28 +1,23 @@
-//! A gateway check can suggest changes. Only a separate review can apply them.
+//! Reading the gateway check, choosing free ports and sending gateway
+//! requests over the pinned SSH session.
 use super::*;
-use crate::model::Secret;
 
 pub(super) struct Check {
-    pub server: Gateway,
-    pub resume: Option<Plan>,
-    os: String,
-    missing: Vec<&'static str>,
-    forwarding: bool,
-    admin: bool,
-    status: bool,
+    pub missing: Vec<&'static str>,
+    pub forwarding: bool,
+    /// Passwordless sudo for the setup scripts.
+    pub admin: bool,
+    /// Passwordless sudo for the helper's own commands.
+    pub status: bool,
     /// UDP ports from [`Ports::SEARCH`] that other programs hold on the gateway.
-    busy: Vec<u16>,
+    pub busy: Vec<u16>,
     /// The installed gateway helper accepts ports other than the default.
-    movable: bool,
-    /// Set up gateway would replace an older private helper with the
-    /// current one.
-    update: bool,
-    enable: bool,
+    pub movable: bool,
+    /// The private helper is older than the pinned one.
+    pub update: bool,
 }
 
 const UNEXPECTED: &str = "Unexpected gateway reply. Check the server and run Set up gateway again.";
-const RUNNING: &str = "Gateway already running. HopTerm cannot confirm that its session belongs to this computer. Choose Stop gateway, then Connect.";
-const SUDO: &str = "This server needs a sudo password for gateway actions. Select Use a server sudo password, enter it, then choose Prepare keys or Connect again.";
 /// Which of the chosen ports another program already holds on the gateway.
 pub(super) fn busy_message(busy: &[u16], ports: Ports) -> Option<String> {
     let Ports { wg, rp } = ports;
@@ -39,11 +34,11 @@ pub(super) fn busy_message(busy: &[u16], ports: Ports) -> Option<String> {
         ),
     })
 }
-const UPDATE_GATEWAY: &str =
-    "To keep it and let HopTerm pick free ports, update the gateway tools with Set up gateway.";
-const UPDATE_LOCAL: &str = "To keep it and let HopTerm pick free ports, update this computer's VPN tools. See Setup & recovery.";
-const FULL: &str = "No free pair of UDP ports from 51820 to 51899 on the gateway. Enter a WireGuard port outside that range, then try again.";
-fn active(bytes: &[u8]) -> bool {
+const UPDATE_GATEWAY: &str = "To keep it and let HopTerm pick free ports, update the gateway tools with Set up gateway in Advanced.";
+const UPDATE_LOCAL: &str =
+    "To keep it and let HopTerm pick free ports, choose Refresh Windows tools in Advanced.";
+const FULL: &str = "No free pair of UDP ports from 51820 to 51899 on the gateway. Enter a WireGuard port outside that range in Advanced, then try again.";
+pub(super) fn active(bytes: &[u8]) -> bool {
     matches!(bytes, b"error active\n" | b"error ACTIVE\n")
 }
 pub(super) fn failure(bytes: &[u8]) -> &'static str {
@@ -53,7 +48,7 @@ pub(super) fn failure(bytes: &[u8]) -> &'static str {
         }
         b"error systemd\n" => "This Linux gateway needs a running systemd service manager.",
         b"error active\n" | b"error ACTIVE\n" => {
-            "A VPN session is still active on the gateway. Choose Stop gateway, then Prepare keys again."
+            "A VPN session is still active on the gateway. Choose Connect to replace it, or Stop gateway only in Advanced."
         }
         b"error forwarding\n" | b"error FORWARD\n" => {
             "Could not check or enable IPv4 forwarding. Verify that this server allows packet forwarding."
@@ -145,7 +140,7 @@ fn platform(name: &str) -> Option<String> {
 }
 
 impl Check {
-    fn parse(server: Gateway, resume: Option<Plan>, bytes: &[u8]) -> Result<Self, String> {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         // 80 five-digit ports, their commas and the fixed fields.
         if bytes.len() > 600 {
             return Err(UNEXPECTED.into());
@@ -212,10 +207,8 @@ impl Check {
                 missing.push(tool)
             }
         }
+        platform(os).ok_or(UNEXPECTED)?;
         Ok(Self {
-            server,
-            resume,
-            os: platform(os).ok_or(UNEXPECTED)?,
             missing,
             forwarding: *forward == "1",
             admin: *admin == "1",
@@ -223,82 +216,55 @@ impl Check {
             busy,
             movable: *movable == "1",
             update: *update == "1",
-            enable: false,
         })
     }
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        admin: &mut Option<(Gateway, Secret)>,
-        consent: &mut bool,
-    ) -> bool {
-        ui.strong(format!(
-            "Set up {}   ·   {} x64",
-            self.server.account, self.os
-        ));
-        ui.monospace(format!("SSH  {}", self.server.key));
-        rule(ui);
-        if self.update {
-            ui.label("Update the HopTerm gateway helper so HopTerm can pick free VPN ports. A running VPN must be stopped first.");
-        }
-        if self.missing.is_empty() {
-            ui.label("Verify the installed HopTerm helper and network tools.");
-        } else {
-            ui.label(format!(
-                "Install missing tools on the server — {}",
-                self.missing.join(", ")
-            ));
-        }
-        ui.label("HopTerm installs its helper and Rosenpass in /usr/lib/hopterm/gateway. It leaves /usr/local and existing global tools alone. Setup uses sudo, signed package checksums, and APT for missing dependencies.");
-        if !self.forwarding {
-            if ui
-                .checkbox(
-                    &mut self.enable,
-                    "Enable server-wide IPv4 forwarding until reboot",
-                )
-                .changed()
-            {
-                *consent = false;
-            }
-            ui.weak("Required to route traffic. This affects all interfaces and stays on after disconnect. Only enable it on a server with appropriate firewall rules.");
-        }
-        ui.weak("Firewall rules are unchanged. Allow inbound UDP 51820 and 51821 from your PC and forwarding for the VPN subnet.");
-        if let Some(busy) = busy_message(&self.busy, Ports::DEFAULT) {
-            ui.colored_label(ui.visuals().warn_fg_color, busy);
-            ui.weak("Installing updates the gateway tools so Prepare keys can pick free ports and leave that program alone.");
-        }
-        if !self.admin && admin.is_none() {
-            *admin = Some((self.server.clone(), Secret::default()));
-        }
-        if let Some((_, pw)) = admin {
-            password_field(ui, pw);
-            if pw.is_empty() {
-                return false;
-            }
-        }
-        true
+    /// Install or update the gateway tools before connecting.
+    pub fn needs_install(&self) -> bool {
+        !self.missing.is_empty() || self.update
     }
 }
 
-fn password_field(ui: &mut Ui, pw: &mut Secret) {
-    ui.weak("Linux sudo password for this SSH account. Used only for gateway actions until you close this panel or change servers.");
+/// Keep the requested ports when they are free. Otherwise pick the first free
+/// pair, but only if both helpers can listen somewhere else. The note
+/// explains a move.
+pub(super) fn choose_ports(
+    check: &Check,
+    plan: Plan,
+    local_ports: bool,
+) -> Result<(Plan, Option<String>), String> {
+    let movable = check.movable && local_ports;
+    let update = if check.movable {
+        UPDATE_LOCAL
+    } else {
+        UPDATE_GATEWAY
+    };
+    if plan.ports.is_some() && !movable {
+        return Err(format!(
+            "HopTerm can only use UDP 51820 and 51821 until both VPN helpers are updated. Clear the WireGuard port in Advanced or update them. {update}"
+        ));
+    }
+    let Some(busy) = busy_message(&check.busy, plan.ports()) else {
+        return Ok((plan, None));
+    };
+    if !movable {
+        return Err(format!(
+            "{busy} Stop it or move it to another port, then try again. {update}"
+        ));
+    }
+    let ports = Ports::first_free(&check.busy).ok_or_else(|| format!("{busy} {FULL}"))?;
+    let note = format!(
+        "{busy} HopTerm uses WireGuard {} and Rosenpass {} instead and leaves the other program alone.",
+        ports.wg, ports.rp
+    );
+    Ok((plan.with_ports(ports), Some(note)))
+}
+
+pub(super) fn password_field(ui: &mut Ui, pw: &mut crate::model::Secret) {
     crate::backup::secret_field(ui, pw, "Server sudo password", false);
+    ui.weak("Used only for VPN setup on this server until you close this panel.");
 }
 
 impl Panel {
-    pub(super) fn auth_field(&mut self, ui: &mut Ui, g: &Gateway) {
-        let mut enabled = self.admin.is_some();
-        if ui
-            .checkbox(&mut enabled, "Use a server sudo password")
-            .changed()
-        {
-            self.admin = enabled.then(|| (g.clone(), Secret::default()));
-        }
-        if let Some((_, pw)) = &mut self.admin {
-            password_field(ui, pw);
-        }
-    }
-
     pub(super) fn remote(
         &self,
         app: &App,
@@ -309,13 +275,7 @@ impl Panel {
         let sudo = match &self.admin {
             _ if matches!(action, VpnAction::CheckGateway) => None,
             Some((bound, password)) if bound == g && !password.is_empty() => Some(password.clone()),
-            Some(_) => {
-                return Err(
-                    "Enter the sudo password for this server or uncheck the password option."
-                        .into(),
-                );
-            }
-            None => None,
+            _ => None,
         };
         let (reply, rx) = mpsc::sync_channel(1);
         tab.send(Command::Vpn(Box::new(VpnRequest {
@@ -325,236 +285,26 @@ impl Panel {
         })));
         Ok(rx)
     }
-
-    pub(super) fn check_gateway(&mut self, app: &App, g: &Gateway, plan: Option<Plan>) {
-        self.port_note.clear();
-        match self.remote(app, g, VpnAction::CheckGateway) {
-            Ok(rx) => self.begin(Waiting::Check(g.clone(), plan), rx),
-            Err(e) => self.error = e,
-        }
-    }
-    pub(super) fn checked(
-        &mut self,
-        app: &App,
-        g: Gateway,
-        plan: Option<Plan>,
-        bytes: Vec<u8>,
-    ) -> Result<(), String> {
-        g.current(app)?;
-        if active(&bytes) {
-            // The 1.6.2 helper's status never names the paired client, and its
-            // session record is root-only, so a running session can't be
-            // matched to this computer. Offer an explicit stop instead.
-            self.offer_stop = Some(g);
-            return Err(if self.quick.is_some() {
-                RUNNING
-            } else {
-                failure(&bytes)
-            }
-            .into());
-        }
-        // Keep manually provisioned servers on other distributions usable.
-        if bytes == b"error platform\n"
-            && let Some(plan) = plan
-        {
-            self.begin(Waiting::LocalKeys(g, plan), local(VpnAction::Identity));
-            return Ok(());
-        }
-        let mut check = Check::parse(g, plan, &bytes)?;
-        // Starting would fail at a WireGuard or Rosenpass listen port and could
-        // leave a half-configured session. Setup alone stays available.
-        if let Some(plan) = check.resume.take() {
-            check.resume = Some(self.choose_ports(&check, plan)?);
-        }
-        let busy = busy_message(&check.busy, Ports::DEFAULT);
-        let authenticated = self
-            .admin
+    /// A non-empty sudo password is set for this gateway.
+    pub(super) fn has_password(&self, g: &Gateway) -> bool {
+        self.admin
             .as_ref()
-            .is_some_and(|(bound, pw)| bound == &check.server && !pw.is_empty());
-        // Set up gateway offers a helper update. Prepare keys and Connect
-        // only need it when the default ports are taken.
-        if check.missing.is_empty()
-            && check.forwarding
-            && (check.status || authenticated || check.resume.is_some() && check.admin)
-            && (check.resume.is_some() || !check.update)
-        {
-            if let Some(plan) = check.resume {
-                self.begin(
-                    Waiting::LocalKeys(check.server, plan),
-                    local(VpnAction::Identity),
-                );
-            } else {
-                self.note = match busy {
-                    Some(busy) if check.movable => format!(
-                        "Gateway tools and forwarding are available. {busy} Prepare keys will pick free ports and leave it alone."
-                    ),
-                    Some(busy) => format!(
-                        "Gateway tools and forwarding are available. {busy} {UPDATE_GATEWAY}"
-                    ),
-                    None => "Gateway tools and forwarding are available. Choose Prepare keys to continue.".into(),
-                };
-            }
-        } else if check.missing.is_empty()
-            && check.forwarding
-            && check.resume.is_some()
-            && !check.admin
-            && !check.status
-            && !authenticated
-        {
-            // Everything is installed. Only passwordless sudo is unavailable,
-            // so reinstalling would not help.
-            return Err(SUDO.into());
-        } else {
-            self.review = Some(Review::Gateway(check));
-        }
-        Ok(())
-    }
-
-    /// Keep the requested ports when they are free. Otherwise pick the first
-    /// free pair, but only if both helpers can listen somewhere else.
-    fn choose_ports(&mut self, check: &Check, plan: Plan) -> Result<Plan, String> {
-        let movable = check.movable && self.local_ports;
-        let update = if check.movable {
-            UPDATE_LOCAL
-        } else {
-            UPDATE_GATEWAY
-        };
-        if plan.ports.is_some() && !movable {
-            return Err(format!(
-                "HopTerm can only use UDP 51820 and 51821 until both VPN helpers are updated. Clear the WireGuard port or update them. {update}"
-            ));
-        }
-        let Some(busy) = busy_message(&check.busy, plan.ports()) else {
-            return Ok(plan);
-        };
-        if !movable {
-            return Err(format!(
-                "{busy} Stop it or move it to another port, then try again. {update}"
-            ));
-        }
-        let ports = Ports::first_free(&check.busy).ok_or_else(|| format!("{busy} {FULL}"))?;
-        self.port_note = format!(
-            "{busy} HopTerm chose WireGuard {} and Rosenpass {} instead and leaves the other program alone. Allow inbound UDP {} and {} in the server and cloud firewall.",
-            ports.wg, ports.rp, ports.wg, ports.rp
-        );
-        Ok(plan.with_ports(ports))
-    }
-
-    pub(super) fn install(&mut self, app: &App, check: Check) -> Result<(), String> {
-        check.server.current(app)?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let result = if cfg!(test) {
-                Err("Gateway downloads are disabled in UI tests.")
-            } else {
-                crate::updates::gateway_package_hash()
-            };
-            let _=tx.send(result.map(String::into_bytes).map_err(|_| "Could not verify the signed Linux package on GitHub. No setup command was sent. Check your connection and try again.".to_owned()));
-        });
-        self.begin(Waiting::VerifyGateway(check), rx);
-        Ok(())
-    }
-
-    pub(super) fn send_install(
-        &mut self,
-        app: &App,
-        check: Check,
-        bytes: Vec<u8>,
-    ) -> Result<(), String> {
-        let package_sha256 = String::from_utf8(bytes).map_err(|_| UNEXPECTED)?;
-        let rx = self.remote(
-            app,
-            &check.server,
-            VpnAction::InstallGateway {
-                package_sha256,
-                forward: check.enable,
-            },
-        )?;
-        self.begin(Waiting::Provision(check), rx);
-        Ok(())
-    }
-
-    pub(super) fn installed(
-        &mut self,
-        app: &App,
-        check: Check,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        check.server.current(app)?;
-        if bytes != b"installed\n" {
-            return Err(failure(bytes).into());
-        }
-        if !check.enable && !check.forwarding {
-            self.note = "Gateway tools installed. Forwarding is off. Run Set up gateway to enable it before connecting.".into();
-        } else if let Some(plan) = check.resume {
-            self.begin(
-                Waiting::LocalKeys(check.server, plan),
-                local(VpnAction::Identity),
-            );
-        } else {
-            self.note = "Gateway verified. Choose Prepare keys, then review both fingerprints to start the VPN.".into();
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-impl Panel {
-    pub(crate) fn simulate_gateway_check(&mut self, app: &App, bytes: &[u8]) {
-        // A check reply arrives only after the previous wait ended. Drop any
-        // pending local request so its timing cannot hide the next review.
-        self.waiting = None;
-        let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
-        self.checked(app, g, None, bytes.to_vec()).unwrap();
-    }
-    /// Run a Prepare (or Connect, if one is pending) preflight reply.
-    pub(crate) fn simulate_prepare_check(&mut self, app: &App, bytes: &[u8]) -> Result<(), String> {
-        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
-        self.simulate_plan_check(app, plan, bytes)
-    }
-    pub(crate) fn simulate_plan_check(
-        &mut self,
-        app: &App,
-        plan: Plan,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
-        self.waiting = None;
-        self.port_note.clear();
-        let result = self.checked(app, g, Some(plan), bytes.to_vec());
-        if let Err(e) = &result {
-            self.error = e.clone();
-        }
-        result
+            .is_some_and(|(bound, pw)| bound == g && !pw.is_empty())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn server() -> Gateway {
-        Gateway {
-            tab: 42,
-            account: "u@example.test".into(),
-            key: "example".into(),
-            host: "example.test".into(),
-        }
-    }
     #[test]
     fn gateway_review_keeps_forwarding_off_until_selected() {
-        let check = Check::parse(
-            server(),
-            None,
-            b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0 0\n",
-        )
-        .unwrap();
-        assert!(!check.enable && !check.forwarding && check.admin);
+        let check = Check::parse(b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0 0\n").unwrap();
+        assert!(!check.forwarding && check.admin && check.needs_install());
         assert_eq!(
             check.missing,
             ["HopTerm helper", "WireGuard tools", "Rosenpass"]
         );
-        let debian =
-            Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 - 1 0\n").unwrap();
+        let debian = Check::parse(b"ready debian-13 1 1 1 1 1 1 0 1 - 1 0\n").unwrap();
         assert!(debian.missing.is_empty() && debian.forwarding && debian.status && !debian.admin);
     }
 
@@ -566,7 +316,7 @@ mod tests {
             ("51821,51820,51899 1", vec![51821, 51820, 51899]),
         ] {
             let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {field} 0\n");
-            let check = Check::parse(server(), None, line.as_bytes()).unwrap();
+            let check = Check::parse(line.as_bytes()).unwrap();
             assert_eq!(check.busy, busy);
             assert_eq!(check.movable, field.ends_with('1'));
         }
@@ -575,13 +325,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1 0\n");
-        assert_eq!(
-            Check::parse(server(), None, line.as_bytes())
-                .unwrap()
-                .busy
-                .len(),
-            80
-        );
+        assert_eq!(Check::parse(line.as_bytes()).unwrap().busy.len(), 80);
         let d = Ports::DEFAULT;
         assert_eq!(busy_message(&[], d), None);
         assert_eq!(busy_message(&[51830], d), None);
@@ -610,30 +354,65 @@ mod tests {
 
     #[test]
     fn an_older_private_helper_is_offered_as_an_update() {
-        let old = Check::parse(
-            server(),
-            None,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 1\n",
-        )
-        .unwrap();
+        let old = Check::parse(b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 1\n").unwrap();
         assert!(old.update && !old.movable && old.missing.is_empty());
-        let new = Check::parse(
-            server(),
-            None,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n",
-        )
-        .unwrap();
+        let new = Check::parse(b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n").unwrap();
         assert!(!new.update && new.movable);
+    }
+
+    #[test]
+    fn busy_ports_move_only_when_both_helpers_can_listen_elsewhere() {
+        let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        let check = |line: &str| Check::parse(line.as_bytes()).unwrap();
+        // Free default ports stay, without a note.
+        let free = check("ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n");
+        assert_eq!(
+            choose_ports(&free, plan.clone(), true).unwrap(),
+            (plan.clone(), None)
+        );
+        // Both helpers updated: the next free pair, with a note.
+        let busy = check("ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51822 1 0\n");
+        let (moved, note) = choose_ports(&busy, plan.clone(), true).unwrap();
+        assert_eq!(moved.ports(), Ports::new(51823).unwrap());
+        assert!(
+            note.unwrap()
+                .contains("WireGuard 51823 and Rosenpass 51824")
+        );
+        // An old helper on either side refuses instead of moving.
+        let e = choose_ports(&busy, plan.clone(), false).unwrap_err();
+        assert!(e.contains("Refresh Windows tools"));
+        let old = check("ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 0\n");
+        assert!(
+            choose_ports(&old, plan.clone(), true)
+                .unwrap_err()
+                .contains("Set up gateway")
+        );
+        let custom = plan.clone().with_ports(Ports::new(40000).unwrap());
+        assert!(
+            choose_ports(&old, custom.clone(), true)
+                .unwrap_err()
+                .starts_with("HopTerm can only use")
+        );
+        assert_eq!(choose_ports(&busy, custom.clone(), true).unwrap().0, custom);
+        let all = Ports::SEARCH
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let full = check(&format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1 0\n"));
+        assert!(
+            choose_ports(&full, plan, true)
+                .unwrap_err()
+                .contains("No free pair")
+        );
     }
 
     #[test]
     fn an_active_gateway_session_points_to_stop_gateway() {
         for bytes in [&b"error active\n"[..], b"error ACTIVE\n"] {
             assert!(active(bytes));
-            assert!(failure(bytes).contains("Choose Stop gateway"));
+            assert!(failure(bytes).contains("Stop gateway only"));
         }
         assert!(!active(b"error active"));
-        assert!(RUNNING.contains("Stop gateway, then Connect"));
     }
 
     #[test]
@@ -662,9 +441,7 @@ mod tests {
             "arbitrary server error\n",
         ] {
             assert_eq!(
-                Check::parse(server(), None, value.as_bytes())
-                    .err()
-                    .as_deref(),
+                Check::parse(value.as_bytes()).err().as_deref(),
                 Some(UNEXPECTED)
             );
         }

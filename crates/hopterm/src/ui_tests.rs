@@ -1423,35 +1423,48 @@ fn download_pause_review_and_local_preference_at_minimum_size() {
 }
 
 #[test]
-fn vpn_control_requires_pretrusted_ssh_and_rejects_a_reconnected_session() {
+fn vpn_panel_is_one_connect_button_with_advanced_options_apart() {
     let mut h = Harness::new();
     h.dimensions = [860., 560.];
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Disconnect…");
-    assert!(!h.visible.iter().any(|(name, _)| name == "Prepare keys…"));
+    h.button("Open an SSH tab to your Linux server first.");
+    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
     h.activate("Done");
-    let tab = &mut h.app.tabs[0];
-    let fingerprint = format!("SHA256:{}", "A".repeat(43));
-    tab.key = Some(fingerprint.clone());
-    tab.pinned_at_connect = true;
-    h.app.work.trust.insert(
-        tab.profile.as_ref().unwrap().address.endpoint(),
-        fingerprint,
-    );
+    let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
-    h.activate("Full tunnel");
-    h.button("Disconnect…");
-    h.activate("Stop gateway…");
-    h.activate("I reviewed and approve this change");
-    h.app.tabs[0].id = 44;
-    h.activate("Stop gateway");
-    h.button("SSH session changed. Choose the gateway and review again.");
-    h.activate("Back");
-    h.activate("Disconnect…");
-    h.activate("Disconnect");
-    h.button("I reviewed and approve this change");
-    h.activate("Back");
+    h.button("Connect");
+    h.button("DNS 1.1.1.1 (default)");
+    h.button("Full tunnel");
+    // No reviews or approval checkboxes on the Connect path.
+    for hidden in [
+        "I reviewed and approve this change",
+        "Prepare keys…",
+        "Stop gateway only",
+        "Remove HopTerm firewall rules from gateway",
+    ] {
+        assert!(
+            !h.visible.iter().any(|(name, _)| name == hidden),
+            "{hidden}"
+        );
+    }
+    h.activate("Change");
+    h.button("Empty uses the default.");
+    h.activate("Advanced");
+    for control in [
+        "Set up gateway",
+        "Gateway status",
+        "Stop gateway only",
+        "Remove HopTerm firewall rules from gateway",
+        "Local status",
+        "Disconnect this PC only",
+        "Selected networks",
+        "Use a server sudo password",
+    ] {
+        h.button(control);
+    }
+    h.button("Fingerprints appear here after the first Connect.");
+    h.activate("Simple");
+    h.button("Connect");
     h.activate("Done");
     assert!(h.app.dialog.is_none());
 }
@@ -1463,6 +1476,7 @@ fn trusted_vpn_harness() -> Harness {
     let fingerprint = format!("SHA256:{}", "A".repeat(43));
     tab.key = Some(fingerprint.clone());
     tab.pinned_at_connect = true;
+    tab.profile.as_mut().unwrap().address.host = "203.0.113.7".into();
     h.app.work.trust.insert(
         tab.profile.as_ref().unwrap().address.endpoint(),
         fingerprint,
@@ -1477,316 +1491,401 @@ fn take_vpn(h: &mut Harness) -> Box<crate::vpn::Panel> {
     panel
 }
 
+const READY: &[u8] = b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n";
+const PREPARED: &[u8] = b"prepared ufw=added apparmor=added other=none forwarding=on\n";
+
+/// Drive Connect from the gateway check up to a started tunnel.
+fn connect_until_started(panel: &mut crate::vpn::Panel, app: &App, check: &[u8], peer: u8) {
+    panel.test_connect(app, false);
+    assert_eq!(panel.test_stage(), Some("Check"));
+    panel.test_reply(app, Ok(check));
+    assert_eq!(panel.test_stage(), Some("Prepare"));
+    panel.test_reply(app, Ok(PREPARED));
+    assert_eq!(panel.test_stage(), Some("LocalIdentity"));
+    panel.test_reply(app, Ok(&crate::vpn::Panel::test_identity(1)));
+    assert_eq!(panel.test_stage(), Some("RemoteIdentity"));
+    panel.test_reply(app, Ok(&crate::vpn::Panel::test_identity(peer)));
+    if panel.test_asks_new_key() {
+        return;
+    }
+    assert_eq!(panel.test_stage(), Some("GatewayStart"));
+    panel.test_reply(app, Ok(b"started\n"));
+    assert_eq!(panel.test_stage(), Some("ClientStart"));
+    panel.test_reply(app, Ok(b"started\n"));
+}
+
 #[test]
-fn saved_vpn_pairing_offers_connect_and_skips_review_only_when_unchanged() {
+fn vpn_connect_installs_prepares_pairs_and_verifies_in_one_go() {
     let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
-    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
-    let mut panel = take_vpn(&mut h);
-    panel.simulate_saved_pairing(&h.app);
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    // The saved settings are restored, so Connect is offered right away.
     h.button("Connect");
-    h.button("Forget pairing");
     let mut panel = take_vpn(&mut h);
-    panel.simulate_connect_keys(&h.app, 2).unwrap();
-    assert!(panel.starting_gateway() && !panel.reviewing_pair());
-    panel.simulate_connect_keys(&h.app, 3).unwrap();
-    assert!(panel.reviewing_pair());
-    assert!(panel.messages().1.contains("gateway VPN key"));
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.activate("Back");
-    // Different settings fall back to Prepare keys only.
-    h.activate("Selected networks");
-    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
-    h.activate("Full tunnel");
-    h.activate("Forget pairing");
-    h.button("Prepare keys…");
-    assert!(!h.visible.iter().any(|(name, _)| name == "Connect"));
-    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 0);
-    h.activate("Done");
-}
-
-#[test]
-fn failed_vpn_starts_offer_stop_gateway_and_success_saves_the_pairing() {
-    let mut h = trusted_vpn_harness();
-    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
-    let mut panel = take_vpn(&mut h);
-    panel.simulate_start_reply(
-        &h.app,
-        false,
-        Err("Gateway action failed: Disconnect the existing VPN first.".into()),
+    let app = &h.app;
+    panel.test_connect(app, false);
+    assert_eq!(panel.test_stage(), Some("Check"));
+    // Missing tools on the server: verify the signed package, install, prepare.
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0 0\n"));
+    assert_eq!(panel.test_stage(), Some("Package"));
+    panel.test_reply(app, Ok("a".repeat(64).as_bytes()));
+    assert_eq!(panel.test_stage(), Some("Install"));
+    panel.test_reply(app, Ok(b"installed\n"));
+    assert_eq!(panel.test_stage(), Some("Prepare"));
+    panel.test_reply(
+        app,
+        Ok(b"prepared ufw=added apparmor=added other=none forwarding=enabled\n"),
     );
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.button("Stop this gateway…");
-    let panel = take_vpn(&mut h);
-    let (error, note) = panel.messages();
-    assert!(error.contains("Disconnect the existing VPN first"));
-    assert!(note.contains("Choose Stop gateway first"));
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.activate("Stop this gateway…");
-    h.button("Stop gateway");
-    h.activate("Back");
-    // The local start failed after the gateway started.
-    let mut panel = take_vpn(&mut h);
-    panel.simulate_start_reply(&h.app, true, Err("Approval cancelled".into()));
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.button("Stop this gateway…");
-    let mut panel = take_vpn(&mut h);
-    assert!(panel.messages().1.contains("gateway is still running"));
-    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 0);
-    panel.simulate_start_reply(&h.app, true, Ok(b"started\n".to_vec()));
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.button("Prepare keys…");
-    let panel = take_vpn(&mut h);
-    assert!(!panel.offers_stop());
-    assert!(panel.messages().1.contains("Next time choose Connect"));
-    assert_eq!(crate::vpn::Panel::pairings_on_disk(&h.app), 1);
-}
-
-#[test]
-fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
-    let mut h = trusted_vpn_harness();
-    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
-    let mut panel = take_vpn(&mut h);
-    // Installed and forwarding, but sudo needs a password: no install review.
-    let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 0 0\n")
-        .unwrap_err();
-    assert!(error.contains("Use a server sudo password") && !panel.reviewing_pair());
-    h.app.dialog = Some(Dialog::Vpn(panel));
+    panel.test_reply(app, Ok(&crate::vpn::Panel::test_identity(1)));
+    panel.test_reply(app, Ok(&crate::vpn::Panel::test_identity(2)));
+    panel.test_reply(app, Ok(b"started\n"));
+    assert!(crate::vpn::Panel::test_pairings_on_disk(app).is_empty());
+    panel.test_reply(app, Ok(b"started\n"));
+    // Both sides started: the pairing is saved and traffic is checked.
+    assert_eq!(
+        crate::vpn::Panel::test_pairings_on_disk(app),
+        [crate::vpn::Panel::test_fingerprint(2)]
+    );
+    assert_eq!(panel.test_stage(), Some("Verify"));
+    panel.test_reply(app, Ok(b"ok"));
+    assert!(crate::vpn::Panel::test_connected() && !panel.test_busy());
+    let (error, note) = panel.test_messages();
+    assert!(error.is_empty(), "{error}");
     assert!(
-        !h.visible
-            .iter()
-            .any(|(name, _)| name == "Install on gateway")
+        note.starts_with("Gateway prepared: Opened UDP 51820-51821"),
+        "{note}"
     );
-    let mut panel = take_vpn(&mut h);
-    let error = panel
-        .simulate_prepare_check(&h.app, b"error active\n")
-        .unwrap_err();
-    assert!(error.starts_with("A VPN session is still active on the gateway."));
-    assert!(panel.offers_stop());
-    // Connect can't prove a running session belongs to this computer.
-    panel.simulate_saved_pairing(&h.app);
-    panel.simulate_connect_pending(&h.app);
-    let error = panel
-        .simulate_prepare_check(&h.app, b"error active\n")
-        .unwrap_err();
-    assert!(error.starts_with("Gateway already running."));
-    assert!(error.ends_with("Choose Stop gateway, then Connect."));
+    assert!(note.contains("turned on IPv4 forwarding"));
     h.app.dialog = Some(Dialog::Vpn(panel));
-    h.activate("Stop this gateway…");
-    h.button("Stop gateway");
-    h.activate("Back");
+    h.button("Disconnect");
+    h.button(
+        "Not connected"
+            .replace("Not connected", "Full tunnel")
+            .as_str(),
+    );
+    assert!(
+        h.visible
+            .iter()
+            .any(|(t, _)| t.starts_with("Connected · handshake verified"))
+    );
+    // One click disconnects this PC, then the server side.
+    let mut panel = take_vpn(&mut h);
+    panel.test_disconnect(&h.app);
+    assert_eq!(panel.test_stage(), Some("DisconnectClient"));
+    panel.test_reply(&h.app, Ok(b"stopped\n"));
+    assert_eq!(panel.test_stage(), Some("DisconnectGateway"));
+    panel.test_reply(&h.app, Ok(b"stopped\n"));
+    assert!(!crate::vpn::Panel::test_connected() && !panel.test_busy());
+    assert!(panel.test_messages().1.contains("server side stopped"));
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Connect");
     h.activate("Done");
 }
 
 #[test]
-fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
-    use hopterm_vpn::{Plan, Ports};
+fn vpn_connect_replaces_leftovers_and_asks_for_sudo_only_when_needed() {
     let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
+    h.button("Connect");
     let mut panel = take_vpn(&mut h);
-    // A 1.6.2 gateway helper can only listen on 51820: refuse before any keys.
-    let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 0\n")
-        .unwrap_err();
-    assert!(error.starts_with("UDP port 51820 on the gateway is already used by another program"));
-    assert!(error.contains("existing WireGuard interface") && error.contains("Set up gateway"));
-    assert!(!panel.reviewing_pair() && !panel.offers_stop() && panel.pending_ports().is_none());
-    // Busy ports refuse even before missing tools would offer setup.
-    let error = panel
-        .simulate_prepare_check(
-            &h.app,
-            b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 51821,51820 0 0\n",
-        )
-        .unwrap_err();
-    assert!(error.starts_with("UDP ports 51820 and 51821 on the gateway"));
-    // Both helpers updated: pick the next free pair and leave 51820 alone.
-    panel
-        .simulate_prepare_check(
-            &h.app,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51822 1 0\n",
-        )
-        .unwrap();
-    let (ports, note) = panel.pending_ports().unwrap();
-    assert_eq!(ports, Ports::new(51823).unwrap());
-    assert!(note.contains("chose WireGuard 51823 and Rosenpass 51824"));
-    assert!(note.contains("leaves the other program alone"));
-    // An old helper on this computer still limits the choice to 51820.
-    panel.simulate_local_ports(false);
-    let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n")
-        .unwrap_err();
-    assert!(error.contains("this computer's VPN tools"));
-    let moved = Plan::client("203.0.113.7", None, "1.1.1.1")
-        .unwrap()
-        .with_ports(Ports::new(40000).unwrap());
-    let error = panel
-        .simulate_plan_check(
-            &h.app,
-            moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n",
-        )
-        .unwrap_err();
-    assert!(error.starts_with("HopTerm can only use UDP 51820 and 51821"));
-    panel.simulate_local_ports(true);
-    let error = panel
-        .simulate_plan_check(
-            &h.app,
-            moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0\n",
-        )
-        .unwrap_err();
-    assert!(error.contains("Set up gateway"));
-    // Free requested ports are kept as they are, without a note.
-    panel
-        .simulate_plan_check(
-            &h.app,
-            moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n",
-        )
-        .unwrap();
-    assert_eq!(panel.pending_ports().unwrap(), (moved.ports(), ""));
-    // A saved port that is now busy moves, so Connect shows the review.
-    let saved = Plan::client("203.0.113.7", None, "1.1.1.1")
-        .unwrap()
-        .with_ports(Ports::new(51830).unwrap());
-    panel
-        .simulate_plan_check(
-            &h.app,
-            saved,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51831 1 0\n",
-        )
-        .unwrap();
-    assert_eq!(panel.pending_ports().unwrap().0, Ports::DEFAULT);
-    let all = Ports::SEARCH
-        .map(|p| p.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let error = panel
-        .simulate_prepare_check(
-            &h.app,
-            format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1 0\n").as_bytes(),
-        )
-        .unwrap_err();
-    assert!(error.starts_with("UDP ports 51820 and 51821") && error.contains("No free pair"));
-    // Set up gateway still runs and explains the choice.
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 0\n");
-    let (_, note) = panel.messages();
-    assert!(note.starts_with("Gateway tools and forwarding are available. UDP port 51820"));
-    assert!(note.ends_with("update the gateway tools with Set up gateway."));
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n");
+    let app = &h.app;
+    // A session left from an earlier attempt is stopped once, then rechecked.
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"error active\n"));
+    assert_eq!(panel.test_stage(), Some("Leftover"));
+    panel.test_reply(app, Ok(b"stopped\n"));
+    assert_eq!(panel.test_stage(), Some("Check"));
+    panel.test_reply(app, Ok(b"error active\n"));
+    assert!(!panel.test_busy());
     assert!(
         panel
-            .messages()
-            .1
-            .ends_with("Prepare keys will pick free ports and leave it alone.")
+            .test_messages()
+            .0
+            .starts_with("A VPN session is still active")
     );
-    // An older private helper: Set up gateway offers the update, Prepare
-    // keys keeps working while the default ports are free.
-    panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 1\n")
-        .unwrap();
-    assert_eq!(panel.pending_ports().unwrap().0, Ports::DEFAULT);
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 1\n");
+    // Stopping a leftover without passwordless sudo asks for the password.
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"error active\n"));
+    panel.test_reply(
+        app,
+        Err("Gateway action failed. Choose Set up gateway to check the Linux tools and sudo access."),
+    );
+    assert!(panel.test_asks_password());
+    panel.test_password(app, "pw");
+    panel.test_reply(app, Ok(b"error active\n"));
+    assert_eq!(panel.test_stage(), Some("Leftover"));
+    *panel = crate::vpn::Panel::open(app);
+    // Set up gateway never stops a running session.
+    panel.test_connect(app, true);
+    panel.test_reply(app, Ok(b"error active\n"));
+    assert!(!panel.test_busy() && panel.test_messages().0.contains("still active"));
+    // No passwordless sudo: ask inline, then continue from the check.
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 1 0\n"));
+    assert!(panel.test_asks_password() && panel.test_stage().is_none());
     h.app.dialog = Some(Dialog::Vpn(panel));
-    h.button("Install on gateway");
-    assert!(
-        h.visible
-            .iter()
-            .any(|(text, _)| text.starts_with("Update the HopTerm gateway helper"))
-    );
-    h.activate("Back");
+    h.button("This server needs your sudo password to set up the VPN.");
+    h.button("Continue");
     let mut panel = take_vpn(&mut h);
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 51820 0 0\n");
-    h.app.dialog = Some(Dialog::Vpn(panel));
-    h.button("Install on gateway");
-    assert!(
-        h.visible
-            .iter()
-            .any(|(text, _)| text.starts_with("UDP port 51820 on the gateway"))
+    let app = &h.app;
+    panel.test_password(app, "pw");
+    assert_eq!(panel.test_stage(), Some("Check"));
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 1 0\n"));
+    assert_eq!(panel.test_stage(), Some("Prepare"));
+    // A wrong password asks again instead of ending Connect.
+    panel.test_reply(
+        app,
+        Err("Gateway administrator approval failed. Check your sudo access and password."),
     );
-    h.activate("Back");
-    h.activate("Done");
+    assert!(panel.test_asks_password());
+    assert!(
+        panel
+            .test_messages()
+            .0
+            .contains("did not accept that sudo password")
+    );
+    // sudo limited to the HopTerm helper: skip the firewall step, warn once.
+    let mut panel = crate::vpn::Panel::open(app);
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 1 1 1 1 1 1 0 1 - 1 0\n"));
+    assert_eq!(panel.test_stage(), Some("LocalIdentity"));
+    // An unreadable gateway reply ends Connect with a fixed message.
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"\x1b[2Jarbitrary\n"));
+    assert!(!panel.test_busy());
+    assert!(
+        panel
+            .test_messages()
+            .0
+            .starts_with("Unexpected gateway reply")
+    );
 }
 
 #[test]
-fn vpn_port_field_shows_the_rosenpass_port_and_refuses_bad_values() {
+fn vpn_failed_handshakes_and_starts_roll_back_both_sides() {
     let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Prepare keys…");
+    h.button("Connect");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    connect_until_started(&mut panel, app, READY, 2);
+    assert_eq!(panel.test_stage(), Some("Verify"));
+    panel.test_reply(app, Err("No traffic through the tunnel."));
+    assert_eq!(panel.test_stage(), Some("LocalStatus"));
+    panel.test_reply(app, Ok(b"Waiting for handshake\n"));
+    assert_eq!(panel.test_stage(), Some("UndoClient"));
+    panel.test_reply(app, Ok(b"stopped\n"));
+    assert_eq!(panel.test_stage(), Some("UndoGateway"));
+    panel.test_reply(app, Ok(b"stopped\n"));
+    assert!(!panel.test_busy() && !crate::vpn::Panel::test_connected());
+    let error = panel.test_messages().0.to_owned();
     assert!(
-        h.visible
-            .iter()
-            .any(|(t, _)| t.starts_with("Rosenpass uses the next port. Auto"))
+        error.starts_with("No reply on UDP 51820-51821 from the gateway."),
+        "{error}"
     );
-    let Some(Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
-        panic!("expected VPN panel")
-    };
-    panel.simulate_port("51830");
-    h.button("Rosenpass 51831   ·   UDP on the gateway");
-    let Some(Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
-        panic!("expected VPN panel")
-    };
-    panel.simulate_port("80");
-    h.button("Rosenpass uses the next port.");
-    assert!(!h.visible.iter().any(|(t, _)| t.starts_with("Rosenpass 81")));
-    h.activate("Done");
+    assert!(error.contains("OVH Network Firewall"));
+    assert!(error.ends_with("so the next Connect starts fresh."));
+    // A handshake without traffic names the forwarding problem instead.
+    connect_until_started(&mut panel, app, READY, 2);
+    panel.test_reply(app, Err("No traffic through the tunnel."));
+    panel.test_reply(app, Ok(b"Connected\n"));
+    panel.test_reply(app, Ok(b"stopped\n"));
+    panel.test_reply(app, Err("SSH closed"));
+    let error = panel.test_messages().0;
+    assert!(error.starts_with("The tunnel is up, but traffic does not pass"));
+    assert!(error.contains("could not undo every step"));
+    // Another product's kill switch outranks HopTerm: one plain sentence.
+    connect_until_started(&mut panel, app, READY, 2);
+    let mut panel2 = crate::vpn::Panel::open(app);
+    panel2.test_connect(app, false);
+    panel2.test_reply(app, Ok(READY));
+    panel2.test_reply(app, Ok(PREPARED));
+    panel2.test_reply(app, Ok(&crate::vpn::Panel::test_identity(1)));
+    panel2.test_reply(app, Ok(&crate::vpn::Panel::test_identity(2)));
+    panel2.test_reply(app, Ok(b"started\n"));
+    panel2.test_reply(
+        app,
+        Err("VPN setup stopped. The kill switch may still be active. Choose Disconnect before retrying. Reason: Another VPN or firewall has 3 rule(s) with a higher priority than the HopTerm kill switch that could let traffic bypass it. Disconnect or quit the other product, then retry."),
+    );
+    assert_eq!(panel2.test_stage(), Some("UndoClient"));
+    panel2.test_reply(app, Ok(b"stopped\n"));
+    panel2.test_reply(app, Ok(b"stopped\n"));
+    assert!(
+        panel2
+            .test_messages()
+            .0
+            .starts_with("Another VPN or firewall (such as Mullvad)")
+    );
+    // A gateway start failure stops only the gateway.
+    panel2.test_connect(app, false);
+    panel2.test_reply(app, Ok(READY));
+    panel2.test_reply(app, Ok(PREPARED));
+    panel2.test_reply(app, Ok(&crate::vpn::Panel::test_identity(1)));
+    panel2.test_reply(app, Ok(&crate::vpn::Panel::test_identity(2)));
+    panel2.test_reply(
+        app,
+        Err("Gateway action failed: Could not configure the WireGuard peer."),
+    );
+    assert_eq!(panel2.test_stage(), Some("UndoGateway"));
+    panel2.test_reply(app, Ok(b"stopped\n"));
+    assert!(panel2.test_messages().0.contains("WireGuard peer"));
+}
+
+#[test]
+fn vpn_selected_networks_poll_the_gateway_and_dns_override_reaches_the_plan() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Connect");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    panel.test_set_dns(app, "9.9.9.9");
+    panel.test_connect(app, false);
+    assert_eq!(
+        panel.test_plan().unwrap().dns,
+        Some("9.9.9.9".parse().unwrap())
+    );
+    // Saved preferences survive reopening the panel.
+    let mut panel = crate::vpn::Panel::open(app);
+    panel.test_connect(app, false);
+    assert_eq!(
+        panel.test_plan().unwrap().dns,
+        Some("9.9.9.9".parse().unwrap())
+    );
+    panel.test_set_networks(app, Some("10.40.0.0/16"));
+    connect_until_started(&mut panel, app, READY, 2);
+    let plan = panel.test_plan().unwrap();
+    assert_eq!(plan.dns, None);
+    assert_eq!(plan.routes, ["10.40.0.0/16".parse().unwrap()]);
+    assert_eq!(panel.test_stage(), Some("Poll"));
+    panel.test_reply(app, Ok(b"Waiting for handshake\n"));
+    assert_eq!(panel.test_stage(), Some("Sleep"));
+    panel.test_reply(app, Ok(b""));
+    assert_eq!(panel.test_stage(), Some("Poll"));
+    panel.test_reply(app, Ok(b"Connected\n"));
+    assert!(crate::vpn::Panel::test_connected());
+    // Busy default ports move to a free pair before the firewall step.
+    panel.test_set_networks(app, None);
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n"));
+    assert_eq!(panel.test_stage(), Some("Prepare"));
+    assert_eq!(panel.test_plan().unwrap().ports().wg, 51821);
+    panel.test_local_ports(false);
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n"));
+    assert!(panel.test_messages().0.contains("Refresh Windows tools"));
+}
+
+#[test]
+fn vpn_changed_gateway_key_and_stale_local_session() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Connect");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    connect_until_started(&mut panel, app, READY, 2);
+    panel.test_reply(app, Ok(b"ok"));
+    // Later the gateway answers with a different key: stop and ask once.
+    connect_until_started(&mut panel, app, READY, 3);
+    assert!(panel.test_asks_new_key() && panel.test_stage().is_none());
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Trust new gateway key");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    panel.test_trust_new_key(app);
+    assert_eq!(panel.test_stage(), Some("GatewayStart"));
+    panel.test_reply(app, Ok(b"started\n"));
+    panel.test_reply(app, Ok(b"started\n"));
+    assert_eq!(
+        crate::vpn::Panel::test_pairings_on_disk(app),
+        [crate::vpn::Panel::test_fingerprint(3)]
+    );
+    // An earlier session on this PC blocks its keys: disconnect it once.
+    panel.test_connect(app, false);
+    panel.test_reply(app, Ok(READY));
+    panel.test_reply(app, Ok(PREPARED));
+    panel.test_reply(
+        app,
+        Err("Use the Windows account that set up the VPN and disconnect any active session first. Reason: Disconnect the existing VPN first."),
+    );
+    assert_eq!(panel.test_stage(), Some("LocalStop"));
+    panel.test_reply(app, Ok(b"stopped\n"));
+    assert_eq!(panel.test_stage(), Some("LocalIdentity"));
+    panel.test_reply(app, Err("Reason: Disconnect the existing VPN first."));
+    assert!(!panel.test_busy());
+}
+
+#[test]
+fn vpn_setup_only_and_firewall_removal_report_what_changed() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Connect");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    panel.test_connect(app, true);
+    panel.test_reply(app, Ok(READY));
+    panel.test_reply(
+        app,
+        Ok(b"prepared ufw=present apparmor=none other=forward-drop forwarding=on\n"),
+    );
+    assert!(!panel.test_busy());
+    let note = panel.test_messages().1;
+    assert!(
+        note.starts_with("Gateway prepared: Ufw rules already in place"),
+        "{note}"
+    );
+    assert!(note.contains("drops forwarded traffic"));
+    panel.test_connect(app, true);
+    panel.test_reply(app, Ok(READY));
+    panel.test_reply(app, Ok(b"error UFW\n"));
+    assert!(
+        panel
+            .test_messages()
+            .0
+            .contains("did not accept HopTerm's rules")
+    );
 }
 
 #[cfg(windows)]
 #[test]
-fn windows_vpn_setup_can_be_reviewed_and_cancelled_without_ssh() {
-    let mut h = Harness::new();
-    h.dimensions = [860., 560.];
+fn windows_tools_refresh_automatically_once_per_version() {
+    let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    let Some(crate::dialogs::Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
-        panic!("expected VPN panel")
-    };
-    panel.simulate_missing_helper();
-    h.activate("Set up VPN…");
-    h.button("Install tools");
-    h.activate("I reviewed and approve this change");
-    h.activate("Back");
-    h.button("Set up VPN…");
-    h.activate("Done");
-    assert!(h.app.dialog.is_none());
-}
-
-#[test]
-fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
-    let mut h = Harness::new();
-    h.dimensions = [860., 560.];
-    let tab = &mut h.app.tabs[0];
-    let fingerprint = format!("SHA256:{}", "A".repeat(43));
-    tab.key = Some(fingerprint.clone());
-    tab.pinned_at_connect = true;
-    h.app.work.trust.insert(
-        tab.profile.as_ref().unwrap().address.endpoint(),
-        fingerprint,
+    h.button("Connect");
+    let mut panel = take_vpn(&mut h);
+    let app = &h.app;
+    panel.test_probe_result(app, b"old");
+    assert_eq!(panel.test_stage(), Some("ToolsStop"));
+    panel.test_reply(app, Err("nothing to stop"));
+    assert_eq!(panel.test_stage(), Some("ToolsInstall"));
+    panel.test_reply(app, Ok(b"installed\n"));
+    assert_eq!(panel.test_stage(), Some("Check"));
+    assert_eq!(
+        crate::vpn::Panel::test_tools_for(app).as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
     );
-    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
-    h.button("Set up gateway…");
-    let Some(crate::dialogs::Dialog::Vpn(mut panel)) = h.app.dialog.take() else {
-        panic!()
-    };
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 - 0 0\n");
-    h.app.dialog = Some(crate::dialogs::Dialog::Vpn(panel));
-    h.activate("Install on gateway");
-    h.button("I reviewed and approve this change");
-    h.activate("Enable server-wide IPv4 forwarding until reboot");
-    h.activate("I reviewed and approve this change");
-    h.app.tabs[0].id = 55;
-    h.activate("Install on gateway");
-    h.button("SSH session changed. Choose the gateway and review again.");
-    h.activate("Back");
-    h.activate("Done");
-    assert!(h.app.dialog.is_none());
+    // Already refreshed for this version: an old answer no longer loops.
+    panel.test_probe_result(app, b"old");
+    assert_eq!(panel.test_stage(), Some("Check"));
+    panel.test_set_tools_for(None);
+    panel.test_probe_result(app, b"missing");
+    assert_eq!(panel.test_stage(), Some("ToolsInstall"));
+    panel.test_reply(
+        app,
+        Err("Could not verify the VPN tools. No files installed."),
+    );
+    let error = panel.test_messages().0;
+    assert!(
+        error.starts_with("Couldn't install this PC's VPN tools."),
+        "{error}"
+    );
+    // A cancelled prompt reads as such, in one sentence.
+    panel.test_probe_result(app, b"missing");
+    panel.test_reply(app, Err("Installation cancelled or incomplete."));
+    let error = panel.test_messages().0;
+    assert!(
+        error.starts_with("Administrator approval was cancelled."),
+        "{error}"
+    );
+    panel.test_probe_result(app, b"current");
+    assert_eq!(panel.test_stage(), Some("Check"));
 }
 
 #[test]

@@ -24,6 +24,7 @@ const SETUP_FAILED: &str =
     "Could not run setup on this server. Verify administrator access and run Set up gateway again.";
 const CHECK: &str = include_str!("gateway/check.sh");
 const INSTALL: &str = include_str!("gateway/install.sh");
+const PREPARE: &str = include_str!("gateway/prepare.sh");
 
 /// Only the helper's own final "hopterm-vpn: " line is relayed, reduced to
 /// printable ASCII and bounded. Any other server text stays hidden. A relayed
@@ -64,6 +65,15 @@ pub enum VpnAction {
         forward: bool,
         package_sha256: String,
     },
+    /// Open HopTerm's VPN ports in an active ufw, allow forwarding from the
+    /// tunnel, let a confined wg read the gateway key and enable forwarding.
+    /// Idempotent. See gateway/prepare.sh.
+    /// `wg` is the WireGuard UDP port. Rosenpass always uses the next one.
+    PrepareGateway {
+        wg: u16,
+    },
+    /// Remove only what PrepareGateway added: rules commented "HopTerm VPN".
+    RemoveFirewall,
     Identity,
     /// Serialized public keys and network settings only, supplied on stdin.
     Start(Vec<u8>),
@@ -107,6 +117,23 @@ impl VpnAction {
                     vec![],
                 )
             }
+            Self::PrepareGateway { wg } => {
+                if !(1024..=65534).contains(&wg) {
+                    return Err("Invalid VPN ports");
+                }
+                (
+                    format!(
+                        "/bin/bash -c {} hopterm-prepare apply {wg} {}",
+                        literal(PREPARE),
+                        wg + 1
+                    ),
+                    vec![],
+                )
+            }
+            Self::RemoveFirewall => (
+                format!("/bin/bash -c {} hopterm-prepare remove", literal(PREPARE)),
+                vec![],
+            ),
             Self::Identity => (format!("{helper} gateway-identity"), vec![]),
             Self::Start(input) => {
                 if input.is_empty() || input.len() > MAX_INPUT {
@@ -227,7 +254,13 @@ async fn invoke(
     {
         return Err(AUTH.into());
     }
-    let install = matches!(action, VpnAction::InstallGateway { .. });
+    // Fixed setup scripts: no helper lookup, no relayed text, more time.
+    let install = matches!(
+        action,
+        VpnAction::InstallGateway { .. }
+            | VpnAction::PrepareGateway { .. }
+            | VpnAction::RemoveFirewall
+    );
     // The fixed scripts report through stdout. Only the helper itself may
     // explain a failure, and only through its sanitized final error line.
     let relay = !install && !matches!(action, VpnAction::CheckGateway);
@@ -412,6 +445,36 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn prepare_passes_only_validated_port_numbers_to_its_fixed_script() {
+        for wg in [0, 80, 1023, 65535] {
+            assert!(
+                VpnAction::PrepareGateway { wg }
+                    .invocation(false, true)
+                    .is_err()
+            );
+        }
+        let (cmd, stdin) = VpnAction::PrepareGateway { wg: 51830 }
+            .invocation(false, true)
+            .unwrap();
+        assert!(stdin.is_empty());
+        assert!(cmd.starts_with("/usr/bin/sudo -k -n -- /bin/bash -c '#!/bin/bash"));
+        assert!(cmd.ends_with("' hopterm-prepare apply 51830 51831"));
+        let (cmd, _) = VpnAction::RemoveFirewall.invocation(true, true).unwrap();
+        assert!(cmd.starts_with("/usr/bin/sudo -k -S -p HT_ADMIN_PROMPT -- /bin/bash -c "));
+        assert!(cmd.ends_with(" hopterm-prepare remove'"));
+        // The script never touches other firewall rules or default policies.
+        for line in PREPARE.lines().filter(|l| l.contains("\"$ufw\"")) {
+            assert!(
+                !line.contains("default") && !line.contains("disable") && !line.contains("reset"),
+                "{line}"
+            );
+        }
+        assert!(PREPARE.contains("comment \"$tag\""));
+        assert!(PREPARE.contains("tag='HopTerm VPN'"));
+        assert!(!PREPARE.contains("wgvm") && !PREPARE.contains("47862"));
     }
 
     #[test]

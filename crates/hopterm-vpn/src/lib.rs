@@ -11,6 +11,11 @@ pub const LIMIT: u64 = 2 * 1024 * 1024;
 /// Printed by `hopterm-vpn capabilities`. `ports` means the helper accepts
 /// [`Plan::ports`]. Older helpers fail the probe without any side effects.
 pub const CAPABILITIES: &str = "hopterm-vpn ports";
+/// Printed by `hopterm-vpn tools`, also without privileges. The desktop
+/// refreshes this computer's helper when the answer differs. Helpers up to
+/// 1.6.8 refuse the probe. Raise the number whenever the desktop needs a
+/// newer local helper.
+pub const TOOLS: &str = "hopterm-vpn tools 2";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Role {

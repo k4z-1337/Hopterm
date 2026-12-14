@@ -2,26 +2,26 @@
 
 **Preview for Windows x64, Mac and Linux clients, with one Linux gateway.** Use a trusted Linux server you administer. Start on a disposable pair with console access. The gateway can see your destinations and any unencrypted traffic. An independent security review and testing on physical networks are still open.
 
-Use **Tools → WireGuard VPN** on your desktop. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
+Use **Tools → WireGuard VPN** on your desktop and choose **Connect**. A pinned SSH session pairs the two computers. WireGuard carries traffic directly over UDP. [Rosenpass](https://rosenpass.eu/docs/rosenpass-tool/) continuously replaces the [WireGuard preshared key](https://www.wireguard.com/protocol/). Both machines begin with unrelated random secrets so a plain WireGuard connection cannot start before the first successful exchange. This adds post-quantum key exchange. It does not make the entire operating system, SSH authentication or applications quantum-proof.
 
 | Computer | Supported roles | What to install |
 | --- | --- | --- |
 | Mac with Apple silicon or Intel | Client | The VPN kit from the matching HopTerm disk image |
 | Linux | Client or gateway | The Linux helper, WireGuard, Rosenpass and system tools below |
-| Windows x64 | Client | Choose **Set up VPN** in HopTerm |
+| Windows x64 | Client | Nothing: **Connect** installs the tools |
 
 ## Set up a Windows client
 
 Use the Windows x64 release on a PC with Windows PowerShell 5.1, a standard `C:\Windows` and `C:\Program Files` installation, and direct Ethernet or Wi-Fi. Leave Internet Connection Sharing and IP forwarding off. Do not combine this preview with another system VPN.
 
-1. Open **Tools → WireGuard VPN → Set up VPN**. Review the change, check the approval box and choose **Install tools**. Windows asks for administrator approval. Use the same administrator for connections on this PC.
+1. Open **Tools → WireGuard VPN** and choose **Connect**. When the tools are missing or older than this HopTerm expects, Connect installs or refreshes them first. Windows asks for administrator approval. Use the same administrator for connections on this PC.
 2. HopTerm checks this version’s GitHub ZIP against its signed SHA-256 manifest. It also downloads the [WireGuardNT 1.1 SDK](https://download.wireguard.com/wireguard-nt/) and checks the archive and x64 driver hashes. The installer checks the driver publisher before putting the native helper, Rosenpass, driver and notices in `C:\Program Files\HopTerm VPN`. No WSL, compiler or separate WireGuard UI is needed.
 3. [Prepare a Linux gateway over SSH](#install-through-an-open-ssh-tab) and follow [the pairing steps](#connect-this-computer). Start with **Selected networks**. An elevated process owns the tunnel independently of the HopTerm window. Use **Local status** to confirm a recent handshake.
-4. Disconnect before using **Refresh tools** after a desktop upgrade. The desktop updater and uninstaller do not change the administrator-owned VPN tools or keys. An offline or unsigned development build cannot fetch tools without matching signed release metadata.
+4. After a desktop upgrade, the next **Connect** disconnects this PC if needed and refreshes the tools once. **Advanced → Refresh Windows tools** does the same by hand. The desktop updater and uninstaller do not change the administrator-owned VPN tools or keys. An offline or unsigned development build cannot fetch tools without matching signed release metadata.
 
 The Windows kill switch uses an isolated set of WFP filters. In full mode the direct transport exceptions are UDP to the gateway on the WireGuard and Rosenpass ports, 51820 and 51821 by default. These are address and port exceptions, available to other processes as well. More-specific routes outside the tunnel may be blocked. The desktop does not route other LAN devices. A session can survive closing the app. Do not rely on it across sign-out, reboot, shutdown of the Base Filtering Engine or administrative firewall changes. HopTerm asks for the top filter priority. Since 1.6.8, when another VPN or firewall product, such as Mullvad, already holds it, HopTerm keeps the priority Windows assigns. It refuses to start, or reports incomplete protection, while that product has a rule above the kill switch that could let traffic bypass it: a permit that cannot be overridden or a callout that decides. Disconnect or quit the other product in that case. If the Windows helper stops, HopTerm shows its reason after the advice.
 
-If a failed start or lost connection leaves protection active, open **Tools → WireGuard VPN → Disconnect**. If HopTerm is unavailable, use an administrator PowerShell window. The first command reads local status. The second disconnects and removes the session guard. Stop the gateway separately.
+A failed Connect undoes both sides on its own. If a lost connection leaves protection active, open **Tools → WireGuard VPN → Disconnect** (or **Advanced → Disconnect this PC only**). If HopTerm is unavailable, use an administrator PowerShell window. The first command reads local status. The second disconnects and removes the session guard. Stop the gateway separately.
 
 ```powershell
 & 'C:\Program Files\HopTerm VPN\hopterm-vpn.exe' client-status
@@ -57,11 +57,10 @@ Use a direct Wi-Fi or Ethernet connection (`en` interface) with Internet Sharing
 Use this from Windows, macOS or Linux. Automatic setup supports x86-64 Ubuntu 24.04 or later and Debian 13 or later with systemd, APT, sudo and outbound HTTPS access to GitHub. It uses the connected session. No separate SSH login or desktop software on the server is required.
 
 1. Connect directly to the server as a trusted administrator. Verify its SSH fingerprint. Reconnect once if this is the first connection.
-2. Open **Tools → WireGuard VPN → Set up gateway**. HopTerm checks the OS, installed tools, forwarding and administrator access. **Prepare keys** also runs this check.
-3. Review the SSH account, fingerprint and missing tools. If requested, enter the server account’s sudo password. HopTerm uses it only for this gateway while the panel is open. It never reuses the SSH login automatically. When you reopen the panel, select **Use a server sudo password** for actions that require it.
-4. If forwarding is off, review the server firewall before choosing **Enable server-wide IPv4 forwarding until reboot**. This affects all interfaces and remains on after disconnect. Leave it unchecked to install tools only. HopTerm does not persist this setting or open provider or host firewall ports.
-5. Check **I reviewed and approve this change**, then **Install on gateway**. Keep the SSH tab open. The server installs missing packages and verifies both binaries. A repeated install keeps matching binaries and existing keys. After an interruption, run **Set up gateway** again to check the result.
-6. Allow UDP 51820 and 51821, or the ports shown in the review, from the client and forwarding for the VPN subnet as described below. Choose **Prepare keys** if you started setup separately. Review both fingerprints and choose **Start VPN**. Installing tools never starts a tunnel.
+2. Choose **Connect**, which installs what is missing, or **Advanced → Set up gateway** to install, update and prepare the server without connecting. HopTerm checks the OS, installed tools, forwarding and administrator access first.
+3. If the server needs a sudo password, enter it when asked. HopTerm uses it only for this gateway while the panel is open. It never reuses the SSH login automatically.
+4. Keep the SSH tab open. The server installs missing packages and verifies both binaries. A repeated install keeps matching binaries and existing keys. After an interruption, choose **Connect** or **Set up gateway** again.
+5. Setup also prepares the server as described in [What Connect changes on the server](#what-connect-changes-on-the-server). Installing tools never starts a tunnel.
 
 ### If file verification stopped setup in 1.6.1
 
@@ -89,11 +88,30 @@ sudo install -o root -g root -m 0755 target/release/hopterm-vpn /usr/bin/hopterm
 ## Connect this computer
 
 1. Connect directly to the Linux server over SSH. Verify a new fingerprint independently, then disconnect and reconnect. First-use, jump-host and SFTP-only sessions cannot provision a VPN.
-2. Choose **Tools → WireGuard VPN**. Check the account, server and public IPv4 address. Supply the address manually for a DNS name.
-3. Choose **Selected networks** for up to sixteen comma-separated IPv4 networks such as `10.40.0.0/16, 172.20.0.0/16`. Other traffic, including IPv6 and ordinary DNS, remains local. Or choose **Full tunnel** and enter the IPv4 address of a DNS resolver reachable through the gateway. Full mode routes IPv4 and blocks IPv6. It may interrupt existing connections, including the SSH session used for setup.
-4. Select **Prepare keys**. Each helper creates or reuses its own keys in `/etc/hopterm-vpn/keys` on Linux and Mac or `C:\Program Files\HopTerm VPN\private` on Windows. Private keys stay on that machine. Only public identities and routing choices cross SSH. Review the SSH fingerprint, both identity fingerprints and routes before approving **Start VPN**. Approve the local operating system prompt.
-5. HopTerm saves the reviewed pairing after both sides start. It stores only the SSH host key fingerprint, account, routing choices and the two public identity fingerprints. Next time, choose **Connect**. It runs the same gateway check and reads both public identities again. If anything changed, it shows the review with what changed. Otherwise it starts without another review. Use **Prepare keys** to pair again or **Forget pairing** to remove the saved pairing. Connect cannot rejoin a session that is already running on the gateway. Choose **Stop gateway** first.
-6. Use **Local status** to check for a recent WireGuard handshake and a running Rosenpass service. Confirm the intended route from a test application. The status cannot prove the exact time of the last Rosenpass rekey. Neither login nor startup automatically activates the VPN.
+2. Choose **Tools → WireGuard VPN**. HopTerm picks the trusted Linux SSH tab (a list appears only when several are open). Choose **Connect**. Each step skips itself when nothing needs doing, and the status line names the step it is on:
+   - Windows: install or refresh this PC's VPN tools, and clear a stale local session.
+   - Check the server over SSH. Stop a HopTerm session left from an earlier attempt.
+   - Install or update the gateway tools from the signed package, keeping existing keys.
+   - Prepare the server for this connection, as described below.
+   - Pair keys. Each helper creates or reuses its own keys in `/etc/hopterm-vpn/keys` on Linux and Mac or `C:\Program Files\HopTerm VPN\private` on Windows. Private keys stay on that machine. Only public identities and routing choices cross SSH.
+   - Start the server side, then this PC, and wait up to 15 seconds for traffic through the tunnel.
+3. If the server needs a sudo password, HopTerm asks for it in the panel. It uses it only for this server while the panel is open. It never reuses the SSH login.
+4. The first Connect trusts the gateway's VPN key and saves the pairing. It stores only the SSH host key fingerprint, account, routing choices and the two public identity fingerprints. If the gateway's key changes later, Connect stops and asks before it uses **Trust new gateway key**. **Advanced** shows the fingerprints and **Forget pairing**.
+5. If nothing gets through, HopTerm names the one problem, for example that UDP 51820-51821 got no reply and a provider firewall such as OVH Network Firewall may need to allow it, and undoes the start on both sides so the next Connect starts fresh.
+6. **Disconnect** stops this PC, then the server side. **Advanced** keeps **Disconnect this PC only**, **Stop gateway only**, **Gateway status** and **Local status**.
+
+The default is a full tunnel with DNS 1.1.1.1. Choose **Change** beside the DNS server to use another IPv4 resolver reachable through the gateway; leave it empty for the default. Full mode routes IPv4 and blocks IPv6. It interrupts existing connections to the server, including the SSH session used for setup. **Advanced → Selected networks** protects up to sixteen comma-separated IPv4 networks such as `10.40.0.0/16, 172.20.0.0/16`; other traffic, including IPv6 and ordinary DNS, remains local. **Advanced** also sets the public IPv4 (by default the SSH address, or the IPv4 its name resolves to) and the WireGuard port (by default 51820, or the first free pair). These choices are kept in `vpn-prefs-v1.json` beside the workspace. Neither login nor startup activates the VPN.
+
+### What Connect changes on the server
+
+Before each start, HopTerm runs a fixed script with sudo. It is idempotent and changes only HopTerm's own settings:
+
+- IPv4 forwarding is switched on until reboot when it is off.
+- When ufw is active: `ufw allow <WireGuard>:<Rosenpass>/udp comment 'HopTerm VPN'` and `ufw route allow in on ht-vpn0 from 10.203.74.2 comment 'HopTerm VPN'`. Default policies and other rules are never changed.
+- When AppArmor confines `wg` (Ubuntu 26.04), two marked lines in `/etc/apparmor.d/local/wg` let it read `/etc/hopterm-vpn/keys/wg.key`, and the profile is reloaded. Gateway helpers after 1.6.8 pass the key through a pipe and do not need this.
+- firewalld, or another firewall that drops forwarded traffic, is only reported.
+
+**Advanced → Remove HopTerm firewall rules from gateway** deletes the ufw rules commented `HopTerm VPN` and the marked AppArmor lines. Provider firewalls, such as OVH Network Firewall, are outside the server: allow UDP to the VPN ports there yourself.
 
 ## Kill switch and recovery
 

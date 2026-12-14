@@ -15,20 +15,28 @@ fn wireguard_requires_piped_psk_and_limits_peer_addresses() {
     assert_eq!(
         args,
         format!(
-            "set ht-vpn0 private-key {} peer {} preshared-key /dev/stdin allowed-ips 0.0.0.0/0 endpoint 192.0.2.8:51820 persistent-keepalive 25",
-            keys::WG,
+            "set ht-vpn0 peer {} preshared-key /dev/stdin allowed-ips 0.0.0.0/0 endpoint 192.0.2.8:51820 persistent-keepalive 25",
             r.peer
         )
     );
+    assert_eq!(r.key_args().join(" "), "set ht-vpn0 private-key /dev/stdin");
     r.plan = r.plan.gateway();
     assert_eq!(
         r.wg_args().join(" "),
         format!(
-            "set ht-vpn0 private-key {} listen-port 51820 peer {} preshared-key /dev/stdin allowed-ips 10.203.74.2/32",
-            keys::WG,
+            "set ht-vpn0 peer {} preshared-key /dev/stdin allowed-ips 10.203.74.2/32",
             r.peer
         )
     );
+    assert_eq!(
+        r.key_args().join(" "),
+        "set ht-vpn0 private-key /dev/stdin listen-port 51820"
+    );
+    // wg never receives a key file path, so a confining AppArmor profile
+    // needs no access to /etc/hopterm-vpn.
+    for args in [r.key_args(), r.wg_args()] {
+        assert!(args.iter().all(|a| !a.starts_with("/etc/")), "{args:?}");
+    }
     let split = client(Some("10.0.0.0/16,192.168.0.0/16"))
         .wg_args()
         .join(" ");
@@ -73,7 +81,7 @@ fn chosen_ports_reach_wireguard_rosenpass_and_the_saved_record() {
     let mut copy: Record = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
     copy.check(Role::Client).unwrap();
     copy.plan = copy.plan.gateway();
-    assert!(copy.wg_args().join(" ").contains("listen-port 51830 peer "));
+    assert!(copy.key_args().join(" ").ends_with("listen-port 51830"));
     let rp = copy.rp_args().join(" ");
     assert!(rp.contains("listen 0.0.0.0:51831 ") && !rp.contains("endpoint"));
     for args in [copy.wg_args(), copy.rp_args()] {

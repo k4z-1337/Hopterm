@@ -284,16 +284,26 @@ impl Record {
         Ok(&self.plan)
     }
 
-    fn wg_args(&self) -> Vec<String> {
+    /// The private key arrives through a pipe, never as a path. wg then opens
+    /// no file under /etc/hopterm-vpn, so a confining AppArmor profile for wg
+    /// (Ubuntu 26.04) needs no exception for HopTerm's key directory.
+    fn key_args(&self) -> Vec<String> {
         let mut args = vec![
             "set".into(),
             DEVICE.into(),
             "private-key".into(),
-            keys::WG.into(),
+            "/dev/stdin".into(),
         ];
+        if self.plan.role == Role::Gateway {
+            args.extend(["listen-port".into(), self.plan.ports().wg.to_string()]);
+        }
+        args
+    }
+
+    fn wg_args(&self) -> Vec<String> {
+        let mut args = vec!["set".into(), DEVICE.into()];
         let client = self.plan.role == Role::Client;
         let allowed = if !client {
-            args.extend(["listen-port".into(), self.plan.ports().wg.to_string()]);
             "10.203.74.2/32".into()
         } else if self.plan.routes.is_empty() {
             "0.0.0.0/0".into()
@@ -325,21 +335,32 @@ impl Record {
     }
 
     fn configure(&self, psk: &[u8]) -> Result<(), String> {
-        let err = "Could not configure the WireGuard peer";
-        let mut process = command("wg")?
-            .args(self.wg_args())
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|_| err)?;
-        let sent = process
-            .stdin
-            .take()
-            .is_some_and(|mut stdin| stdin.write_all(psk).is_ok());
-        if process.wait().is_ok_and(|s| s.success()) && sent {
-            Ok(())
-        } else {
-            Err(err.into())
-        }
+        let piped = |args: Vec<String>, secret: &[u8], err: &str| {
+            let mut process = command("wg")?
+                .args(args)
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(|_| err.to_owned())?;
+            let sent = process
+                .stdin
+                .take()
+                .is_some_and(|mut stdin| stdin.write_all(secret).is_ok());
+            if process.wait().is_ok_and(|s| s.success()) && sent {
+                Ok(())
+            } else {
+                Err(err.to_owned())
+            }
+        };
+        piped(
+            self.key_args(),
+            &keys::private_key()?,
+            "Could not load the WireGuard private key",
+        )?;
+        piped(
+            self.wg_args(),
+            psk,
+            "Could not configure the WireGuard peer",
+        )
     }
 
     fn rp_args(&self) -> Vec<String> {

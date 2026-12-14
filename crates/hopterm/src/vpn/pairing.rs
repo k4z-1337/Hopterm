@@ -1,6 +1,6 @@
-//! Reviewed pairings, kept locally so Connect can skip a repeat review when
-//! nothing changed. Only public fingerprints and routing choices are stored:
-//! never keys, passwords or other secrets.
+//! Pairings saved after a successful start, so Connect can notice a changed
+//! gateway key (trust on first use). Only public fingerprints and routing
+//! choices are stored: never keys, passwords or other secrets.
 use super::{Gateway, Pair};
 use crate::resume::store;
 use hopterm_vpn::{Plan, Role};
@@ -14,7 +14,7 @@ const OLD: &str = "vpn-pairings-v1.json";
 const LIMIT: usize = 32;
 const INVALID: &str =
     "Cannot read vpn-pairings-v2.json. Saved VPN pairings are unavailable. The file was preserved.";
-const FAILED: &str = "Could not save this VPN pairing. Use Prepare keys next time.";
+const FAILED: &str = "Could not save this VPN pairing.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,32 +59,6 @@ impl Saved {
             && fingerprint(&self.client)
             && fingerprint(&self.gateway)
             && self.client != self.gateway
-    }
-    /// What differs from the reviewed pairing. Empty means Connect may start
-    /// without showing the fingerprint review again.
-    pub fn changes(&self, pair: &Pair) -> Vec<&'static str> {
-        let now = Self::from(pair);
-        let mut changed = Vec::new();
-        if now.key != self.key || now.account != self.account {
-            changed.push("SSH host key");
-        }
-        if now.plan.ports != self.plan.ports {
-            changed.push("VPN ports");
-        }
-        let routing = |plan: &Plan| Plan {
-            ports: None,
-            ..plan.clone()
-        };
-        if routing(&now.plan) != routing(&self.plan) {
-            changed.push("network settings");
-        }
-        if now.client != self.client {
-            changed.push("this computer’s VPN key");
-        }
-        if now.gateway != self.gateway {
-            changed.push("gateway VPN key");
-        }
-        changed
     }
 }
 
@@ -176,7 +150,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pairings_store_public_fingerprints_and_detect_every_change() {
+    fn pairings_store_public_fingerprints_and_replace_per_gateway() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert!(load(root).unwrap().is_empty());
@@ -190,26 +164,8 @@ pub(super) mod tests {
         let saved = &loaded[0];
         // A different tab for the same pinned host and account still matches.
         assert!(saved.matches(&server(9, "SHA256:host")));
-        let moved = plan("1.1.1.1").with_ports(Ports::new(51830).unwrap());
-        assert_eq!(
-            saved.changes(&pair(server(9, "SHA256:host"), moved, 1, 2)),
-            ["VPN ports"]
-        );
         assert!(!saved.matches(&server(1, "SHA256:other")));
-        assert!(
-            saved
-                .changes(&pair(server(9, "SHA256:host"), plan("1.1.1.1"), 1, 2))
-                .is_empty()
-        );
-        assert_eq!(
-            saved.changes(&pair(server(1, "SHA256:other"), plan("8.8.8.8"), 3, 4)),
-            [
-                "SSH host key",
-                "network settings",
-                "this computer’s VPN key",
-                "gateway VPN key"
-            ]
-        );
+        assert_eq!(saved.gateway, identity(2).fingerprint());
         // Re-pairing replaces the entry, and forgetting removes it.
         remember(
             root,

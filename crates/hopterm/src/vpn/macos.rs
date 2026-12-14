@@ -148,7 +148,10 @@ end run"#;
     }
     let request;
     let token: &str = match action {
-        VpnAction::CheckGateway | VpnAction::InstallGateway { .. } => {
+        VpnAction::CheckGateway
+        | VpnAction::InstallGateway { .. }
+        | VpnAction::PrepareGateway { .. }
+        | VpnAction::RemoveFirewall => {
             return Err("Gateway setup requires a direct SSH connection.".into());
         }
         VpnAction::Identity => "client-identity",

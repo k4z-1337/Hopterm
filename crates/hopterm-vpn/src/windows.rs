@@ -190,6 +190,10 @@ pub(super) fn run() -> Result<()> {
         println!("{}", hopterm_vpn::CAPABILITIES);
         return Ok(());
     }
+    if probe == ["tools"] {
+        println!("{}", hopterm_vpn::TOOLS);
+        return Ok(());
+    }
     installation()?;
     let mut args = std::env::args().skip(1);
     let arg = args.next().ok_or(INVALID)?;

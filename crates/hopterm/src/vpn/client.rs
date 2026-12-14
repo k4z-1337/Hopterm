@@ -34,7 +34,10 @@ fn linux(action: VpnAction) -> Reply {
         process::{Command, Stdio},
     };
     let (op, input) = match action {
-        VpnAction::CheckGateway | VpnAction::InstallGateway { .. } => {
+        VpnAction::CheckGateway
+        | VpnAction::InstallGateway { .. }
+        | VpnAction::PrepareGateway { .. }
+        | VpnAction::RemoveFirewall => {
             return Err("Gateway setup requires a direct SSH connection.".into());
         }
         VpnAction::Identity => ("client-identity", None),

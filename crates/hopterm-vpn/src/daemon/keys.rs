@@ -58,6 +58,28 @@ fn read(dir: &Path) -> Result<Identity, String> {
     Ok(public)
 }
 
+/// The WireGuard private key, read by this helper (not by wg) for a pipe.
+pub(super) fn private_key() -> Result<Zeroizing<Vec<u8>>, String> {
+    use std::io::Read;
+    private_dir(ROOT, false)?;
+    private_dir(KEYS, false)?;
+    let m = fs::symlink_metadata(WG).map_err(|_| INVALID)?;
+    if !m.is_file() || m.nlink() != 1 || m.uid() != 0 || m.mode() & 0o7777 != 0o600 || m.len() != 45
+    {
+        return Err(INVALID.into());
+    }
+    let mut key = Zeroizing::new(Vec::with_capacity(46));
+    File::open(WG)
+        .map_err(|_| INVALID)?
+        .take(46)
+        .read_to_end(&mut key)
+        .map_err(|_| INVALID)?;
+    if key.len() != 45 || key[44] != b'\n' {
+        return Err(INVALID.into());
+    }
+    Ok(key)
+}
+
 pub(super) fn existing() -> Result<Identity, String> {
     private_dir(ROOT, false)?;
     read(Path::new(KEYS))
