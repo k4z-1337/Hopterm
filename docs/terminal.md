@@ -50,7 +50,7 @@ Choose **Tools → Highlight & scrolling**. Load the example rules or choose **A
 
 Enable **Scroll visible terminal panes together** to mirror the mouse wheel or Shift+Page Up and Shift+Page Down across split panes. Each pane stops at the limits of its own history. Programs that handle their own mouse input or use an alternate screen can handle scrolling separately.
 
-Macros and display preferences stay on this computer in `terminal-tools.json`. They are excluded from database sync and encrypted profile backups.
+Macros and display preferences stay on this computer in `terminal-tools.json`, and the Smart colors off switch in `terminal-colors.json`. They are excluded from database sync and encrypted profile backups.
 
 ## Review a clipboard request
 

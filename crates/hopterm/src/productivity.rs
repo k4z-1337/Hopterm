@@ -26,6 +26,8 @@ struct Library {
 }
 
 const DAMAGED: &str = "Cannot read terminal-tools.json. Check the file before saving.";
+/// Holds `{"plain":true}` while Smart colors are off. Older versions ignore it.
+const COLORS: &str = "terminal-colors.json";
 const FAILED: &str = "Could not save terminal-tools.json. Your previous settings are unchanged.";
 const LIMIT: usize = 1024 * 1024;
 
@@ -63,14 +65,22 @@ impl Tools {
     pub fn open(dir: Option<&Path>) -> Self {
         let load = || {
             let path = dir.ok_or(DAMAGED)?.join("terminal-tools.json");
-            let library = Library::read(&path)?;
+            let mut library = Library::read(&path)?;
             let rules = library.validate().map_err(|_| DAMAGED)?;
-            Ok(Self {
+            let legacy = library.display.plain;
+            library.display.plain |=
+                fs::read(path.with_file_name(COLORS)).is_ok_and(|b| b == br#"{"plain":true}"#);
+            let mut tools = Self {
                 library,
                 path: Ok(path),
                 detached: Default::default(),
                 rules,
-            })
+            };
+            // Move a 1.6.5 choice out of the shared file so 1.6.4 can read it.
+            if legacy {
+                let _ = tools.commit(tools.library.clone());
+            }
+            Ok(tools)
         };
         load().unwrap_or_else(|reason| Self {
             library: Library::default(),
@@ -99,12 +109,23 @@ impl Tools {
         if bytes.len() > LIMIT {
             return Err("Saved macros and rules are limited to 1 MiB.");
         }
-        let save = || -> std::io::Result<()> {
+        let write = |path: &Path, bytes: &[u8]| -> std::io::Result<()> {
             let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.as_file().sync_all()?;
             file.persist(path)?;
             Ok(())
+        };
+        let colors = path.with_file_name(COLORS);
+        let save = || -> std::io::Result<()> {
+            if library.display.plain {
+                write(&colors, br#"{"plain":true}"#)?;
+            } else if let Err(e) = fs::remove_file(&colors)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+            write(path, &bytes)
         };
         save().map_err(|_| FAILED)?;
         self.library = library;

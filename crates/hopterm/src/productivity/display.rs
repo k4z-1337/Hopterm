@@ -19,10 +19,11 @@ const PALETTE: [(Tint, &str); 4] = [
 pub(super) struct Preferences {
     rules: Vec<Rule>,
     pub linked: bool,
-    /// Smart colors are on unless this is set. Written only when true so
-    /// older versions, which reject unknown fields, still read the file.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    plain: bool,
+    /// Smart colors are on unless this is set. HopTerm 1.6.5 wrote it here,
+    /// which 1.6.4 rejects. It is still read but now saved only in
+    /// terminal-colors.json, so terminal-tools.json stays readable.
+    #[serde(default, skip_serializing)]
+    pub(super) plain: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -232,7 +233,25 @@ mod tests {
         let mut library = library;
         library.display.plain = true;
         tools.commit(library).unwrap();
-        let tools = Tools::open(Some(dir.path()));
+        let saved = std::fs::read_to_string(dir.path().join("terminal-tools.json")).unwrap();
+        assert!(!saved.contains("plain"), "{saved}");
+        let mut tools = Tools::open(Some(dir.path()));
         assert!(!tools.library.display.smart_colors());
+        tools.save_smart_colors(true).unwrap();
+        assert!(!dir.path().join("terminal-colors.json").exists());
+        assert!(Tools::open(Some(dir.path())).smart_colors());
+    }
+
+    #[test]
+    fn a_smart_colors_choice_saved_by_1_6_5_moves_out_of_the_shared_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal-tools.json");
+        let old = r#"{"macros":[],"display":{"rules":[],"linked":false,"plain":true}}"#;
+        std::fs::write(&path, old).unwrap();
+        let tools = Tools::open(Some(dir.path()));
+        assert!(!tools.smart_colors());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("plain"), "{saved}");
+        assert!(!Tools::open(Some(dir.path())).smart_colors());
     }
 }

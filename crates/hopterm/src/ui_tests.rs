@@ -1857,8 +1857,11 @@ fn smart_colors_toggle_in_settings_shares_the_highlight_preference() {
     h.activate("Terminal");
     h.activate("Color errors, warnings, links, addresses and times");
     assert!(!h.app.productivity.smart_colors());
+    // Kept beside terminal-tools.json, which HopTerm 1.6.4 must still read.
     let saved = std::fs::read_to_string(h.dir.path().join("terminal-tools.json")).unwrap();
-    assert!(saved.contains("\"plain\":true"), "{saved}");
+    assert!(!saved.contains("plain"), "{saved}");
+    let colors = std::fs::read_to_string(h.dir.path().join("terminal-colors.json")).unwrap();
+    assert_eq!(colors, r#"{"plain":true}"#);
     h.activate("Color errors, warnings, links, addresses and times");
     assert!(h.app.productivity.smart_colors());
     let Harness { ctx, app, dir, .. } = h;

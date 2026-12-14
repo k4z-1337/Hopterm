@@ -9,6 +9,9 @@ const INSTALLED: &str = include_str!(concat!(
     ".md"
 ));
 
+/// Long enough for every bullet HopTerm has shipped so far.
+const LIMIT: usize = 600;
+
 pub(super) fn entries(body: &str) -> Vec<String> {
     body.lines()
         .map(str::trim)
@@ -16,10 +19,12 @@ pub(super) fn entries(body: &str) -> Vec<String> {
         .take_while(|s| !s.starts_with('#') && !s.starts_with("**Unsigned downloads"))
         .filter_map(|s| s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")))
         .map(|s| {
+            // Markdown emphasis is shown as plain text, so drop its markers.
+            let s = s.replace("**", "");
             let mut text: String = s.chars().filter(|c| !c.is_control() &&
                 !matches!(*c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-                .take(320).collect();
-            if s.chars().count() > 320 { text.push('…'); }
+                .take(LIMIT).collect();
+            if s.chars().count() > LIMIT { text.push('…'); }
             text
         })
         .filter(|s|!s.trim().is_empty())
@@ -65,12 +70,15 @@ mod tests {
         let body =
             "## What’s new\r\n\r\n- Copy\u{202e} text\r\n* Paste\n\n## Installation\n- Other";
         assert_eq!(entries(body), ["Copy text", "Paste"]);
+        assert_eq!(entries("- Choose **Connect** now"), ["Choose Connect now"]);
+        let long = format!("- {}", "x".repeat(400));
+        assert_eq!(entries(&long)[0].len(), 400);
         assert_eq!(entries(&"- item\n".repeat(50)).len(), 6);
         assert_eq!(
-            entries(&format!("- {}", "é".repeat(512)))[0]
+            entries(&format!("- {}", "é".repeat(700)))[0]
                 .chars()
                 .count(),
-            321
+            601
         );
     }
 }
