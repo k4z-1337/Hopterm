@@ -92,6 +92,7 @@ fn good_id() -> Id {
 pub fn apply(ctx: &Context, look: Look) {
     let c = look.colors();
     let dark = c.dark;
+    look.theme().terminal.install(ctx);
     // egui keeps separate dark and light styles and follows the system theme
     // by default. Pin it to the chosen theme, or a light Windows desktop would
     // replace these visuals with egui's stock light style.

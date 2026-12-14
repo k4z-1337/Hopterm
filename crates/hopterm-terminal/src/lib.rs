@@ -7,12 +7,14 @@ mod menu;
 mod osc;
 mod paint;
 mod pty;
+mod scheme;
 mod search;
 #[cfg(test)]
 mod tests;
 
 pub use highlight::{Highlight, Kind, Tint};
 pub use pty::LocalShell;
+pub use scheme::Scheme;
 
 use alacritty_terminal::{
     Term,
@@ -84,7 +86,7 @@ pub struct Terminal {
     size: Size,
     font: FontId,
     cell: Vec2,
-    dark: bool,
+    scheme: Scheme,
     focus_requested: bool,
     focused: bool,
     wheel: f32,
@@ -118,7 +120,7 @@ impl Terminal {
             size,
             font: FontId::monospace(16.0),
             cell: vec2(9.0, 23.52),
-            dark: true,
+            scheme: Scheme::DARK,
             focus_requested: false,
             focused: false,
             wheel: 0.0,
@@ -170,7 +172,7 @@ impl Terminal {
                     cell_width: self.cell.x as u16,
                     cell_height: self.cell.y as u16,
                 }),
-                Event::ColorRequest(index, format) => format(paint::rgb(index, self.dark)),
+                Event::ColorRequest(index, format) => format(self.scheme.rgb(index)),
                 _ => continue,
             };
             self.events
@@ -243,7 +245,7 @@ impl Terminal {
         ui.painter().rect_filled(
             ui.available_rect_before_wrap(),
             0.0,
-            Self::background(ui.visuals().dark_mode),
+            Scheme::current(ui.ctx(), ui.visuals().dark_mode).background_color(),
         );
         self.show_on_background(ui)
     }
@@ -251,7 +253,7 @@ impl Terminal {
     /// Draw only cell contents. The caller must first clear the pane to
     /// [Self::background], for example with the native frame clear operation.
     pub fn show_on_background(&mut self, ui: &mut Ui) -> Vec<TerminalEvent> {
-        self.dark = ui.visuals().dark_mode;
+        self.scheme = Scheme::current(ui.ctx(), ui.visuals().dark_mode);
         self.cell = ui.fonts_mut(|f| {
             vec2(
                 f.glyph_width(&self.font, 'M'),

@@ -139,7 +139,7 @@ fn theme_card(ui: &mut Ui, def: &ThemeDef, selected: bool, width: f32) -> Respon
     p.rect_filled(r, 5., color(pal.panel));
     let strip = Rect::from_min_size(r.min + vec2(8., 8.), vec2(r.width() - 16., 13.));
     let step = strip.width() / 4.;
-    for (i, c) in [pal.bg, pal.base, pal.link, pal.good]
+    for (i, c) in [def.terminal.background, pal.base, pal.link, pal.good]
         .into_iter()
         .enumerate()
     {

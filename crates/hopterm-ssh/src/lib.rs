@@ -331,6 +331,8 @@ pub struct Metrics {
     pub total_kib: Option<u64>,
     pub disk: Option<u64>,
     pub disk_total_kib: Option<u64>,
+    /// Used 1024-byte blocks on `/`, exact where the percent is rounded.
+    pub disk_used_kib: Option<u64>,
     pub handles: Option<FileHandles>,
     pub mounts: Arc<[Mount]>,
     pub devices: Arc<[(String, Option<Rates>)]>,

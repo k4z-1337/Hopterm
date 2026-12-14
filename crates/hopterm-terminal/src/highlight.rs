@@ -87,8 +87,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Taken from the theme's own ANSI palette so contrast matches the theme.
+    /// Taken from the default dark or light ANSI palette.
     pub fn color(self, dark: bool) -> Color32 {
+        self.color_in(&super::Scheme::fallback(dark))
+    }
+
+    /// Taken from the theme's own ANSI palette so contrast matches the theme.
+    pub fn color_in(self, scheme: &super::Scheme) -> Color32 {
         let index = match self {
             Self::Error => 1,
             Self::Success => 2,
@@ -97,8 +102,7 @@ impl Kind {
             Self::Time => 5,
             Self::Address => 6,
         };
-        let rgb = super::paint::rgb(index, dark);
-        Color32::from_rgb(rgb.r, rgb.g, rgb.b)
+        scheme.color(index)
     }
 }
 

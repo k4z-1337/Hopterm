@@ -7,6 +7,7 @@
 //! was saved with: if an older version changed the theme in the meantime, the
 //! workspace wins.
 use crate::model::Theme;
+use hopterm_terminal::Scheme;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -42,6 +43,8 @@ pub struct ThemeDef {
     pub legacy: Theme,
     pub dark: bool,
     pub palette: Palette,
+    /// Terminal colors. Dark and Light keep the 1.6.10 terminal exactly.
+    pub terminal: Scheme,
 }
 
 const DARK_NORMAL: [u32; 3] = [0x364456, 0x242f3e, 0x526279];
@@ -72,6 +75,7 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: DARK_SELECTED,
             primary: BLUE_PRIMARY,
         },
+        terminal: Scheme::DARK,
     },
     ThemeDef {
         id: "light",
@@ -93,6 +97,7 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: LIGHT_SELECTED,
             primary: BLUE_PRIMARY,
         },
+        terminal: Scheme::LIGHT,
     },
     ThemeDef {
         id: "classic",
@@ -113,6 +118,19 @@ pub static THEMES: [ThemeDef; 10] = [
             normal: DARK_NORMAL,
             selected: DARK_SELECTED,
             primary: BLUE_PRIMARY,
+        },
+        terminal: Scheme {
+            dark: true,
+            background: 0x0b1628,
+            foreground: 0xeef2ff,
+            bright_foreground: 0xffffff,
+            dim_foreground: 0x9fb2d3,
+            cursor: 0x76afff,
+            selection: 0x254b7c,
+            ansi: [
+                0x22324c, 0xff9394, 0x71f5b4, 0xffca76, 0x89baff, 0xc7a8ff, 0x6ed9e9, 0xe5eaf3,
+                0xa4b3c8, 0xffa0a1, 0x90efbd, 0xf9da94, 0xa2ccff, 0xe0bbff, 0x95e9f3, 0xffffff,
+            ],
         },
     },
     ThemeDef {
@@ -135,6 +153,19 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: [0x2e3644, 0x3b4659, 0x7fa6d8],
             primary: [0x4a6fa5, 0x34537f, 0x8fb4e8],
         },
+        terminal: Scheme {
+            dark: true,
+            background: 0x121314,
+            foreground: 0xe9eaec,
+            bright_foreground: 0xffffff,
+            dim_foreground: 0x9a9da3,
+            cursor: 0x9ec3f5,
+            selection: 0x3a4250,
+            ansi: [
+                0x2a2c30, 0xf28b82, 0x8fd19e, 0xf2cc7a, 0x8ab4f8, 0xc5a3f0, 0x7fd3d9, 0xdcdde0,
+                0x8a8d93, 0xf6a59e, 0xa8e0b4, 0xf7da9a, 0xa8c7fa, 0xd7bdf5, 0x9fe0e5, 0xffffff,
+            ],
+        },
     },
     ThemeDef {
         id: "polar",
@@ -155,6 +186,19 @@ pub static THEMES: [ThemeDef; 10] = [
             normal: [0x4a5366, 0x3b4252, 0x5e6a80],
             selected: [0x35506a, 0x426486, 0x88c0d0],
             primary: [0x4c7a99, 0x355a75, 0x8fc7d8],
+        },
+        terminal: Scheme {
+            dark: true,
+            background: 0x242933,
+            foreground: 0xd8dee9,
+            bright_foreground: 0xeceff4,
+            dim_foreground: 0x9aa5b8,
+            cursor: 0x88c0d0,
+            selection: 0x3d5168,
+            ansi: [
+                0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+                0x616e88, 0xd57780, 0xb4d09c, 0xf0d79e, 0x94b4d4, 0xc5a0be, 0x8fbcbb, 0xeceff4,
+            ],
         },
     },
     ThemeDef {
@@ -177,6 +221,19 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: [0x0f5470, 0x17698a, 0x5aaee8],
             primary: [0x2678b8, 0x1a5a8c, 0x6cb6ea],
         },
+        terminal: Scheme {
+            dark: true,
+            background: 0x002b36,
+            foreground: 0xbcc5c2,
+            bright_foreground: 0xeee8d5,
+            dim_foreground: 0x657b83,
+            cursor: 0x93a1a1,
+            selection: 0x0f4a5a,
+            ansi: [
+                0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+                0x657b83, 0xcb4b16, 0x9eb31a, 0xd3a40a, 0x4aa3e8, 0x6c71c4, 0x3cc0b4, 0xfdf6e3,
+            ],
+        },
     },
     ThemeDef {
         id: "solarized-light",
@@ -197,6 +254,19 @@ pub static THEMES: [ThemeDef; 10] = [
             normal: [0xfdf6e3, 0xe6dec6, 0xb3aa8e],
             selected: [0xc9dde6, 0xe3eef0, 0x3f7fae],
             primary: [0x2a7ab8, 0x1d5e91, 0x6aa7d6],
+        },
+        terminal: Scheme {
+            dark: false,
+            background: 0xfdf6e3,
+            foreground: 0x3e545c,
+            bright_foreground: 0x073642,
+            dim_foreground: 0x839496,
+            cursor: 0x073642,
+            selection: 0xd8e4e6,
+            ansi: [
+                0x073642, 0xc72a27, 0x667500, 0x8f6c00, 0x1f72b3, 0xb82a70, 0x1a8178, 0xa9a28c,
+                0x657b83, 0xb5410f, 0x748500, 0x9c7600, 0x2a80c4, 0x5f63b8, 0x1f8f86, 0xeee8d5,
+            ],
         },
     },
     ThemeDef {
@@ -219,6 +289,19 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: [0x4d2e22, 0x6a3f2c, 0xe8925a],
             primary: [0xb8582a, 0x8c3f1c, 0xf09a65],
         },
+        terminal: Scheme {
+            dark: true,
+            background: 0x140f0e,
+            foreground: 0xf0e4dc,
+            bright_foreground: 0xfff7f2,
+            dim_foreground: 0xb3a096,
+            cursor: 0xffaa70,
+            selection: 0x5b3626,
+            ansi: [
+                0x3a2e2a, 0xff7a6b, 0xb5d98a, 0xffc46b, 0x8fb8e0, 0xe0a0c8, 0x8fd6c8, 0xe8dcd4,
+                0x9c8578, 0xff9a8c, 0xc8e6a2, 0xffd690, 0xa9cbec, 0xeebbd9, 0xa8e3d7, 0xfff7f2,
+            ],
+        },
     },
     ThemeDef {
         id: "forest",
@@ -240,6 +323,19 @@ pub static THEMES: [ThemeDef; 10] = [
             selected: [0x1f4a37, 0x2a6249, 0x6ec796],
             primary: [0x2f7d57, 0x1f5d40, 0x75cfa0],
         },
+        terminal: Scheme {
+            dark: true,
+            background: 0x0e1512,
+            foreground: 0xe2eee6,
+            bright_foreground: 0xf7fbf8,
+            dim_foreground: 0x9fb4a8,
+            cursor: 0x82d8a8,
+            selection: 0x22503b,
+            ansi: [
+                0x24312b, 0xf08a7e, 0x82d8a8, 0xe8cf7a, 0x86b8e0, 0xc4a6e0, 0x7fd3c4, 0xdbe6df,
+                0x7f958a, 0xf5a398, 0x9be3b0, 0xf0dc98, 0xa3cbec, 0xd4bcec, 0x9de0d4, 0xf7fbf8,
+            ],
+        },
     },
     ThemeDef {
         id: "high-contrast",
@@ -260,6 +356,19 @@ pub static THEMES: [ThemeDef; 10] = [
             normal: [0x262626, 0x121212, 0xd0d0d0],
             selected: [0x1c4f8f, 0x2563b0, 0xffdf4d],
             primary: [0x1f5fbf, 0x154a99, 0xffffff],
+        },
+        terminal: Scheme {
+            dark: true,
+            background: 0x000000,
+            foreground: 0xffffff,
+            bright_foreground: 0xffffff,
+            dim_foreground: 0xc0c0c0,
+            cursor: 0xffdf4d,
+            selection: 0x1c4f8f,
+            ansi: [
+                0x4d4d4d, 0xff6b6b, 0x4dff9f, 0xffdf4d, 0x6cb4ff, 0xff8cff, 0x5ff5ff, 0xe6e6e6,
+                0x9a9a9a, 0xff9a9a, 0x8cffc0, 0xffef99, 0xa3d0ff, 0xffb3ff, 0x9ffaff, 0xffffff,
+            ],
         },
     },
 ];
@@ -624,6 +733,74 @@ mod tests {
 
     fn appearance_in(dir: &Path, legacy: Theme) -> Appearance {
         Appearance::open(Some(dir), legacy)
+    }
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let lum = |c: u32| {
+            let ch = |s: u32| {
+                let v = ((c >> s) & 0xff) as f32 / 255.;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn terminal_colors_follow_the_theme_and_stay_legible() {
+        assert_eq!(THEMES[0].terminal, Scheme::DARK);
+        assert_eq!(THEMES[1].terminal, Scheme::LIGHT);
+        for t in &THEMES {
+            let s = &t.terminal;
+            assert_eq!(s.dark, t.dark, "{}", t.id);
+            assert!(contrast(s.foreground, s.background) >= 7., "{} text", t.id);
+            assert!(
+                contrast(s.foreground, s.selection) >= 4.5,
+                "{} selection",
+                t.id
+            );
+            assert!(contrast(s.cursor, s.background) >= 3., "{} cursor", t.id);
+            // Red, green, yellow, blue, magenta and cyan carry Smart colors
+            // and most program output. Bright ones are for dark themes only.
+            for i in 1..=6 {
+                assert!(
+                    contrast(s.ansi[i], s.background) >= 3.,
+                    "{} color {i}: {:.2}",
+                    t.id,
+                    contrast(s.ansi[i], s.background)
+                );
+                if t.dark {
+                    assert!(
+                        contrast(s.ansi[i + 8], s.background) >= 3.,
+                        "{} bright {i}",
+                        t.id
+                    );
+                }
+            }
+            if t.id != "dark" && t.id != "light" {
+                assert_ne!(
+                    s.background,
+                    Scheme::fallback(t.dark).background,
+                    "{}",
+                    t.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn applying_a_look_installs_its_terminal_colors() {
+        let ctx = egui::Context::default();
+        let ember = THEMES.iter().position(|t| t.id == "ember").unwrap();
+        crate::style::apply(&ctx, Look::legacy(Theme::Midnight).with_theme(ember));
+        assert_eq!(Scheme::current(&ctx, true), THEMES[ember].terminal);
+        crate::style::style(&ctx, Theme::Paper);
+        assert_eq!(Scheme::current(&ctx, false), Scheme::LIGHT);
     }
 
     #[test]

@@ -201,6 +201,7 @@ struct History {
     net: String,
     disk: Option<u64>,
     disk_total_kib: Option<u64>,
+    disk_used_kib: Option<u64>,
     mounts: Arc<[Mount]>,
 }
 impl History {
@@ -225,17 +226,22 @@ impl History {
         if disk {
             self.mounts = mounts(table, nfs).into();
             self.disk = root_used_percent(df);
-            // df -Pk reports total 1024-byte blocks five fields from the end.
-            // Read from the right only after validating the entire root record.
-            self.disk_total_kib = self.disk.and_then(|_| {
-                df.lines()
-                    .last()?
-                    .split_ascii_whitespace()
-                    .rev()
-                    .nth(4)?
-                    .parse()
-                    .ok()
-            });
+            // df -Pk reports used and total 1024-byte blocks four and five
+            // fields from the end. Read from the right only after validating
+            // the entire root record.
+            let block = |n: usize| {
+                self.disk.and_then(|_| {
+                    df.lines()
+                        .last()?
+                        .split_ascii_whitespace()
+                        .rev()
+                        .nth(n)?
+                        .parse()
+                        .ok()
+                })
+            };
+            self.disk_total_kib = block(4);
+            self.disk_used_kib = block(3);
         }
         let current = Network::parse(up, net);
         let previous = Network::parse(&self.up, &self.net);
@@ -272,6 +278,7 @@ impl History {
             total_kib: memory.map(|v| v.total_kib),
             disk: self.disk,
             disk_total_kib: self.disk_total_kib,
+            disk_used_kib: self.disk_used_kib,
             interface: self.interface.clone(),
             devices: devices.into(),
             handles: FileHandles::parse(handles),
@@ -323,13 +330,15 @@ mod tests {
         assert_eq!(second.rx, Some(5.));
         assert_eq!(second.disk, Some(50));
         assert_eq!(second.disk_total_kib, Some(10));
+        assert_eq!(second.disk_used_kib, Some(5));
         let named = frame.replace("root 10 5 5", "disk with spaces 83886080 41943040 41943040");
-        assert_eq!(
-            history.parse(&named, true).unwrap().disk_total_kib,
-            Some(83886080)
-        );
+        let named = history.parse(&named, true).unwrap();
+        assert_eq!(named.disk_total_kib, Some(83886080));
+        assert_eq!(named.disk_used_kib, Some(41943040));
         let invalid = frame.replace("50% /", "50% /home");
-        assert_eq!(history.parse(&invalid, true).unwrap().disk_total_kib, None);
+        let invalid = history.parse(&invalid, true).unwrap();
+        assert_eq!(invalid.disk_total_kib, None);
+        assert_eq!(invalid.disk_used_kib, None);
         assert!(history.parse("banner\n", true).is_none());
     }
 }

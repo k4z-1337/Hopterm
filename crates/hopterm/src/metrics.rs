@@ -165,11 +165,14 @@ fn readings(m: &Metrics) -> [Reading<'_>; 4] {
         Reading {
             label: "Disk /",
             value: m.disk.map_or_else(unknown, |n| format!("{n}%")),
-            // The server reports a whole percent and the size, so the used
-            // amount is derived from both.
+            // Prefer the exact used blocks. Older samples only carried the
+            // whole percent, so derive the amount from it as a fallback.
             extra: disk.map_or_else(String::new, |(pct, t)| {
                 let total = t as f64 * 1024.;
-                used_of(total * pct.min(100) as f64 / 100., total)
+                let used = m
+                    .disk_used_kib
+                    .map_or_else(|| total * pct.min(100) as f64 / 100., |u| u as f64 * 1024.);
+                used_of(used, total)
             }),
             short: m.disk_total_kib.map_or_else(String::new, |n| {
                 format!("of {}", size(n as f64 * 1024., false))
@@ -665,6 +668,13 @@ mod tests {
         assert_eq!(rows[1].extra, "");
         assert_eq!(rows[2].value, "71%");
         assert_eq!(rows[2].extra, "664 / 935 GiB");
+        // A 935 GiB disk at 70.6% shows 660 GiB, not the 664 GiB that the
+        // rounded-up 71% would suggest.
+        let exact = Metrics {
+            disk_used_kib: Some(660 * 1024 * 1024),
+            ..disk
+        };
+        assert_eq!(readings(&exact)[2].extra, "660 / 935 GiB");
     }
 
     #[test]

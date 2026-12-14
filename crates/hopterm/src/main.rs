@@ -92,6 +92,8 @@ fn main() -> eframe::Result {
 }
 
 struct App {
+    /// Kept so the native frame clear can match the installed terminal colors.
+    ctx: Context,
     store: Option<Store>,
     listener: Option<startup::Listener>,
     recovery: resume::Recovery,
@@ -215,6 +217,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         Self {
+            ctx: ctx.clone(),
             productivity: productivity::Tools::open(dir.as_deref().filter(|_| fatal.is_none())),
             stacked: false,
             grid: None,
@@ -825,7 +828,9 @@ impl eframe::App for App {
     // A native clear replaces multiple textured, blended, window-sized quads.
     // Pane margins and unstyled terminal cells can use the cleared pixels.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        hopterm_terminal::Terminal::background(visuals.dark_mode).to_normalized_gamma_f32()
+        hopterm_terminal::Scheme::current(&self.ctx, visuals.dark_mode)
+            .background_color()
+            .to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

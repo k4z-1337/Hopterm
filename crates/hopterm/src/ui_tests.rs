@@ -17,7 +17,10 @@ fn plain_terminal_uses_the_frame_clear_instead_of_painting_over_it() {
         style::style(&h.ctx, theme);
         let graphics = h.ctx.run(input.clone(), |ctx| h.app.window(ctx, &frame));
         let clear = eframe::App::clear_color(&h.app, &h.ctx.style().visuals);
-        let bg = hopterm_terminal::Terminal::background(theme != Theme::Paper);
+        let bg = appearance::Look::legacy(theme)
+            .theme()
+            .terminal
+            .background_color();
         assert_eq!(clear, bg.to_normalized_gamma_f32());
         let center = pos2(640., 392.);
         for shape in graphics.shapes {

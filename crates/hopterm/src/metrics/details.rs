@@ -39,6 +39,7 @@ impl Selection {
             let found = sample.mounts.iter().find(|disk| disk.path == *path);
             m.disk = found.and_then(|disk| disk.capacity_percent);
             m.disk_total_kib = found.and_then(|disk| disk.total_kib);
+            m.disk_used_kib = found.and_then(|disk| disk.used_kib);
         }
         if let Some(device) = &self.interface {
             [m.rx, m.tx] = rates(sample, Some(device));
@@ -256,6 +257,7 @@ mod tests {
             kind: "xfs".into(),
             total_kib: Some(1000),
             capacity_percent: Some(12),
+            used_kib: Some(115),
         }]
         .into();
         m.devices = [(
@@ -271,6 +273,7 @@ mod tests {
             (selected.disk, selected.rx, selected.tx),
             (Some(12), Some(1.), Some(3.))
         );
+        assert_eq!(selected.disk_used_kib, Some(115));
         assert_eq!(m.disk, Some(54));
     }
 

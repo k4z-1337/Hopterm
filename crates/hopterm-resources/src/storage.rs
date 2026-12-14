@@ -27,6 +27,7 @@ pub struct Mount {
     pub kind: String,
     pub capacity_percent: Option<u64>,
     pub total_kib: Option<u64>,
+    pub used_kib: Option<u64>,
 }
 
 impl Mount {
@@ -61,7 +62,7 @@ fn row(line: &str) -> Option<Mount> {
         let percent = number(fields.next()?)?;
         let available = fields.next()?;
         number(available.strip_prefix('-').unwrap_or(available))?;
-        number(fields.next()?)?;
+        let used = number(fields.next()?)?;
         let size = number(fields.next()?).filter(|n| *n > 0)?;
         let kind = fields.next()?;
         fields.next()?;
@@ -77,6 +78,7 @@ fn row(line: &str) -> Option<Mount> {
             kind: kind.into(),
             capacity_percent: Some(percent),
             total_kib: Some(size),
+            used_kib: Some(used),
         });
     }
     None
@@ -131,6 +133,7 @@ pub fn mounts(df: &str, nfs: &str) -> Vec<Mount> {
                     kind: kind.into(),
                     capacity_percent: None,
                     total_kib: None,
+                    used_kib: None,
                 },
             );
         }
@@ -154,6 +157,7 @@ mod tests {
         assert_eq!(mounts[0].capacity_percent, Some(102));
         assert!(mounts[1].nfs());
         assert_eq!(mounts[1].total_kib, Some(400));
+        assert_eq!(mounts[1].used_kib, Some(100));
         assert_eq!(mounts[2].path, "/mnt/sales team");
         assert_eq!(mounts[2].capacity_percent, None);
     }

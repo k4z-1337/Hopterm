@@ -1,62 +1,14 @@
-use super::{Terminal, highlight::Mark};
+use super::{Scheme, Terminal, highlight::Mark};
 use alacritty_terminal::{
     term::cell::Flags,
-    vte::ansi::{Color, CursorShape, NamedColor, Rgb},
+    vte::ansi::{Color, CursorShape, NamedColor},
 };
 use egui::{Align2, Color32, Painter, Pos2, Rect, StrokeKind, Ui, pos2, vec2};
 
-const DARK: [u32; 16] = [
-    0x202632, 0xff9394, 0x71f5b4, 0xffca76, 0x89baff, 0xc7a8ff, 0x6ed9e9, 0xe5eaf3, 0xa4b3c8,
-    0xffa0a1, 0x90efbd, 0xf9da94, 0xa2ccff, 0xe0bbff, 0x95e9f3, 0xffffff,
-];
-const LIGHT: [u32; 16] = [
-    0x111b2b, 0xb32336, 0x057050, 0xa25309, 0x1e5daa, 0x754eb4, 0x096f80, 0xc1c8d0, 0x52647c,
-    0xcb324a, 0x08864b, 0xa36c04, 0x1470d1, 0x9044b9, 0x0a829c, 0xf7f9fb,
-];
-
-pub(super) fn rgb(index: usize, dark: bool) -> Rgb {
-    let palette = if dark { DARK } else { LIGHT };
-    let hex = match index {
-        0..=15 => palette[index],
-        16..=231 => {
-            let channel = |n: usize| [0, 95, 135, 175, 215, 255][n % 6];
-            let i = index - 16;
-            return Rgb {
-                r: channel(i / 36),
-                g: channel(i / 6),
-                b: channel(i),
-            };
-        }
-        232..=255 => {
-            let gray = 8 + (index - 232) as u8 * 10;
-            return Rgb {
-                r: gray,
-                g: gray,
-                b: gray,
-            };
-        }
-        257 if dark => 0x0c111a,
-        257 => 0xffffff,
-        258 if dark => 0x71f5b4,
-        258 => 0x057050,
-        259..=266 => palette[index - 259],
-        267 if dark => 0xffffff,
-        268 if dark => 0x93a3bb,
-        268 => 0x52647c,
-        _ if dark => 0xe5eaf3,
-        _ => 0x17253b,
-    };
-    Rgb {
-        r: (hex >> 16) as u8,
-        g: (hex >> 8) as u8,
-        b: hex as u8,
-    }
-}
-
-fn color(value: Color, dark: bool) -> Color32 {
+fn color(value: Color, scheme: &Scheme) -> Color32 {
     let rgb = match value {
-        Color::Named(name) => rgb(name as usize, dark),
-        Color::Indexed(index) => rgb(index.into(), dark),
+        Color::Named(name) => scheme.rgb(name as usize),
+        Color::Indexed(index) => scheme.rgb(index.into()),
         Color::Spec(rgb) => rgb,
     };
     Color32::from_rgb(rgb.r, rgb.g, rgb.b)
@@ -89,25 +41,27 @@ impl Run {
 }
 
 impl Terminal {
-    /// The default fill beneath cells without an explicit background.
+    /// The default dark or light fill beneath cells without an explicit
+    /// background. Themes may install their own with [Scheme::install].
     pub fn background(dark: bool) -> Color32 {
-        color(Color::Named(NamedColor::Background), dark)
+        Scheme::fallback(dark).background_color()
     }
 
     pub(super) fn paint(&mut self, ui: &Ui, viewport: Rect) {
-        let bg = Self::background(self.dark);
+        let scheme = self.scheme;
+        let bg = scheme.background_color();
         if !viewport.is_positive() || !ui.is_rect_visible(viewport) {
             return;
         }
         let painter = ui.painter_at(viewport);
         self.highlight.update(&self.term);
         let content = self.term.renderable_content();
-        let cursor_color = color(Color::Named(NamedColor::Cursor), self.dark);
-        let selection = if self.dark {
-            Color32::from_rgb(45, 76, 108)
-        } else {
-            Color32::from_rgb(185, 219, 255)
-        };
+        let cursor_color = color(Color::Named(NamedColor::Cursor), &scheme);
+        let selection = Color32::from_rgb(
+            (scheme.selection >> 16) as u8,
+            (scheme.selection >> 8) as u8,
+            scheme.selection as u8,
+        );
         let mut run = Run::default();
         let mut cursor = None;
         for indexed in content.display_iter {
@@ -121,11 +75,11 @@ impl Terminal {
             let mut fg = if flags.contains(Flags::BOLD)
                 && let Color::Named(name) = cell.fg
             {
-                color(Color::Named(name.to_bright()), self.dark)
+                color(Color::Named(name.to_bright()), &scheme)
             } else {
-                color(cell.fg, self.dark)
+                color(cell.fg, &scheme)
             };
-            let mut background = color(cell.bg, self.dark);
+            let mut background = color(cell.bg, &scheme);
             let mark = self.highlight.get(point, content.display_offset);
             // Smart colors only touch text the program left in default colors.
             if let Some(Mark::Smart(kind)) = mark
@@ -133,7 +87,7 @@ impl Terminal {
                 && cell.bg == Color::Named(NamedColor::Background)
                 && !flags.contains(Flags::INVERSE)
             {
-                fg = kind.color(self.dark);
+                fg = kind.color_in(&scheme);
             }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut background);
@@ -142,11 +96,11 @@ impl Terminal {
                 fg = fg.lerp_to_gamma(background, 0.45);
             }
             if let Some(Mark::Tint(tint)) = mark {
-                (background, fg) = tint.colors(self.dark);
+                (background, fg) = tint.colors(scheme.dark);
             }
             if content.selection.is_some_and(|s| s.contains(point)) {
                 background = selection;
-                fg = color(Color::Named(NamedColor::Foreground), self.dark);
+                fg = color(Color::Named(NamedColor::Foreground), &scheme);
             }
             if background != bg {
                 painter.rect_filled(rect, 0.0, background);
