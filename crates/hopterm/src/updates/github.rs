@@ -328,10 +328,10 @@ mod tests {
     fn gateway_requires_the_pinned_stable_debian_asset_and_matching_digest() {
         let version = super::super::GATEWAY_VERSION;
         let name = Target::LinuxDeb.filename(version);
-        assert_eq!(name, "hopterm-v1.6.2-x86_64-unknown-linux-gnu.deb");
+        assert_eq!(name, "hopterm-v1.6.6-x86_64-unknown-linux-gnu.deb");
         let sha = "c".repeat(64);
         let mut data = serde_json::json!({
-            "tag_name": "v1.6.2", "prerelease": false, "draft": false,
+            "tag_name": "v1.6.6", "prerelease": false, "draft": false,
             "assets": [{"name": name, "state": "uploaded", "size": 50,
                         "digest": format!("sha256:{sha}")}]
         });

@@ -33,6 +33,9 @@ root=/usr/lib/hopterm/gateway
 helper=$root/hopterm-vpn
 rose=$root/rosenpass
 stamp=$root/helper.sha256
+# The helper inside the gateway package that Set up gateway installs. Also
+# accepted with a stale stamp, so an interrupted update can be repaired.
+current=002eeae1b25e1488febead712340bd2d849b69914702756a2beba94cff3c5c3e
 installed=0
 rp=0
 location=missing
@@ -49,7 +52,9 @@ if exists "$root"; then
         file "$stamp" STAMP 644
         [ "$(stat -c '%s' "$stamp")" = 65 ] || reject STAMP_HASH
         digest=$(cat "$stamp")
-        [ "$(sha256sum "$helper")" = "$digest  $helper" ] || reject HELPER_HASH
+        actual=$(sha256sum "$helper")
+        [ "$actual" = "$digest  $helper" ] || [ "$actual" = "$current  $helper" ] ||
+            reject HELPER_HASH
         installed=1
         location=private
     fi
@@ -129,6 +134,11 @@ if [ "$location" = private ] &&
     [ "$(timeout 10 "$helper" capabilities)" = "hopterm-vpn ports" ]; then
     caps=1
 fi
+# Set up gateway would replace an older private helper with the current one.
+update=0
+if [ "$location" = private ] && [ "$actual" != "$current  $helper" ]; then
+    update=1
+fi
 forwarding=$(cat /proc/sys/net/ipv4/ip_forward) || reject forwarding
 case "$forwarding" in 0|1) ;; *) reject forwarding ;; esac
 
@@ -147,6 +157,6 @@ if [ "$installed" = 1 ]; then
         status=1
     fi
 fi
-printf 'ready %s-%s %s %s %s %s %s %s %s %s %s %s\n' "$os" "$version" "$installed" \
+printf 'ready %s-%s %s %s %s %s %s %s %s %s %s %s %s\n' "$os" "$version" "$installed" \
     "$(present wg)" "$rp" "$(present nft)" "$(present ip)" \
-    "$forwarding" "$admin" "$status" "${busy:--}" "$caps"
+    "$forwarding" "$admin" "$status" "${busy:--}" "$caps" "$update"

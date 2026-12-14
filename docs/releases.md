@@ -2,7 +2,7 @@
 
 ## Install the stable version
 
-Use the [1.6.6 release](https://github.com/mclol0/Hopterm/releases/tag/v1.6.6) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.6.6 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
+Use the [1.6.7 release](https://github.com/mclol0/Hopterm/releases/tag/v1.6.7) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.6.7 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
 
 ## Try a CI build
 
@@ -102,7 +102,7 @@ Set `CHROME_PATH` to the Chrome executable if it is outside the default location
 
 1. Update the desktop Cargo version and lockfile. Review the [roadmap](roadmap.md) against the release notes and test results. Update the review date, move completed work out of the pending list and keep manual checks open until someone verifies them. Update the [feature comparison](mobaxterm.md). Check download paths in the README, release notes, both licenses, dependency notices and compatibility notes. Push the reviewed commit to the default branch.
 2. Wait for every [CI job](../.github/workflows/ci.yml) to pass on that commit. Native jobs run the [packager](../scripts/package.py) followed by the [verifier](../scripts/verify_package.py). The verifier reopens the archives, compares their payloads to the build, checks native metadata and recalculates the hashes.
-3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.6.6`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
+3. For a stable version, push a new lightweight tag matching the exact desktop version, for example `v1.6.7`. **This publishes the downloads.** For an unpublished prerelease, use **Actions → Release → Run workflow** on the default branch, enter a version ending in `-alpha.N`, `-beta.N` or `-rc.N` and confirm.
 4. The [release workflow](../.github/workflows/release.yml) checks the default branch tip and matches the exact commit against a successful push run of CI. It [downloads the tested artifacts](https://github.com/actions/download-artifact) from that run. Only the upload job can write to the repository. It checks all eight filenames and hashes against the native manifests, writes `SHA256SUMS` and uses [GitHub CLI](https://cli.github.com/manual/gh_release_create) to upload the files. An existing release blocks publication.
 5. Download all four installers, four portable archives and `SHA256SUMS` from GitHub. Compare the digests, test a fresh extraction and check the release flags. An upload failure can leave a partial draft. Inspect the draft before retrying and never move a published tag.
 

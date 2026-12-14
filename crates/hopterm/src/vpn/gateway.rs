@@ -14,6 +14,9 @@ pub(super) struct Check {
     busy: Vec<u16>,
     /// The installed gateway helper accepts ports other than the default.
     movable: bool,
+    /// Set up gateway would replace an older private helper with the
+    /// current one.
+    update: bool,
     enable: bool,
 }
 
@@ -165,13 +168,15 @@ impl Check {
             status,
             busy,
             movable,
+            update,
         ] = fields.as_slice()
         else {
             return Err(failure(bytes).into());
         };
         if !fields[2..10].iter().all(|s| matches!(*s, "0" | "1"))
             || !matches!(*movable, "0" | "1")
-            || *helper == "0" && (*status == "1" || *movable == "1")
+            || !matches!(*update, "0" | "1")
+            || *helper == "0" && (*status == "1" || *movable == "1" || *update == "1")
         {
             return Err(UNEXPECTED.into());
         }
@@ -217,6 +222,7 @@ impl Check {
             status: *status == "1",
             busy,
             movable: *movable == "1",
+            update: *update == "1",
             enable: false,
         })
     }
@@ -232,6 +238,9 @@ impl Check {
         ));
         ui.monospace(format!("SSH  {}", self.server.key));
         rule(ui);
+        if self.update {
+            ui.label("Update the HopTerm gateway helper so HopTerm can pick free VPN ports. A running VPN must be stopped first.");
+        }
         if self.missing.is_empty() {
             ui.label("Verify the installed HopTerm helper and network tools.");
         } else {
@@ -362,9 +371,12 @@ impl Panel {
             .admin
             .as_ref()
             .is_some_and(|(bound, pw)| bound == &check.server && !pw.is_empty());
+        // Set up gateway offers a helper update. Prepare keys and Connect
+        // only need it when the default ports are taken.
         if check.missing.is_empty()
             && check.forwarding
             && (check.status || authenticated || check.resume.is_some() && check.admin)
+            && (check.resume.is_some() || !check.update)
         {
             if let Some(plan) = check.resume {
                 self.begin(
@@ -530,15 +542,19 @@ mod tests {
     }
     #[test]
     fn gateway_review_keeps_forwarding_off_until_selected() {
-        let check =
-            Check::parse(server(), None, b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0\n").unwrap();
+        let check = Check::parse(
+            server(),
+            None,
+            b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0 0\n",
+        )
+        .unwrap();
         assert!(!check.enable && !check.forwarding && check.admin);
         assert_eq!(
             check.missing,
             ["HopTerm helper", "WireGuard tools", "Rosenpass"]
         );
         let debian =
-            Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 - 1\n").unwrap();
+            Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 - 1 0\n").unwrap();
         assert!(debian.missing.is_empty() && debian.forwarding && debian.status && !debian.admin);
     }
 
@@ -549,7 +565,7 @@ mod tests {
             ("51820 1", vec![51820]),
             ("51821,51820,51899 1", vec![51821, 51820, 51899]),
         ] {
-            let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {field}\n");
+            let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {field} 0\n");
             let check = Check::parse(server(), None, line.as_bytes()).unwrap();
             assert_eq!(check.busy, busy);
             assert_eq!(check.movable, field.ends_with('1'));
@@ -558,7 +574,7 @@ mod tests {
             .map(|p| p.to_string())
             .collect::<Vec<_>>()
             .join(",");
-        let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1\n");
+        let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1 0\n");
         assert_eq!(
             Check::parse(server(), None, line.as_bytes())
                 .unwrap()
@@ -593,6 +609,24 @@ mod tests {
     }
 
     #[test]
+    fn an_older_private_helper_is_offered_as_an_update() {
+        let old = Check::parse(
+            server(),
+            None,
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 1\n",
+        )
+        .unwrap();
+        assert!(old.update && !old.movable && old.missing.is_empty());
+        let new = Check::parse(
+            server(),
+            None,
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n",
+        )
+        .unwrap();
+        assert!(!new.update && new.movable);
+    }
+
+    #[test]
     fn an_active_gateway_session_points_to_stop_gateway() {
         for bytes in [&b"error active\n"[..], b"error ACTIVE\n"] {
             assert!(active(bytes));
@@ -605,23 +639,25 @@ mod tests {
     #[test]
     fn gateway_never_displays_untrusted_ssh_output() {
         for value in [
-            "ready ubuntu-24.04 0 0 0 0 0 0 0 1 - 0\n",
-            "ready ubuntu-24.04 0 0 0 0 0 0 0 0 - 1\n",
-            "ready ubuntu-22.04 1 1 1 1 1 1 1 1 - 0\n",
-            "ready ubuntu-24.04 1 2 1 1 1 1 1 1 - 0\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0\nignored\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0",
+            "ready ubuntu-24.04 0 0 0 0 0 0 0 1 - 0 0\n",
+            "ready ubuntu-24.04 0 0 0 0 0 0 0 0 - 1 0\n",
+            "ready ubuntu-22.04 1 1 1 1 1 1 1 1 - 0 0\n",
+            "ready ubuntu-24.04 1 2 1 1 1 1 1 1 - 0 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0\nignored\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0",
             "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 2\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51819 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51900 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 051820 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51820 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820, 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 ,51820 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 +1820 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 eth0:51820 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 2 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 2\n",
+            "ready ubuntu-24.04 0 1 1 1 1 1 1 0 - 0 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51819 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51900 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 051820 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51820 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820, 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 ,51820 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 +1820 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 eth0:51820 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0 0\n",
             "error PASSWORD secret\u{1b}\n",
             "arbitrary server error\n",
         ] {

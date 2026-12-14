@@ -395,6 +395,26 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_check_pin_the_same_gateway_helper() {
+        fn pin(script: &str) -> &str {
+            let pins = script
+                .lines()
+                .filter_map(|line| line.strip_prefix("current="))
+                .collect::<Vec<_>>();
+            assert_eq!(pins.len(), 1);
+            assert!(pins[0].len() == 64 && pins[0].bytes().all(|b| b.is_ascii_hexdigit()));
+            pins[0]
+        }
+        assert_eq!(pin(CHECK), pin(INSTALL));
+        assert_eq!(
+            INSTALL
+                .matches("mclol0/Hopterm/releases/download/v")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn start_only_accepts_bounded_stdin_and_never_expands_the_command() {
         assert!(VpnAction::Start(vec![]).invocation(false, false).is_err());
         assert!(

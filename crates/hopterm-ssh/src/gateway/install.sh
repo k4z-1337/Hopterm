@@ -46,6 +46,9 @@ root=/usr/lib/hopterm/gateway
 helper=$root/hopterm-vpn
 rose=$root/rosenpass
 stamp=$root/helper.sha256
+# The helper inside the pinned gateway package. An older private helper that
+# still matches its stamp is replaced by this one. Never any other file.
+current=002eeae1b25e1488febead712340bd2d849b69914702756a2beba94cff3c5c3e
 rose_hash=76eab37359084d11c4abd4f3ed9d0e1994db5b6b3bdf7b4744f082ec410a103b
 trusted() {
     local info
@@ -73,7 +76,9 @@ existing() {
     fi
     if exists "$helper"; then
         validate "$helper" HELPER 755
-        exists "$stamp" && digest "$helper" "$helper_hash" || fail HELPER_HASH
+        exists "$stamp" || fail HELPER_HASH
+        # The current helper with a stale stamp means an interrupted update.
+        digest "$helper" "$helper_hash" || digest "$helper" "$current" || fail HELPER_HASH
     fi
     if exists "$rose"; then
         validate "$rose" ROSE 755
@@ -96,11 +101,14 @@ if exists /usr/lib/hopterm; then directory /usr/lib/hopterm HOPDIR; fi
 if exists "$root"; then directory "$root" GATEDIR; fi
 existing
 
+# Update an older verified private helper to the pinned one.
+update=0
+if exists "$helper" && ! digest "$helper" "$current"; then update=1; fi
 packages=()
 command -v wg || packages+=(wireguard-tools)
 command -v ip || packages+=(iproute2)
 command -v nft || packages+=(nftables)
-if [[ ! -e $helper || ! -e $rose ]]; then
+if [[ ! -e $helper || $update == 1 || ! -e $rose ]]; then
     command -v curl || packages+=(curl)
     [[ -s /etc/ssl/certs/ca-certificates.crt ]] || packages+=(ca-certificates)
 fi
@@ -125,17 +133,16 @@ download() {
     digest "$1" "$4" || fail HASH
 }
 scratch=$(mktemp -d /var/tmp/hopterm-install.XXXXXXXXXX)
-if [[ ! -e $helper ]]; then
+if [[ ! -e $helper || $update == 1 ]]; then
     download "$scratch/hopterm.deb" \
-        https://github.com/mclol0/Hopterm/releases/download/v1.6.2/hopterm-v1.6.2-x86_64-unknown-linux-gnu.deb \
+        https://github.com/mclol0/Hopterm/releases/download/v1.6.6/hopterm-v1.6.6-x86_64-unknown-linux-gnu.deb \
         33554432 "$deb_hash"
     dpkg-deb --fsys-tarfile "$scratch/hopterm.deb" |
         tar -xOf - ./usr/bin/hopterm-vpn > "$scratch/helper" || fail VERIFY
     [[ -s $scratch/helper ]] || fail VERIFY
-    hash=$(sha256sum "$scratch/helper")
-    helper_hash=${hash%% *}
-    printf '%s\n' "$helper_hash" > "$scratch/hash"
-    if exists "$stamp"; then cmp -s "$stamp" "$scratch/hash" || fail STAMP_HASH; fi
+    digest "$scratch/helper" "$current" || fail HASH
+    printf '%s\n' "$current" > "$scratch/hash"
+    if exists "$stamp" && [[ $update == 0 ]]; then cmp -s "$stamp" "$scratch/hash" || fail STAMP_HASH; fi
 fi
 if [[ ! -e $rose ]]; then
     download "$scratch/rose.tar" \
@@ -155,6 +162,16 @@ publish() {
     rm -- "$candidate"
     candidate=
 }
+# Atomically replace a verified file in the private directory. Helper first,
+# then stamp: check.sh and existing() accept the current helper either way.
+replace() {
+    validate "$2" "$4" "$3"
+    candidate=$(mktemp "$root/.hopterm.XXXXXXXXXX")
+    install -o root -g root -m "$3" -- "$1" "$candidate"
+    cmp -s -- "$1" "$candidate" || fail VERIFY
+    mv -fT -- "$candidate" "$2" || fail "${4}_TYPE"
+    candidate=
+}
 exec 9>>/run/hopterm-vpn.lock
 flock -n 9 || fail BUSY
 inactive
@@ -164,9 +181,16 @@ if ! exists "$root"; then mkdir -m 0755 "$root" || fail GATEDIR; fi
 directory "$root" GATEDIR
 existing
 if [[ -e $scratch/rose ]]; then publish "$scratch/rose" "$rose" 0755 ROSE; fi
-if [[ -e $scratch/helper ]]; then
+if [[ -e $scratch/helper && $update == 1 ]]; then
+    replace "$scratch/helper" "$helper" 755 HELPER
+    replace "$scratch/hash" "$stamp" 644 STAMP
+elif [[ -e $scratch/helper ]]; then
     if ! exists "$stamp"; then publish "$scratch/hash" "$stamp" 0644 STAMP; fi
     publish "$scratch/helper" "$helper" 0755 HELPER
+elif exists "$helper" && [[ $helper_hash != "$current" ]]; then
+    # Finish an interrupted update: the helper is current, the stamp is not.
+    printf '%s\n' "$current" > "$scratch/hash"
+    replace "$scratch/hash" "$stamp" 644 STAMP
 fi
 existing
 [[ -f $helper && -f $rose ]] || fail VERIFY

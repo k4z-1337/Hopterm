@@ -15,8 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "crates/hopterm-ssh/src/gateway"
-PACKAGE_URL = ("https://github.com/mclol0/Hopterm/releases/download/v1.6.2/"
-               "hopterm-v1.6.2-x86_64-unknown-linux-gnu.deb")
+PACKAGE_URL = ("https://github.com/mclol0/Hopterm/releases/download/v1.6.6/"
+               "hopterm-v1.6.6-x86_64-unknown-linux-gnu.deb")
 PRIVATE = Path("/usr/lib/hopterm/gateway")
 HELPER = PRIVATE / "hopterm-vpn"
 STAMP = PRIVATE / "helper.sha256"
@@ -53,19 +53,34 @@ def package():
     return path
 
 
+def pinned(source):
+    # Both scripts name the helper inside the pinned package exactly once.
+    found = re.findall(r"^current=([0-9a-f]{64})$", source, re.M)
+    if len(found) != 1:
+        raise RuntimeError("Review the pinned gateway helper after installer changes")
+    return found[0]
+
+
 def fixture(deb):
     # Test this build before publication. Only this in-memory copy can fetch a
     # file URL. Redirects stay HTTPS-only and the real Rosenpass download runs.
     source = (SCRIPTS / "install.sh").read_text()
+    check = (SCRIPTS / "check.sh").read_text()
     if source.count(PACKAGE_URL) != 1 or source.count("--proto '=https'") != 1:
         raise RuntimeError("Review the gateway download fixture after installer changes")
+    if pinned(source) != pinned(check):
+        raise RuntimeError("check.sh and install.sh pin different gateway helpers")
     source = source.replace(PACKAGE_URL, deb.as_uri()).replace("--proto '=https'", "--proto '=https,file'")
     with tempfile.TemporaryDirectory() as directory:
         run("Extract package", "dpkg-deb", "--extract", deb, directory)
         helper = Path(directory) / "usr/bin/hopterm-vpn"
         if not stat.S_ISREG(helper.lstat().st_mode):
             raise RuntimeError("Expected a regular packaged helper")
-        return source, digest(deb), digest(helper)
+        helper_hash = digest(helper)
+    # Pin this build's helper in place of the published one.
+    global CHECK
+    CHECK = check.replace(pinned(check), helper_hash)
+    return source.replace(pinned(source), helper_hash), digest(deb), helper_hash
 
 
 def install(script, checksum, expected="installed"):
@@ -76,8 +91,11 @@ def install(script, checksum, expected="installed"):
         raise RuntimeError(f"Expected {expected}, got {code}")
 
 
-def preflight(installed, forwarding):
-    script = (SCRIPTS / "check.sh").read_text()
+CHECK = None
+
+
+def preflight(installed, forwarding, update=False):
+    script = CHECK
     route = run("Route", "/bin/sh", "-c", script, "hopterm-route")
     if route != ("private\n" if installed else "missing\n"):
         raise RuntimeError(f"Wrong gateway route (installed={installed})")
@@ -87,9 +105,12 @@ def preflight(installed, forwarding):
                    for tool in ("wg", "nft", "ip"))
     # The disposable host runs no other WireGuard or Rosenpass listener, and
     # the freshly installed helper answers the unprivileged capability probe.
-    flags = f"{present} {wg} {present} {nft} {ip} {forwarding} 1 {present} - {present}"
+    current = str(int(installed and not update))
+    status = current
+    flags = (f"{present} {wg} {present} {nft} {ip} {forwarding} 1 {status} - {current} "
+             f"{int(update)}")
     if output != f"ready ubuntu-24.04 {flags}\n":
-        safe = re.fullmatch(r"(?:ready ubuntu-24\.04(?: [01]){8} (?:-|518[2-9][0-9](?:,518[2-9][0-9])*) [01]|error [A-Za-z_]+)\n", output)
+        safe = re.fullmatch(r"(?:ready ubuntu-24\.04(?: [01]){8} (?:-|518[2-9][0-9](?:,518[2-9][0-9])*) [01] [01]|error [A-Za-z_]+)\n", output)
         detail = output.strip() if safe else "unexpected reply"
         raise RuntimeError(f"Incorrect preflight (installed={installed}): {detail}")
 
@@ -200,6 +221,31 @@ def main():
     if FORWARDING.read_text().strip() != forwarding or Path("/sys/class/net/ht-vpn0").exists():
         raise RuntimeError("Setup changed forwarding or created a VPN interface")
     print("::notice::Verified private hashes, status, repeat setup and key reuse without global tools")
+
+    # An older helper that still matches its stamp is updated in place, and
+    # nothing else changes. /usr/bin/false stands in for the older release.
+    def stage_stamp(value):
+        with tempfile.NamedTemporaryFile() as stamp:
+            stamp.write((value + "\n").encode())
+            stamp.flush()
+            run("Stage stamp", "sudo", "-n", "install", "-m", "0644", stamp.name, STAMP)
+    run("Stage older helper", "sudo", "-n", "install", "-m", "0755", sentinel, HELPER)
+    stage_stamp(sentinel_hash)
+    preflight(True, forwarding, update=True)
+    install(script, checksum)
+    preflight(True, forwarding)
+    updated = verify(helper_hash)
+    if updated[1] != first[1] or snapshot(ROSENPASS, ROSE_HASH) != first[0][1]:
+        raise RuntimeError("Updating the helper changed the identity or Rosenpass")
+    # An update interrupted between helper and stamp is repaired.
+    stage_stamp(sentinel_hash)
+    preflight(True, forwarding)
+    install(script, checksum)
+    if verify(helper_hash)[1] != first[1]:
+        raise RuntimeError("Repairing the stamp changed the identity")
+    if FORWARDING.read_text().strip() != forwarding or Path("/sys/class/net/ht-vpn0").exists():
+        raise RuntimeError("Updating changed forwarding or created a VPN interface")
+    print("::notice::Updated an older verified helper and repaired an interrupted update")
 
 
 if __name__ == "__main__":

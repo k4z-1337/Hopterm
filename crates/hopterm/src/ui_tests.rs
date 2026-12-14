@@ -1554,7 +1554,7 @@ fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
     let mut panel = take_vpn(&mut h);
     // Installed and forwarding, but sudo needs a password: no install review.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 0\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 0 0\n")
         .unwrap_err();
     assert!(error.contains("Use a server sudo password") && !panel.reviewing_pair());
     h.app.dialog = Some(Dialog::Vpn(panel));
@@ -1593,7 +1593,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
     let mut panel = take_vpn(&mut h);
     // A 1.6.2 gateway helper can only listen on 51820: refuse before any keys.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 0\n")
         .unwrap_err();
     assert!(error.starts_with("UDP port 51820 on the gateway is already used by another program"));
     assert!(error.contains("existing WireGuard interface") && error.contains("Set up gateway"));
@@ -1602,7 +1602,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
     let error = panel
         .simulate_prepare_check(
             &h.app,
-            b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 51821,51820 0\n",
+            b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 51821,51820 0 0\n",
         )
         .unwrap_err();
     assert!(error.starts_with("UDP ports 51820 and 51821 on the gateway"));
@@ -1610,7 +1610,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
     panel
         .simulate_prepare_check(
             &h.app,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51822 1\n",
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51822 1 0\n",
         )
         .unwrap();
     let (ports, note) = panel.pending_ports().unwrap();
@@ -1620,7 +1620,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
     // An old helper on this computer still limits the choice to 51820.
     panel.simulate_local_ports(false);
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n")
         .unwrap_err();
     assert!(error.contains("this computer's VPN tools"));
     let moved = Plan::client("203.0.113.7", None, "1.1.1.1")
@@ -1630,7 +1630,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
         .simulate_plan_check(
             &h.app,
             moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1\n",
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1 0\n",
         )
         .unwrap_err();
     assert!(error.starts_with("HopTerm can only use UDP 51820 and 51821"));
@@ -1639,7 +1639,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
         .simulate_plan_check(
             &h.app,
             moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0\n",
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0\n",
         )
         .unwrap_err();
     assert!(error.contains("Set up gateway"));
@@ -1648,7 +1648,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
         .simulate_plan_check(
             &h.app,
             moved.clone(),
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n",
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n",
         )
         .unwrap();
     assert_eq!(panel.pending_ports().unwrap(), (moved.ports(), ""));
@@ -1660,7 +1660,7 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
         .simulate_plan_check(
             &h.app,
             saved,
-            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51831 1\n",
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51831 1 0\n",
         )
         .unwrap();
     assert_eq!(panel.pending_ports().unwrap().0, Ports::DEFAULT);
@@ -1671,23 +1671,39 @@ fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
     let error = panel
         .simulate_prepare_check(
             &h.app,
-            format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1\n").as_bytes(),
+            format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1 0\n").as_bytes(),
         )
         .unwrap_err();
     assert!(error.starts_with("UDP ports 51820 and 51821") && error.contains("No free pair"));
     // Set up gateway still runs and explains the choice.
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0\n");
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 0\n");
     let (_, note) = panel.messages();
     assert!(note.starts_with("Gateway tools and forwarding are available. UDP port 51820"));
     assert!(note.ends_with("update the gateway tools with Set up gateway."));
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n");
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1 0\n");
     assert!(
         panel
             .messages()
             .1
             .ends_with("Prepare keys will pick free ports and leave it alone.")
     );
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 51820 0\n");
+    // An older private helper: Set up gateway offers the update, Prepare
+    // keys keeps working while the default ports are free.
+    panel
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 1\n")
+        .unwrap();
+    assert_eq!(panel.pending_ports().unwrap().0, Ports::DEFAULT);
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0 1\n");
+    h.app.dialog = Some(Dialog::Vpn(panel));
+    h.button("Install on gateway");
+    assert!(
+        h.visible
+            .iter()
+            .any(|(text, _)| text.starts_with("Update the HopTerm gateway helper"))
+    );
+    h.activate("Back");
+    let mut panel = take_vpn(&mut h);
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 51820 0 0\n");
     h.app.dialog = Some(Dialog::Vpn(panel));
     h.button("Install on gateway");
     assert!(
@@ -1759,7 +1775,7 @@ fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
     let Some(crate::dialogs::Dialog::Vpn(mut panel)) = h.app.dialog.take() else {
         panic!()
     };
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 - 0\n");
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 - 0 0\n");
     h.app.dialog = Some(crate::dialogs::Dialog::Vpn(panel));
     h.activate("Install on gateway");
     h.button("I reviewed and approve this change");
