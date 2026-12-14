@@ -13,7 +13,7 @@ mod windows;
 use super::{App, Tab, style::*};
 use egui::{ComboBox, Key, TextEdit, Ui};
 use hopterm_ssh::{Command, VpnAction, VpnRequest};
-use hopterm_vpn::{Identity, Plan, Setup};
+use hopterm_vpn::{Identity, Plan, Ports, Setup};
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
@@ -25,6 +25,39 @@ const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windo
 const SETUP: &str = "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md";
 type Reply = Result<Vec<u8>, String>;
 const LOST: &str = "Result unknown. Check the client and gateway before trying again.";
+
+/// Ask the installed local helper, without privileges, whether it accepts
+/// ports other than 51820/51821. Helpers up to 1.6.5 fail the probe.
+fn local_ports() -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    if cfg!(test) || Installation::check() != Installation::Ready {
+        return cfg!(test);
+    }
+    #[cfg(windows)]
+    let helper = r"C:\Program Files\HopTerm VPN\hopterm-vpn.exe";
+    #[cfg(target_os = "macos")]
+    let helper = "/Library/PrivilegedHelperTools/io.github.mclol0.hopterm.vpn";
+    #[cfg(target_os = "linux")]
+    let helper = "/usr/bin/hopterm-vpn";
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        if cfg!(test) {
+            return true;
+        }
+        let mut cmd = std::process::Command::new(helper);
+        cmd.arg("capabilities")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+        cmd.output().is_ok_and(|out| {
+            out.status.success()
+                && out.stdout == format!("{}\n", hopterm_vpn::CAPABILITIES).as_bytes()
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    false
+}
 
 fn local(action: VpnAction) -> Receiver<Reply> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -150,6 +183,12 @@ pub struct Panel {
     installation: Installation,
     tab: u64,
     endpoint: String,
+    /// WireGuard UDP port on the gateway. Empty picks one automatically.
+    port: String,
+    /// The local helper accepts ports other than 51820/51821.
+    local_ports: bool,
+    /// Why the review uses different ports than requested.
+    port_note: String,
     full: bool,
     routes: String,
     dns: String,
@@ -181,6 +220,9 @@ impl Panel {
             },
             tab: 0,
             endpoint: String::new(),
+            port: String::new(),
+            local_ports: local_ports(),
+            port_note: String::new(),
             full: false,
             routes: String::new(),
             dns: String::new(),
@@ -221,6 +263,7 @@ impl Panel {
         // Restore the reviewed settings so Connect is one click away.
         if let Some(plan) = self.saved(g).map(|s| s.plan.clone()) {
             self.endpoint = plan.endpoint.to_string();
+            self.port = plan.ports.map(|p| p.wg.to_string()).unwrap_or_default();
             self.full = plan.dns.is_some();
             self.dns = plan.dns.map(|ip| ip.to_string()).unwrap_or_default();
             self.routes = plan
@@ -270,6 +313,7 @@ impl Panel {
             Waiting::Install => {
                 exact("installed")?;
                 self.installation = Installation::check();
+                self.local_ports = local_ports();
                 self.note =
                     "Windows VPN tools installed. Select a trusted Linux gateway to prepare keys."
                         .into();
@@ -376,6 +420,7 @@ impl Panel {
                 }
                 if ui.add(ActionButton::new("Check again")).clicked() {
                     self.installation = Installation::check();
+                    self.local_ports = local_ports();
                 }
             });
             ui.weak("See Setup & recovery below for installation and permissions.");
@@ -426,7 +471,22 @@ impl Panel {
                         .hint_text("Gateway address")
                         .char_limit(15),
                 );
-                ui.weak("WireGuard 51820   ·   Rosenpass 51821");
+            });
+            ui.horizontal(|ui| {
+                ui.label("WireGuard port");
+                ui.add(
+                    TextEdit::singleline(&mut self.port)
+                        .desired_width(70.)
+                        .hint_text("Auto")
+                        .char_limit(5),
+                );
+                match self.port.trim().parse::<u16>().map(Ports::new) {
+                    Ok(Ok(p)) => ui.weak(format!("Rosenpass {}   ·   UDP on the gateway", p.rp)),
+                    _ if self.port.trim().is_empty() => ui.weak(
+                        "Rosenpass uses the next port. Auto prefers 51820 and picks a free pair if another program uses it.",
+                    ),
+                    _ => ui.weak("Rosenpass uses the next port."),
+                };
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.add(ActionButton::new("Set up gateway…")).clicked() {
@@ -478,7 +538,14 @@ impl Panel {
                 &self.endpoint,
                 (!self.full).then_some(self.routes.as_str()),
                 &self.dns,
-            );
+            )
+            .and_then(|plan| match self.port.trim() {
+                "" => Ok(plan),
+                port => {
+                    let wg = port.parse().map_err(|_| Ports::new(0).unwrap_err())?;
+                    Ok(plan.with_ports(Ports::new(wg)?))
+                }
+            });
             let saved = self.saved(g).cloned();
             let connect = saved
                 .as_ref()
@@ -582,6 +649,15 @@ impl Panel {
                 ui.monospace(format!("Client  {}", p.client.own.fingerprint()));
                 ui.monospace(format!("Gateway {}", p.client.peer.fingerprint()));
                 rule(ui);
+                ui.strong(format!("{}   ·   UDP on the gateway", plan.ports()));
+                if !self.port_note.is_empty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, &self.port_note);
+                } else if plan.ports.is_some() {
+                    let Ports { wg, rp } = plan.ports();
+                    ui.weak(format!(
+                        "Allow inbound UDP {wg} and {rp} in the server and cloud firewall."
+                    ));
+                }
                 if let Some(dns) = plan.dns {
                     ui.strong(format!("All IPv4   ·   DNS {dns}   ·   IPv6 blocked"));
                 } else {
@@ -838,6 +914,19 @@ impl Panel {
     }
     pub(crate) fn messages(&self) -> (&str, &str) {
         (&self.error, &self.note)
+    }
+    pub(crate) fn simulate_port(&mut self, port: &str) {
+        self.port = port.into();
+    }
+    pub(crate) fn simulate_local_ports(&mut self, movable: bool) {
+        self.local_ports = movable;
+    }
+    /// Ports of the plan waiting for this computer's keys, and why they moved.
+    pub(crate) fn pending_ports(&self) -> Option<(Ports, &str)> {
+        match &self.waiting {
+            Some((Waiting::LocalKeys(_, plan), _)) => Some((plan.ports(), &self.port_note)),
+            _ => None,
+        }
     }
 }
 

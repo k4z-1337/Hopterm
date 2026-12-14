@@ -9,7 +9,11 @@ const TUNNEL: Ipv4Net = Ipv4Net::new_assert(Ipv4Addr::new(10, 203, 74, 0), 30);
 const LOCAL: Ipv4Addr = Ipv4Addr::new(10, 203, 74, 2);
 const MAX_ROUTES: usize = 16;
 const MARKER: &[u8; 8] = b"HT-WFP01";
-pub(super) const MAX_RECORD: usize = 36 + MAX_ROUTES * 5;
+/// Version 2 adds the two ports after the endpoint. Sessions on the default
+/// ports keep writing version 1, so older helpers can still disconnect them.
+const MARKER2: &[u8; 8] = b"HT-WFP02";
+pub(super) const DEFAULT_PORTS: (u16, u16) = (51820, 51821);
+pub(super) const MAX_RECORD: usize = 40 + MAX_ROUTES * 5;
 pub(super) const CHANGED: &str =
     "The HopTerm VPN filter policy has changed. No rules were removed.";
 
@@ -18,6 +22,7 @@ pub(super) struct Policy {
     pub session: Uuid,
     luid: u64,
     endpoint: Ipv4Addr,
+    ports: (u16, u16),
     routes: Vec<Ipv4Net>,
 }
 
@@ -55,10 +60,14 @@ impl Policy {
         session: Uuid,
         luid: u64,
         endpoint: Ipv4Addr,
+        ports: (u16, u16),
         routes: &[Ipv4Net],
     ) -> Result<Self, String> {
         if session.is_nil()
             || luid == 0
+            || ports.0 < 1024
+            || ports.1 != ports.0.wrapping_add(1)
+            || ports.1 == 0
             || routes.len() > MAX_ROUTES
             || endpoint.is_unspecified()
             || endpoint.is_loopback()
@@ -80,6 +89,7 @@ impl Policy {
             session,
             luid,
             endpoint,
+            ports,
             routes: routes.to_vec(),
         })
     }
@@ -88,10 +98,15 @@ impl Policy {
     // lets disconnect reconstruct exact expected rules after a crash.
     pub fn record(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MAX_RECORD);
-        bytes.extend(MARKER);
+        let moved = self.ports != DEFAULT_PORTS;
+        bytes.extend(if moved { MARKER2 } else { MARKER });
         bytes.extend(self.session.as_bytes());
         bytes.extend(self.luid.to_le_bytes());
         bytes.extend(self.endpoint.octets());
+        if moved {
+            bytes.extend(self.ports.0.to_le_bytes());
+            bytes.extend(self.ports.1.to_le_bytes());
+        }
         for net in &self.routes {
             bytes.extend(net.addr().octets());
             bytes.push(net.prefix_len());
@@ -100,22 +115,35 @@ impl Policy {
     }
 
     pub fn parse(session: Uuid, bytes: &[u8]) -> Result<Self, String> {
-        if !(36..=MAX_RECORD).contains(&bytes.len())
-            || !bytes.starts_with(MARKER)
+        let moved = bytes.starts_with(MARKER2);
+        let head = if moved { 40 } else { 36 };
+        if !(head..=MAX_RECORD).contains(&bytes.len())
+            || !(moved || bytes.starts_with(MARKER))
             || bytes[8..24] != *session.as_bytes()
-            || !(bytes.len() - 36).is_multiple_of(5)
+            || !(bytes.len() - head).is_multiple_of(5)
+            || !moved && bytes.len() > MAX_RECORD - 4
         {
             return Err(CHANGED.into());
         }
         let luid = u64::from_le_bytes(bytes[24..32].try_into().map_err(|_| CHANGED)?);
         let ip = |b: &[u8]| Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-        let routes = bytes[36..]
+        let ports = if moved {
+            let port = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
+            let ports = (port(&bytes[36..38]), port(&bytes[38..40]));
+            if ports == DEFAULT_PORTS {
+                return Err(CHANGED.into());
+            }
+            ports
+        } else {
+            DEFAULT_PORTS
+        };
+        let routes = bytes[head..]
             .as_chunks::<5>()
             .0
             .iter()
             .map(|b| Ipv4Net::new(ip(b), b[4]).map_err(|_| CHANGED))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(session, luid, ip(&bytes[32..36]), &routes).map_err(|_| CHANGED.into())
+        Self::new(session, luid, ip(&bytes[32..36]), ports, &routes).map_err(|_| CHANGED.into())
     }
 
     pub fn rules(&self) -> Vec<Rule> {
@@ -134,7 +162,7 @@ impl Policy {
             // Only WireGuard and Rosenpass UDP ports may reach the peer
             // directly. Packet filters alone cannot see transport ports.
             for layer in [Connect4, Transport4] {
-                for check in [NotUdp, Below(51820), Above(51821)] {
+                for check in [NotUdp, Below(self.ports.0), Above(self.ports.1)] {
                     block(layer, vec![Peer(self.endpoint), check]);
                 }
             }

@@ -293,7 +293,7 @@ impl Record {
         ];
         let client = self.plan.role == Role::Client;
         let allowed = if !client {
-            args.extend(["listen-port".into(), "51820".into()]);
+            args.extend(["listen-port".into(), self.plan.ports().wg.to_string()]);
             "10.203.74.2/32".into()
         } else if self.plan.routes.is_empty() {
             "0.0.0.0/0".into()
@@ -316,7 +316,7 @@ impl Record {
         if client {
             args.extend([
                 "endpoint".into(),
-                format!("{}:51820", self.plan.endpoint),
+                format!("{}:{}", self.plan.endpoint, self.plan.ports().wg),
                 "persistent-keepalive".into(),
                 "25".into(),
             ]);
@@ -344,8 +344,8 @@ impl Record {
 
     fn rp_args(&self) -> Vec<String> {
         let listener = match self.plan.role {
-            Role::Client => "0.0.0.0:0",
-            Role::Gateway => "0.0.0.0:51821",
+            Role::Client => "0.0.0.0:0".to_owned(),
+            Role::Gateway => format!("0.0.0.0:{}", self.plan.ports().rp),
         };
         let mut args = [
             "exchange",
@@ -354,7 +354,7 @@ impl Record {
             "public-key",
             keys::PUBLIC,
             "listen",
-            listener,
+            &listener,
             "peer",
             "public-key",
             PEER_KEY,
@@ -362,7 +362,10 @@ impl Record {
         .map(String::from)
         .to_vec();
         if self.plan.role == Role::Client {
-            args.extend(["endpoint".into(), format!("{}:51821", self.plan.endpoint)])
+            args.extend([
+                "endpoint".into(),
+                format!("{}:{}", self.plan.endpoint, self.plan.ports().rp),
+            ])
         }
         args.extend(["wireguard".into(), DEVICE.into(), self.peer.clone()]);
         args

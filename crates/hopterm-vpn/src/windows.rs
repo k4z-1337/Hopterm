@@ -184,6 +184,12 @@ impl<'a> Action<'a> {
 }
 
 pub(super) fn run() -> Result<()> {
+    // Unprivileged, read-only feature probe. See hopterm_vpn::CAPABILITIES.
+    let probe = std::env::args().skip(1).collect::<Vec<_>>();
+    if probe == ["capabilities"] {
+        println!("{}", hopterm_vpn::CAPABILITIES);
+        return Ok(());
+    }
     installation()?;
     let mut args = std::env::args().skip(1);
     let arg = args.next().ok_or(INVALID)?;

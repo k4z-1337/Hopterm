@@ -13,9 +13,10 @@ pub(super) fn rules(state: &State) -> String {
     if state.plan.routes.is_empty() {
         let peer = state.plan.endpoint;
         let uplink = &state.uplink;
+        let hopterm_vpn::Ports { wg, rp } = state.plan.ports();
         // Direct traffic to the peer is limited to the two root-owned UDP
         // transports. A stale endpoint route must not loop back into utun.
-        lines.push(format!("pass out quick on {uplink} inet proto udp from any to {peer} port 51820:51821 user 0 no state"));
+        lines.push(format!("pass out quick on {uplink} inet proto udp from any to {peer} port {wg}:{rp} user 0 no state"));
         lines.push(format!("block drop out quick inet from any to {peer}"));
     }
     // Never create floating states that could follow a flow onto a different

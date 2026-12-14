@@ -10,29 +10,36 @@ pub(super) struct Check {
     forwarding: bool,
     admin: bool,
     status: bool,
-    /// Bit 1: UDP 51820 is bound by another program. Bit 2: UDP 51821.
-    ports: u8,
+    /// UDP ports from [`Ports::SEARCH`] that other programs hold on the gateway.
+    busy: Vec<u16>,
+    /// The installed gateway helper accepts ports other than the default.
+    movable: bool,
     enable: bool,
 }
 
 const UNEXPECTED: &str = "Unexpected gateway reply. Check the server and run Set up gateway again.";
 const RUNNING: &str = "Gateway already running. HopTerm cannot confirm that its session belongs to this computer. Choose Stop gateway, then Connect.";
 const SUDO: &str = "This server needs a sudo password for gateway actions. Select Use a server sudo password, enter it, then choose Prepare keys or Connect again.";
-/// The pinned 1.6.2 gateway helper always listens on these two ports.
-pub(super) fn busy_ports(ports: u8) -> Option<&'static str> {
-    match ports {
-        1 => Some(
-            "UDP port 51820 on the gateway is already used by another program, such as an existing WireGuard interface. Stop it or move it to another port, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+/// Which of the chosen ports another program already holds on the gateway.
+pub(super) fn busy_message(busy: &[u16], ports: Ports) -> Option<String> {
+    let Ports { wg, rp } = ports;
+    Some(match (busy.contains(&wg), busy.contains(&rp)) {
+        (false, false) => return None,
+        (true, false) => format!(
+            "UDP port {wg} on the gateway is already used by another program, such as an existing WireGuard interface."
         ),
-        2 => Some(
-            "UDP port 51821 on the gateway is already used by another program, such as a Rosenpass service. Stop it or move it to another port, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+        (false, true) => format!(
+            "UDP port {rp} on the gateway is already used by another program, such as a Rosenpass service."
         ),
-        3 => Some(
-            "UDP ports 51820 and 51821 on the gateway are already used by other programs, such as an existing WireGuard interface. Stop them or move them to other ports, then try again. HopTerm's gateway uses UDP 51820 and 51821.",
+        (true, true) => format!(
+            "UDP ports {wg} and {rp} on the gateway are already used by other programs, such as an existing WireGuard interface."
         ),
-        _ => None,
-    }
+    })
 }
+const UPDATE_GATEWAY: &str =
+    "To keep it and let HopTerm pick free ports, update the gateway tools with Set up gateway.";
+const UPDATE_LOCAL: &str = "To keep it and let HopTerm pick free ports, update this computer's VPN tools. See Setup & recovery.";
+const FULL: &str = "No free pair of UDP ports from 51820 to 51899 on the gateway. Enter a WireGuard port outside that range, then try again.";
 fn active(bytes: &[u8]) -> bool {
     matches!(bytes, b"error active\n" | b"error ACTIVE\n")
 }
@@ -136,7 +143,8 @@ fn platform(name: &str) -> Option<String> {
 
 impl Check {
     fn parse(server: Gateway, resume: Option<Plan>, bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > 100 {
+        // 80 five-digit ports, their commas and the fixed fields.
+        if bytes.len() > 600 {
             return Err(UNEXPECTED.into());
         }
         let line = std::str::from_utf8(bytes)
@@ -155,17 +163,38 @@ impl Check {
             forward,
             admin,
             status,
-            ports,
+            busy,
+            movable,
         ] = fields.as_slice()
         else {
             return Err(failure(bytes).into());
         };
         if !fields[2..10].iter().all(|s| matches!(*s, "0" | "1"))
-            || !matches!(*ports, "0" | "1" | "2" | "3")
-            || *helper == "0" && *status == "1"
+            || !matches!(*movable, "0" | "1")
+            || *helper == "0" && (*status == "1" || *movable == "1")
         {
             return Err(UNEXPECTED.into());
         }
+        let busy = if *busy == "-" {
+            Vec::new()
+        } else {
+            let ports = busy
+                .split(',')
+                .map(|p| {
+                    p.parse::<u16>()
+                        .ok()
+                        .filter(|n| p.len() == 5 && Ports::SEARCH.contains(n))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(UNEXPECTED)?;
+            let mut unique = ports.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            if unique.len() != ports.len() {
+                return Err(UNEXPECTED.into());
+            }
+            ports
+        };
         let mut missing = Vec::new();
         for (flag, tool) in [
             (helper, "HopTerm helper"),
@@ -186,7 +215,8 @@ impl Check {
             forwarding: *forward == "1",
             admin: *admin == "1",
             status: *status == "1",
-            ports: ports.parse().map_err(|_| UNEXPECTED)?,
+            busy,
+            movable: *movable == "1",
             enable: false,
         })
     }
@@ -224,8 +254,9 @@ impl Check {
             ui.weak("Required to route traffic. This affects all interfaces and stays on after disconnect. Only enable it on a server with appropriate firewall rules.");
         }
         ui.weak("Firewall rules are unchanged. Allow inbound UDP 51820 and 51821 from your PC and forwarding for the VPN subnet.");
-        if let Some(busy) = busy_ports(self.ports) {
+        if let Some(busy) = busy_message(&self.busy, Ports::DEFAULT) {
             ui.colored_label(ui.visuals().warn_fg_color, busy);
+            ui.weak("Installing updates the gateway tools so Prepare keys can pick free ports and leave that program alone.");
         }
         if !self.admin && admin.is_none() {
             *admin = Some((self.server.clone(), Secret::default()));
@@ -287,6 +318,7 @@ impl Panel {
     }
 
     pub(super) fn check_gateway(&mut self, app: &App, g: &Gateway, plan: Option<Plan>) {
+        self.port_note.clear();
         match self.remote(app, g, VpnAction::CheckGateway) {
             Ok(rx) => self.begin(Waiting::Check(g.clone(), plan), rx),
             Err(e) => self.error = e,
@@ -319,13 +351,13 @@ impl Panel {
             self.begin(Waiting::LocalKeys(g, plan), local(VpnAction::Identity));
             return Ok(());
         }
-        let check = Check::parse(g, plan, &bytes)?;
-        // Starting would fail at the WireGuard or Rosenpass listen port and
-        // could leave a half-configured session. Setup alone stays available.
-        let busy = busy_ports(check.ports);
-        if let (Some(busy), Some(_)) = (busy, &check.resume) {
-            return Err(busy.into());
+        let mut check = Check::parse(g, plan, &bytes)?;
+        // Starting would fail at a WireGuard or Rosenpass listen port and could
+        // leave a half-configured session. Setup alone stays available.
+        if let Some(plan) = check.resume.take() {
+            check.resume = Some(self.choose_ports(&check, plan)?);
         }
+        let busy = busy_message(&check.busy, Ports::DEFAULT);
         let authenticated = self
             .admin
             .as_ref()
@@ -341,7 +373,12 @@ impl Panel {
                 );
             } else {
                 self.note = match busy {
-                    Some(busy) => format!("Gateway tools and forwarding are available. {busy}"),
+                    Some(busy) if check.movable => format!(
+                        "Gateway tools and forwarding are available. {busy} Prepare keys will pick free ports and leave it alone."
+                    ),
+                    Some(busy) => format!(
+                        "Gateway tools and forwarding are available. {busy} {UPDATE_GATEWAY}"
+                    ),
                     None => "Gateway tools and forwarding are available. Choose Prepare keys to continue.".into(),
                 };
             }
@@ -359,6 +396,36 @@ impl Panel {
             self.review = Some(Review::Gateway(check));
         }
         Ok(())
+    }
+
+    /// Keep the requested ports when they are free. Otherwise pick the first
+    /// free pair, but only if both helpers can listen somewhere else.
+    fn choose_ports(&mut self, check: &Check, plan: Plan) -> Result<Plan, String> {
+        let movable = check.movable && self.local_ports;
+        let update = if check.movable {
+            UPDATE_LOCAL
+        } else {
+            UPDATE_GATEWAY
+        };
+        if plan.ports.is_some() && !movable {
+            return Err(format!(
+                "HopTerm can only use UDP 51820 and 51821 until both VPN helpers are updated. Clear the WireGuard port or update them. {update}"
+            ));
+        }
+        let Some(busy) = busy_message(&check.busy, plan.ports()) else {
+            return Ok(plan);
+        };
+        if !movable {
+            return Err(format!(
+                "{busy} Stop it or move it to another port, then try again. {update}"
+            ));
+        }
+        let ports = Ports::first_free(&check.busy).ok_or_else(|| format!("{busy} {FULL}"))?;
+        self.port_note = format!(
+            "{busy} HopTerm chose WireGuard {} and Rosenpass {} instead and leaves the other program alone. Allow inbound UDP {} and {} in the server and cloud firewall.",
+            ports.wg, ports.rp, ports.wg, ports.rp
+        );
+        Ok(plan.with_ports(ports))
     }
 
     pub(super) fn install(&mut self, app: &App, check: Check) -> Result<(), String> {
@@ -427,8 +494,17 @@ impl Panel {
     }
     /// Run a Prepare (or Connect, if one is pending) preflight reply.
     pub(crate) fn simulate_prepare_check(&mut self, app: &App, bytes: &[u8]) -> Result<(), String> {
-        let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
         let plan = Plan::client("203.0.113.7", None, "1.1.1.1").unwrap();
+        self.simulate_plan_check(app, plan, bytes)
+    }
+    pub(crate) fn simulate_plan_check(
+        &mut self,
+        app: &App,
+        plan: Plan,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let g = Gateway::for_tab(&app.tabs[0], app).unwrap();
+        self.port_note.clear();
         let result = self.checked(app, g, Some(plan), bytes.to_vec());
         if let Err(e) = &result {
             self.error = e.clone();
@@ -451,30 +527,64 @@ mod tests {
     #[test]
     fn gateway_review_keeps_forwarding_off_until_selected() {
         let check =
-            Check::parse(server(), None, b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 0\n").unwrap();
+            Check::parse(server(), None, b"ready ubuntu-24.04 0 0 0 1 1 0 1 0 - 0\n").unwrap();
         assert!(!check.enable && !check.forwarding && check.admin);
         assert_eq!(
             check.missing,
             ["HopTerm helper", "WireGuard tools", "Rosenpass"]
         );
-        let debian = Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 0\n").unwrap();
+        let debian =
+            Check::parse(server(), None, b"ready debian-13 1 1 1 1 1 1 0 1 - 1\n").unwrap();
         assert!(debian.missing.is_empty() && debian.forwarding && debian.status && !debian.admin);
     }
 
     #[test]
     fn busy_gateway_ports_are_parsed_and_named() {
-        for (flag, ports) in [("0", 0), ("1", 1), ("2", 2), ("3", 3)] {
-            let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {flag}\n");
+        for (field, busy) in [
+            ("- 0", vec![]),
+            ("51820 1", vec![51820]),
+            ("51821,51820,51899 1", vec![51821, 51820, 51899]),
+        ] {
+            let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {field}\n");
             let check = Check::parse(server(), None, line.as_bytes()).unwrap();
-            assert_eq!(check.ports, ports);
-            assert_eq!(busy_ports(ports).is_some(), ports != 0);
+            assert_eq!(check.busy, busy);
+            assert_eq!(check.movable, field.ends_with('1'));
         }
-        assert!(busy_ports(1).unwrap().starts_with("UDP port 51820 "));
-        assert!(busy_ports(2).unwrap().starts_with("UDP port 51821 "));
+        let all = Ports::SEARCH
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let line = format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1\n");
+        assert_eq!(
+            Check::parse(server(), None, line.as_bytes())
+                .unwrap()
+                .busy
+                .len(),
+            80
+        );
+        let d = Ports::DEFAULT;
+        assert_eq!(busy_message(&[], d), None);
+        assert_eq!(busy_message(&[51830], d), None);
         assert!(
-            busy_ports(3)
+            busy_message(&[51820], d)
+                .unwrap()
+                .starts_with("UDP port 51820 ")
+        );
+        assert!(
+            busy_message(&[51821], d)
+                .unwrap()
+                .starts_with("UDP port 51821 ")
+        );
+        assert!(
+            busy_message(&[51821, 51820], d)
                 .unwrap()
                 .starts_with("UDP ports 51820 and 51821 ")
+        );
+        let moved = Ports::new(51830).unwrap();
+        assert!(
+            busy_message(&[51831], moved)
+                .unwrap()
+                .starts_with("UDP port 51831 ")
         );
     }
 
@@ -491,16 +601,23 @@ mod tests {
     #[test]
     fn gateway_never_displays_untrusted_ssh_output() {
         for value in [
-            "ready ubuntu-24.04 0 0 0 0 0 0 0 1 0\n",
-            "ready ubuntu-22.04 1 1 1 1 1 1 1 1 0\n",
-            "ready ubuntu-24.04 1 2 1 1 1 1 1 1 0\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0\nignored\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 4\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 -1\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 01\n",
-            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0 0\n",
+            "ready ubuntu-24.04 0 0 0 0 0 0 0 1 - 0\n",
+            "ready ubuntu-24.04 0 0 0 0 0 0 0 0 - 1\n",
+            "ready ubuntu-22.04 1 1 1 1 1 1 1 1 - 0\n",
+            "ready ubuntu-24.04 1 2 1 1 1 1 1 1 - 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0\nignored\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 0\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 2\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51819 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51900 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 051820 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51820 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820, 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 ,51820 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 +1820 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 eth0:51820 1\n",
+            "ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0 0\n",
             "error PASSWORD secret\u{1b}\n",
             "arbitrary server error\n",
         ] {

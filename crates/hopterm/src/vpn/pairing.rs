@@ -7,10 +7,13 @@ use hopterm_vpn::{Plan, Role};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const NAME: &str = "vpn-pairings-v1.json";
+/// Version 2 may hold chosen ports, which HopTerm 1.6.5 and older refuse.
+/// They keep reading their untouched version 1 file instead.
+const NAME: &str = "vpn-pairings-v2.json";
+const OLD: &str = "vpn-pairings-v1.json";
 const LIMIT: usize = 32;
 const INVALID: &str =
-    "Cannot read vpn-pairings-v1.json. Saved VPN pairings are unavailable. The file was preserved.";
+    "Cannot read vpn-pairings-v2.json. Saved VPN pairings are unavailable. The file was preserved.";
 const FAILED: &str = "Could not save this VPN pairing. Use Prepare keys next time.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +68,14 @@ impl Saved {
         if now.key != self.key || now.account != self.account {
             changed.push("SSH host key");
         }
-        if now.plan != self.plan {
+        if now.plan.ports != self.plan.ports {
+            changed.push("VPN ports");
+        }
+        let routing = |plan: &Plan| Plan {
+            ports: None,
+            ..plan.clone()
+        };
+        if routing(&now.plan) != routing(&self.plan) {
             changed.push("network settings");
         }
         if now.client != self.client {
@@ -79,13 +89,22 @@ impl Saved {
 }
 
 pub(super) fn load(dir: &Path) -> Result<Vec<Saved>, &'static str> {
-    let Some(data) = store::read_bytes(dir, NAME).map_err(|_| INVALID)? else {
-        return Ok(Vec::new());
+    let parse = |data: &[u8]| {
+        let list: Vec<Saved> = serde_json::from_slice(data).map_err(|_| INVALID)?;
+        (list.len() <= LIMIT && list.iter().all(Saved::valid))
+            .then_some(list)
+            .ok_or(INVALID)
     };
-    let list: Vec<Saved> = serde_json::from_slice(&data).map_err(|_| INVALID)?;
-    (list.len() <= LIMIT && list.iter().all(Saved::valid))
-        .then_some(list)
-        .ok_or(INVALID)
+    match store::read_bytes(dir, NAME).map_err(|_| INVALID)? {
+        Some(data) => parse(&data),
+        // Carry pairings from 1.6.5 over until the first save. An unreadable
+        // old file only means starting without saved pairings.
+        None => Ok(store::read_bytes(dir, OLD)
+            .ok()
+            .flatten()
+            .and_then(|data| parse(&data).ok())
+            .unwrap_or_default()),
+    }
 }
 
 fn write(dir: &Path, list: &[Saved]) -> Result<(), &'static str> {
@@ -125,7 +144,7 @@ pub(super) fn forget(dir: &Path, list: &mut Vec<Saved>, g: &Gateway) -> Result<(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use hopterm_vpn::{Identity, RP_BYTES, Setup};
+    use hopterm_vpn::{Identity, Ports, RP_BYTES, Setup};
 
     pub fn identity(seed: u8) -> Identity {
         use base64ct::{Base64, Encoding};
@@ -171,6 +190,11 @@ pub(super) mod tests {
         let saved = &loaded[0];
         // A different tab for the same pinned host and account still matches.
         assert!(saved.matches(&server(9, "SHA256:host")));
+        let moved = plan("1.1.1.1").with_ports(Ports::new(51830).unwrap());
+        assert_eq!(
+            saved.changes(&pair(server(9, "SHA256:host"), moved, 1, 2)),
+            ["VPN ports"]
+        );
         assert!(!saved.matches(&server(1, "SHA256:other")));
         assert!(
             saved
@@ -197,6 +221,31 @@ pub(super) mod tests {
         assert_eq!(load(root).unwrap()[0].plan.dns, plan("8.8.8.8").dns);
         forget(root, &mut list, &server(3, "SHA256:host")).unwrap();
         assert!(list.is_empty() && load(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chosen_ports_go_to_a_new_file_and_old_pairings_carry_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = Saved::from(&pair(server(1, "SHA256:old"), plan("1.1.1.1"), 1, 2));
+        let v1 = serde_json::to_vec(&[&old]).unwrap();
+        std::fs::write(root.join(OLD), &v1).unwrap();
+        let mut list = load(root).unwrap();
+        assert_eq!(list, [old]);
+        let moved = plan("1.1.1.1").with_ports(Ports::new(51830).unwrap());
+        let saved = Saved::from(&pair(server(1, "SHA256:new"), moved.clone(), 1, 3));
+        remember(root, &mut list, saved).unwrap();
+        // 1.6.5 keeps its own readable file, untouched.
+        assert_eq!(std::fs::read(root.join(OLD)).unwrap(), v1);
+        let loaded = load(root).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[1].plan, moved);
+        let text = String::from_utf8(std::fs::read(root.join(NAME)).unwrap()).unwrap();
+        assert!(text.contains(r#""ports":{"wg":51830,"rp":51831}"#));
+        // A damaged old file never blocks a clean start.
+        let fresh = tempfile::tempdir().unwrap();
+        std::fs::write(fresh.path().join(OLD), b"junk").unwrap();
+        assert!(load(fresh.path()).unwrap().is_empty());
     }
 
     #[test]

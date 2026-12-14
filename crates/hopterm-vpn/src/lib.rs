@@ -8,6 +8,9 @@ use std::net::Ipv4Addr;
 
 pub const RP_BYTES: usize = 524160;
 pub const LIMIT: u64 = 2 * 1024 * 1024;
+/// Printed by `hopterm-vpn capabilities`. `ports` means the helper accepts
+/// [`Plan::ports`]. Older helpers fail the probe without any side effects.
+pub const CAPABILITIES: &str = "hopterm-vpn ports";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Role {
@@ -46,6 +49,53 @@ impl Identity {
     }
 }
 
+/// UDP ports on the gateway. Rosenpass always uses the port after WireGuard,
+/// so each side's firewall and routing rules cover one contiguous range.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Ports {
+    pub wg: u16,
+    pub rp: u16,
+}
+impl Ports {
+    /// Used by every helper before 1.6.6, which cannot listen anywhere else.
+    pub const DEFAULT: Self = Self {
+        wg: 51820,
+        rp: 51821,
+    };
+    /// Automatic selection only searches this bounded range on the gateway.
+    pub const SEARCH: std::ops::RangeInclusive<u16> = 51820..=51899;
+    pub fn new(wg: u16) -> Result<Self, String> {
+        let ports = Self {
+            wg,
+            rp: wg.wrapping_add(1),
+        };
+        ports.validate()?;
+        Ok(ports)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.wg < 1024 || self.wg == u16::MAX || self.rp != self.wg + 1 {
+            return Err(
+                "Choose a WireGuard UDP port from 1024 to 65534. Rosenpass uses the next port"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+    /// The first pair in the search range with neither port in use.
+    pub fn first_free(busy: &[u16]) -> Option<Self> {
+        Self::SEARCH
+            .filter(|&wg| wg < *Self::SEARCH.end())
+            .map(|wg| Self { wg, rp: wg + 1 })
+            .find(|p| !busy.contains(&p.wg) && !busy.contains(&p.rp))
+    }
+}
+impl std::fmt::Display for Ports {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireGuard {}   ·   Rosenpass {}", self.wg, self.rp)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
@@ -53,6 +103,11 @@ pub struct Plan {
     pub endpoint: Ipv4Addr,
     pub routes: Vec<Ipv4Net>,
     pub dns: Option<Ipv4Addr>,
+    /// Absent means [`Ports::DEFAULT`]. A plan with the default ports must
+    /// serialize exactly as before so helpers up to 1.6.5, which refuse
+    /// unknown fields, keep accepting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Ports>,
 }
 
 fn usable(ip: Ipv4Addr) -> bool {
@@ -94,9 +149,18 @@ impl Plan {
             endpoint,
             routes,
             dns,
+            ports: None,
         };
         plan.validate()?;
         Ok(plan)
+    }
+    pub fn ports(&self) -> Ports {
+        self.ports.unwrap_or(Ports::DEFAULT)
+    }
+    /// Keep the default as an absent field so older helpers accept the plan.
+    pub fn with_ports(mut self, ports: Ports) -> Self {
+        self.ports = (ports != Ports::DEFAULT).then_some(ports);
+        self
     }
     pub fn gateway(&self) -> Self {
         Self {
@@ -106,6 +170,12 @@ impl Plan {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(ports) = self.ports {
+            ports.validate()?;
+            if ports == Ports::DEFAULT {
+                return Err("Omit the default VPN ports".into());
+            }
+        }
         if !usable(self.endpoint)
             || self
                 .dns

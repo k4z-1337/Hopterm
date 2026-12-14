@@ -1554,7 +1554,7 @@ fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
     let mut panel = take_vpn(&mut h);
     // Installed and forwarding, but sudo needs a password: no install review.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 0\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 0 0 - 0\n")
         .unwrap_err();
     assert!(error.contains("Use a server sudo password") && !panel.reviewing_pair());
     h.app.dialog = Some(Dialog::Vpn(panel));
@@ -1585,34 +1585,109 @@ fn vpn_preflight_explains_active_sessions_and_missing_sudo_passwords() {
 }
 
 #[test]
-fn vpn_busy_gateway_ports_block_prepare_and_connect_but_not_setup() {
+fn vpn_busy_gateway_ports_are_refused_on_old_helpers_and_moved_on_new_ones() {
+    use hopterm_vpn::{Plan, Ports};
     let mut h = trusted_vpn_harness();
     h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
     h.button("Prepare keys…");
     let mut panel = take_vpn(&mut h);
-    // An existing WireGuard interface holds 51820: refuse before any keys.
+    // A 1.6.2 gateway helper can only listen on 51820: refuse before any keys.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 1\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0\n")
         .unwrap_err();
     assert!(error.starts_with("UDP port 51820 on the gateway is already used by another program"));
-    assert!(error.contains("existing WireGuard interface"));
-    assert!(!panel.reviewing_pair() && !panel.offers_stop());
+    assert!(error.contains("existing WireGuard interface") && error.contains("Set up gateway"));
+    assert!(!panel.reviewing_pair() && !panel.offers_stop() && panel.pending_ports().is_none());
     // Busy ports refuse even before missing tools would offer setup.
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 3\n")
+        .simulate_prepare_check(
+            &h.app,
+            b"ready ubuntu-24.04 0 1 0 1 1 1 1 0 51821,51820 0\n",
+        )
         .unwrap_err();
     assert!(error.starts_with("UDP ports 51820 and 51821 on the gateway"));
-    panel.simulate_saved_pairing(&h.app);
-    panel.simulate_connect_pending(&h.app);
+    // Both helpers updated: pick the next free pair and leave 51820 alone.
+    panel
+        .simulate_prepare_check(
+            &h.app,
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820,51822 1\n",
+        )
+        .unwrap();
+    let (ports, note) = panel.pending_ports().unwrap();
+    assert_eq!(ports, Ports::new(51823).unwrap());
+    assert!(note.contains("chose WireGuard 51823 and Rosenpass 51824"));
+    assert!(note.contains("leaves the other program alone"));
+    // An old helper on this computer still limits the choice to 51820.
+    panel.simulate_local_ports(false);
     let error = panel
-        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 2\n")
+        .simulate_prepare_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n")
         .unwrap_err();
-    assert!(error.starts_with("UDP port 51821 on the gateway"));
-    // Set up gateway still runs and only reports the busy port.
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 1\n");
+    assert!(error.contains("this computer's VPN tools"));
+    let moved = Plan::client("203.0.113.7", None, "1.1.1.1")
+        .unwrap()
+        .with_ports(Ports::new(40000).unwrap());
+    let error = panel
+        .simulate_plan_check(
+            &h.app,
+            moved.clone(),
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 1\n",
+        )
+        .unwrap_err();
+    assert!(error.starts_with("HopTerm can only use UDP 51820 and 51821"));
+    panel.simulate_local_ports(true);
+    let error = panel
+        .simulate_plan_check(
+            &h.app,
+            moved.clone(),
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 - 0\n",
+        )
+        .unwrap_err();
+    assert!(error.contains("Set up gateway"));
+    // Free requested ports are kept as they are, without a note.
+    panel
+        .simulate_plan_check(
+            &h.app,
+            moved.clone(),
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n",
+        )
+        .unwrap();
+    assert_eq!(panel.pending_ports().unwrap(), (moved.ports(), ""));
+    // A saved port that is now busy moves, so Connect shows the review.
+    let saved = Plan::client("203.0.113.7", None, "1.1.1.1")
+        .unwrap()
+        .with_ports(Ports::new(51830).unwrap());
+    panel
+        .simulate_plan_check(
+            &h.app,
+            saved,
+            b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51831 1\n",
+        )
+        .unwrap();
+    assert_eq!(panel.pending_ports().unwrap().0, Ports::DEFAULT);
+    let all = Ports::SEARCH
+        .map(|p| p.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let error = panel
+        .simulate_prepare_check(
+            &h.app,
+            format!("ready ubuntu-24.04 1 1 1 1 1 1 1 1 {all} 1\n").as_bytes(),
+        )
+        .unwrap_err();
+    assert!(error.starts_with("UDP ports 51820 and 51821") && error.contains("No free pair"));
+    // Set up gateway still runs and explains the choice.
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 0\n");
     let (_, note) = panel.messages();
     assert!(note.starts_with("Gateway tools and forwarding are available. UDP port 51820"));
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 1\n");
+    assert!(note.ends_with("update the gateway tools with Set up gateway."));
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 1 1 1 1 1 1 1 1 51820 1\n");
+    assert!(
+        panel
+            .messages()
+            .1
+            .ends_with("Prepare keys will pick free ports and leave it alone.")
+    );
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 51820 0\n");
     h.app.dialog = Some(Dialog::Vpn(panel));
     h.button("Install on gateway");
     assert!(
@@ -1621,6 +1696,30 @@ fn vpn_busy_gateway_ports_block_prepare_and_connect_but_not_setup() {
             .any(|(text, _)| text.starts_with("UDP port 51820 on the gateway"))
     );
     h.activate("Back");
+    h.activate("Done");
+}
+
+#[test]
+fn vpn_port_field_shows_the_rosenpass_port_and_refuses_bad_values() {
+    let mut h = trusted_vpn_harness();
+    h.app.run(crate::actions::CommandId::Vpn, &h.ctx);
+    h.button("Prepare keys…");
+    assert!(
+        h.visible
+            .iter()
+            .any(|(t, _)| t.starts_with("Rosenpass uses the next port. Auto"))
+    );
+    let Some(Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
+        panic!("expected VPN panel")
+    };
+    panel.simulate_port("51830");
+    h.button("Rosenpass 51831   ·   UDP on the gateway");
+    let Some(Dialog::Vpn(panel)) = h.app.dialog.as_mut() else {
+        panic!("expected VPN panel")
+    };
+    panel.simulate_port("80");
+    h.button("Rosenpass uses the next port.");
+    assert!(!h.visible.iter().any(|(t, _)| t.starts_with("Rosenpass 81")));
     h.activate("Done");
 }
 
@@ -1660,7 +1759,7 @@ fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
     let Some(crate::dialogs::Dialog::Vpn(mut panel)) = h.app.dialog.take() else {
         panic!()
     };
-    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 0\n");
+    panel.simulate_gateway_check(&h.app, b"ready ubuntu-24.04 0 1 0 1 1 0 1 0 - 0\n");
     h.app.dialog = Some(crate::dialogs::Dialog::Vpn(panel));
     h.activate("Install on gateway");
     h.button("I reviewed and approve this change");

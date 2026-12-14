@@ -62,6 +62,30 @@ fn rosenpass_targets_the_same_wireguard_peer_and_only_client_dials() {
 }
 
 #[test]
+fn chosen_ports_reach_wireguard_rosenpass_and_the_saved_record() {
+    let mut r = client(None);
+    r.plan = r.plan.with_ports(crate::Ports::new(51830).unwrap());
+    let wg = r.wg_args().join(" ");
+    assert!(wg.contains("endpoint 192.0.2.8:51830 ") && !wg.contains("51820"));
+    let rp = r.rp_args().join(" ");
+    assert!(rp.contains("listen 0.0.0.0:0 ") && rp.contains("endpoint 192.0.2.8:51831 "));
+    // Stop and status read the ports back from the session record.
+    let mut copy: Record = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
+    copy.check(Role::Client).unwrap();
+    copy.plan = copy.plan.gateway();
+    assert!(copy.wg_args().join(" ").contains("listen-port 51830 peer "));
+    let rp = copy.rp_args().join(" ");
+    assert!(rp.contains("listen 0.0.0.0:51831 ") && !rp.contains("endpoint"));
+    for args in [copy.wg_args(), copy.rp_args()] {
+        assert!(
+            args.iter()
+                .filter(|a| a.starts_with("ht-") || a.starts_with("wg"))
+                .all(|a| a == "ht-vpn0")
+        );
+    }
+}
+
+#[test]
 fn record_is_role_bound_and_rejects_damage() {
     let r = client(None);
     let mut copy: Record = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();

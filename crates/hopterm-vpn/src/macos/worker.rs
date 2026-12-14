@@ -111,7 +111,7 @@ fn configure(s: &Setup, name: &str) -> Result<(), String> {
             "allowed-ips",
             &allowed(&s.plan),
             "endpoint",
-            &format!("{}:51820", s.plan.endpoint),
+            &format!("{}:{}", s.plan.endpoint, s.plan.ports().wg),
             "persistent-keepalive",
             "25",
         ])
@@ -144,7 +144,7 @@ fn exchange(s: &Setup, name: &str) -> Result<Running, String> {
         .arg(path("peer.pub"))
         .args([
             "endpoint",
-            &format!("{}:51821", s.plan.endpoint),
+            &format!("{}:{}", s.plan.endpoint, s.plan.ports().rp),
             "wireguard",
             name,
             &s.peer.wg,

@@ -134,6 +134,14 @@ fn request(s: &str) -> Result<(PathBuf, &str), String> {
 }
 
 pub(super) fn run() -> Result<(), String> {
+    // Unprivileged, read-only feature probe. See hopterm_vpn::CAPABILITIES.
+    let mut probe = std::env::args_os().skip(1);
+    if probe.next().as_deref() == Some(std::ffi::OsStr::new("capabilities"))
+        && probe.next().is_none()
+    {
+        println!("{}", hopterm_vpn::CAPABILITIES);
+        return Ok(());
+    }
     if rustix::process::getuid().as_raw() != 0 || rustix::process::geteuid().as_raw() != 0 {
         return Err("Administrator approval is required.".into());
     }

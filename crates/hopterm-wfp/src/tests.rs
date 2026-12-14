@@ -4,6 +4,7 @@ use policy::{Layer, Rule, Test};
 const SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 251);
 const LOCAL: Ipv4Addr = Ipv4Addr::new(10, 203, 74, 2);
 const LUID: u64 = 0x0035_0000_0100_0000;
+const PORTS: (u16, u16) = policy::DEFAULT_PORTS;
 
 fn networks() -> [Ipv4Net; 2] {
     [
@@ -16,7 +17,7 @@ fn networks() -> [Ipv4Net; 2] {
 fn recovery_requires_the_same_session_and_a_canonical_policy() {
     let id = Uuid::new_v4();
     for routes in [&[][..], &networks()[..]] {
-        let plan = Policy::new(id, LUID, SERVER, routes).unwrap();
+        let plan = Policy::new(id, LUID, SERVER, PORTS, routes).unwrap();
         let bytes = plan.record();
         assert_eq!(Policy::parse(id, &bytes).unwrap(), plan);
         assert!(Policy::parse(Uuid::new_v4(), &bytes).is_err());
@@ -33,11 +34,78 @@ fn recovery_requires_the_same_session_and_a_canonical_policy() {
         "10.203.74.2/32",
         "198.51.100.99/28",
     ] {
-        assert!(Policy::new(id, LUID, SERVER, &[invalid.parse().unwrap()]).is_err());
+        assert!(Policy::new(id, LUID, SERVER, PORTS, &[invalid.parse().unwrap()]).is_err());
     }
-    assert!(Policy::new(id, 0, SERVER, &[]).is_err());
-    assert!(Policy::new(Uuid::nil(), LUID, SERVER, &[]).is_err());
-    assert!(Policy::new(id, LUID, SERVER, &[networks()[0]; 17]).is_err());
+    assert!(Policy::new(id, 0, SERVER, PORTS, &[]).is_err());
+    assert!(Policy::new(Uuid::nil(), LUID, SERVER, PORTS, &[]).is_err());
+    assert!(Policy::new(id, LUID, SERVER, PORTS, &[networks()[0]; 17]).is_err());
+}
+
+#[test]
+fn moved_ports_use_a_new_record_and_default_ports_keep_the_old_one() {
+    let id = Uuid::new_v4();
+    let old = Policy::new(id, LUID, SERVER, PORTS, &networks()).unwrap();
+    assert!(old.record().starts_with(b"HT-WFP01"));
+    assert_eq!(old.record().len(), 36 + 2 * 5);
+    let most = (0..16)
+        .map(|n| format!("198.51.100.{n}/32").parse().unwrap())
+        .collect::<Vec<Ipv4Net>>();
+    for routes in [&[][..], &networks()[..], &most[..]] {
+        let moved = Policy::new(id, LUID, SERVER, (51830, 51831), routes).unwrap();
+        let bytes = moved.record();
+        assert!(bytes.starts_with(b"HT-WFP02"));
+        assert_eq!(Policy::parse(id, &bytes).unwrap(), moved);
+        assert_ne!(Policy::parse(id, &bytes).unwrap(), old);
+        for len in 0..40 {
+            assert!(Policy::parse(id, &bytes[..len]).is_err());
+        }
+        // A version 2 record never names the default ports.
+        let mut fake = bytes.clone();
+        fake[36..40].copy_from_slice(&[0x6c, 0xca, 0x6d, 0xca]);
+        assert!(Policy::parse(id, &fake).is_err());
+        let mut v1 = bytes;
+        v1[..8].copy_from_slice(b"HT-WFP01");
+        assert!(Policy::parse(id, &v1).is_err());
+    }
+    for ports in [
+        (51830, 51830),
+        (51830, 51832),
+        (80, 81),
+        (65535, 0),
+        (51831, 51830),
+    ] {
+        assert!(
+            Policy::new(id, LUID, SERVER, ports, &[]).is_err(),
+            "{ports:?}"
+        );
+    }
+}
+
+#[test]
+fn full_mode_with_moved_ports_allows_only_those_two_peer_ports() {
+    let rules = Policy::new(Uuid::new_v4(), LUID, SERVER, (51830, 51831), &[])
+        .unwrap()
+        .rules();
+    for layer in [Layer::Connect4, Layer::Transport4] {
+        for (port, blocked) in [
+            (51829, true),
+            (51830, false),
+            (51831, false),
+            (51832, true),
+            (51820, true),
+            (51821, true),
+        ] {
+            let packet = Packet {
+                src: "192.0.2.1".parse().unwrap(),
+                dest: SERVER,
+                interface: 1,
+                next: 1,
+                proto: 17,
+                port,
+            };
+            assert_eq!(packet.blocked(&rules, layer), blocked, "{layer:?} {port}");
+        }
+    }
 }
 
 struct Packet {
@@ -70,7 +138,7 @@ impl Packet {
 
 #[test]
 fn selected_routes_and_existing_flows_stay_protected_when_the_adapter_vanishes() {
-    let rules = Policy::new(Uuid::new_v4(), LUID, SERVER, &networks())
+    let rules = Policy::new(Uuid::new_v4(), LUID, SERVER, PORTS, &networks())
         .unwrap()
         .rules();
     for layer in [Layer::Connect4, Layer::Transport4, Layer::Packet4] {
@@ -118,7 +186,7 @@ fn selected_routes_and_existing_flows_stay_protected_when_the_adapter_vanishes()
 
 #[test]
 fn full_mode_leaves_only_loopback_and_two_peer_udp_ports_on_the_uplink() {
-    let rules = Policy::new(Uuid::new_v4(), LUID, SERVER, &[])
+    let rules = Policy::new(Uuid::new_v4(), LUID, SERVER, PORTS, &[])
         .unwrap()
         .rules();
     let mut packet = Packet {
@@ -183,7 +251,7 @@ fn hosted_session_lifecycle() -> Result<(), String> {
     // Installation includes full rule readback inside the transaction.
     // Explicitly fail it before commit so no full-tunnel rule becomes live.
     let id = Uuid::new_v4();
-    let full = Policy::new(id, LUID, SERVER, &[])?;
+    let full = Policy::new(id, LUID, SERVER, PORTS, &[])?;
     let rollback: Result<(), String> = native::update(|tx| {
         tx.install(&full)?;
         Err("intentional rollback".into())
@@ -193,7 +261,7 @@ fn hosted_session_lifecycle() -> Result<(), String> {
             "Unexpected firewall transaction result: {rollback:?}"
         ));
     }
-    assert!(!armed(id, LUID, SERVER, &[])?);
+    assert!(!armed(id, LUID, SERVER, PORTS, &[])?);
 
     // Publish only the documentation-only destinations and reserved VPN /30.
     // Every API call opens a fresh engine handle to prove session survival.
@@ -206,15 +274,15 @@ fn hosted_session_lifecycle() -> Result<(), String> {
     }
     let _cleanup = Cleanup(id);
     for _ in 0..2 {
-        arm(id, LUID, SERVER, &routes)?;
-        assert!(armed(id, LUID, SERVER, &routes)?);
-        assert!(!armed(id, LUID + 1, SERVER, &routes)?);
-        assert!(arm(id, LUID, SERVER, &routes).is_err());
+        arm(id, LUID, SERVER, PORTS, &routes)?;
+        assert!(armed(id, LUID, SERVER, PORTS, &routes)?);
+        assert!(!armed(id, LUID + 1, SERVER, PORTS, &routes)?);
+        assert!(arm(id, LUID, SERVER, PORTS, &routes).is_err());
         disarm(Uuid::new_v4())?;
-        assert!(armed(id, LUID, SERVER, &routes)?);
+        assert!(armed(id, LUID, SERVER, PORTS, &routes)?);
         disarm(id)?;
         disarm(id)?;
-        assert!(!armed(id, LUID, SERVER, &routes)?);
+        assert!(!armed(id, LUID, SERVER, PORTS, &routes)?);
     }
     Ok(())
 }

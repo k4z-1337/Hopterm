@@ -145,8 +145,12 @@ fn policy_conditions_round_trip_in_bfe_format_with_distinct_fields() {
         "198.51.100.7/32".parse().unwrap(),
     ];
     let peer = Ipv4Addr::new(203, 0, 113, 88);
-    for routes in [&nets[..], &[][..]] {
-        let policy = Policy::new(Uuid::new_v4(), 0xaabb_ccdd_eeff, peer, routes).unwrap();
+    for (routes, ports) in [
+        (&nets[..], (51820, 51821)),
+        (&[][..], (51820, 51821)),
+        (&[][..], (40000, 40001)),
+    ] {
+        let policy = Policy::new(Uuid::new_v4(), 0xaabb_ccdd_eeff, peer, ports, routes).unwrap();
         for rule in policy.rules() {
             let mut fields = Vec::new();
             for test in rule.conditions {

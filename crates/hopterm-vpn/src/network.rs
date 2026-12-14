@@ -1,6 +1,6 @@
 //! Linux, one paired peer. The nft transaction is the first mutation; only
 //! explicit disconnect removes it, even if setup or the key service failed.
-use crate::{Plan, Role, daemon::tool_command};
+use crate::{Plan, Ports, Role, daemon::tool_command};
 use ipnet::Ipv4Net;
 use serde_json::Value;
 use std::{fs, net::Ipv4Addr};
@@ -53,11 +53,13 @@ fn firewall(plan: &Plan) -> String {
     let to = format!("oifname \"{DEVICE}\"");
     if plan.role == Role::Client {
         let endpoint = plan.endpoint;
+        // Validated integers: Rosenpass always uses the port after WireGuard.
+        let Ports { wg, rp } = plan.ports();
         let mut output = vec![
             "oifname \"lo\" accept".into(),
-            format!("{to} ip daddr {endpoint} udp dport 51820-51821 drop"),
-            format!("ip daddr {endpoint} udp dport 51820 meta mark {MARK} accept"),
-            format!("ip daddr {endpoint} udp dport 51821 meta skuid 0 accept"),
+            format!("{to} ip daddr {endpoint} udp dport {wg}-{rp} drop"),
+            format!("ip daddr {endpoint} udp dport {wg} meta mark {MARK} accept"),
+            format!("ip daddr {endpoint} udp dport {rp} meta skuid 0 accept"),
             format!("{to} ip saddr {CLIENT} accept"),
             format!("{to} drop"),
         ];
@@ -110,9 +112,10 @@ fn firewall(plan: &Plan) -> String {
 // selection. Do not exempt all traffic to the server. The output filter
 // additionally checks the WireGuard mark and Rosenpass socket UID.
 fn rules(plan: &Plan) -> [String; 2] {
+    let Ports { wg, rp } = plan.ports();
     [
         format!(
-            "priority {TRANSPORT} iif lo to {}/32 ipproto udp dport 51820-51821 lookup main protocol 211",
+            "priority {TRANSPORT} iif lo to {}/32 ipproto udp dport {wg}-{rp} lookup main protocol 211",
             plan.endpoint
         ),
         format!("priority {TUNNEL} iif lo lookup {TABLE} protocol 211"),
@@ -307,6 +310,74 @@ mod tests {
             endpoint: "192.0.2.8".parse().unwrap(),
             routes: Vec::new(),
             dns: None,
+            ports: None,
+        }
+    }
+
+    /// Every generated rule stays inside HopTerm's own table, device and
+    /// ports, so an existing WireGuard on the same host is never touched.
+    fn only_hopterm(script: &str, rules: &[String], ports: Ports) {
+        for line in script.lines() {
+            assert!(
+                line == "create table inet ht_vpn0"
+                    || line.starts_with("add chain inet ht_vpn0 ")
+                    || line.starts_with("add rule inet ht_vpn0 "),
+                "{line}"
+            );
+            for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+                assert!(!word.starts_with("wg") || word == "wg", "{line}");
+            }
+            for (n, part) in line.split("dport ").enumerate().skip(1) {
+                let value = part.split_ascii_whitespace().next().unwrap();
+                let expected = [
+                    ports.wg.to_string(),
+                    ports.rp.to_string(),
+                    format!("{}-{}", ports.wg, ports.rp),
+                ];
+                assert!(expected.contains(&value.to_owned()), "{n} {line}");
+            }
+            for device in line.match_indices("ifname").map(|(i, _)| &line[i..]) {
+                let quoted = device.split('"').nth(1).unwrap();
+                assert!(matches!(quoted, "ht-vpn0" | "lo"), "{line}");
+            }
+        }
+        for selector in rules {
+            assert!(
+                selector.ends_with("lookup main protocol 211")
+                    || selector.ends_with(&format!("lookup {TABLE} protocol 211")),
+                "{selector}"
+            );
+            if selector.contains("dport") {
+                assert!(selector.contains(&format!("dport {}-{} ", ports.wg, ports.rp)));
+            }
+        }
+    }
+
+    #[test]
+    fn custom_ports_reach_every_client_rule_and_nothing_else() {
+        for ports in [
+            Ports::DEFAULT,
+            Ports::new(51830).unwrap(),
+            Ports::new(4000).unwrap(),
+        ] {
+            for full in [true, false] {
+                let mut p = plan(Role::Client).with_ports(ports);
+                if !full {
+                    p.routes.push("198.51.100.0/24".parse().unwrap());
+                }
+                let script = firewall(&p);
+                let selectors = rules(&p);
+                only_hopterm(&script, &selectors, ports);
+                let (wg, rp) = (ports.wg, ports.rp);
+                assert!(script.contains(&format!("udp dport {wg}-{rp} drop")));
+                assert!(script.contains(&format!("udp dport {wg} meta mark 18516 accept")));
+                assert!(script.contains(&format!("udp dport {rp} meta skuid 0 accept")));
+                if ports != Ports::DEFAULT {
+                    assert!(!script.contains("51820") && !selectors[0].contains("51820"));
+                }
+                p.role = Role::Gateway;
+                only_hopterm(&firewall(&p), &[], ports);
+            }
         }
     }
 

@@ -28,6 +28,13 @@ fn no_broad_endpoint_or_recycled_device_exception() {
     assert!(full.contains("block drop out quick inet from any to 192.0.2.8"));
     assert!(full.contains("on utun17 inet from 10.203.74.2 to any no state"));
     assert!(full.contains("block drop out quick on ! lo0 all"));
+    let mut moved = fixture(true);
+    moved.plan = moved
+        .plan
+        .with_ports(hopterm_vpn::Ports::new(51830).unwrap());
+    let moved = pf::rules(&moved);
+    assert!(moved.contains("to 192.0.2.8 port 51830:51831 user 0 no state"));
+    assert!(!moved.contains("51820"));
     let partial = pf::rules(&fixture(false));
     assert!(!partial.contains("on ! lo0 all"));
     assert!(partial.contains("to 198.51.100.0/24"));

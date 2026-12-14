@@ -14,7 +14,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 #[cfg(target_os = "linux")]
-use hopterm_vpn::{Identity, Plan, Role, Setup};
+use hopterm_vpn::{Identity, Plan, Ports, Role, Setup};
 #[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
@@ -32,6 +32,12 @@ fn run() -> Result<(), String> {
     let action = args.next().ok_or(usage)?;
     if args.next().is_some() {
         return Err(usage.into());
+    }
+    // A read-only feature probe that needs no privileges. Helpers up to
+    // 1.6.5 refuse it, which tells the desktop to keep the default ports.
+    if action == "capabilities" {
+        println!("{}", hopterm_vpn::CAPABILITIES);
+        return Ok(());
     }
     if rustix::process::getuid().as_raw() != 0 || rustix::process::geteuid().as_raw() != 0 {
         return Err("Administrator approval is required".into());

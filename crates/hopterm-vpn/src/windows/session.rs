@@ -42,11 +42,17 @@ impl Record {
         }
         Ok(record)
     }
+    fn ports(&self) -> (u16, u16) {
+        let ports = self.plan.ports();
+        (ports.wg, ports.rp)
+    }
     fn protected(&self) -> Result<bool> {
-        hopterm_wfp::armed(self.id, self.luid, self.plan.endpoint, &self.plan.routes)
+        let (endpoint, routes) = (self.plan.endpoint, &self.plan.routes);
+        hopterm_wfp::armed(self.id, self.luid, endpoint, self.ports(), routes)
     }
     fn arm(&self) -> Result<()> {
-        hopterm_wfp::arm(self.id, self.luid, self.plan.endpoint, &self.plan.routes)?;
+        let (endpoint, routes) = (self.plan.endpoint, &self.plan.routes);
+        hopterm_wfp::arm(self.id, self.luid, endpoint, self.ports(), routes)?;
         if !self.protected()? {
             return Err(RETRY.into());
         }
@@ -98,14 +104,14 @@ pub(super) fn start(pair: Setup, action: &Action<'_>, control: File) -> Result<(
         &local.private,
         &peer,
         &psk,
-        SocketAddrV4::new(r.plan.endpoint, 51820),
+        SocketAddrV4::new(r.plan.endpoint, r.plan.ports().wg),
         &allowed(&r.plan),
     )?;
     r.save()?;
     r.arm()?;
     dev.up()?;
     network::activate(&r.plan, &r.uplink, r.luid)?;
-    let ep = format!("{}:51821", r.plan.endpoint);
+    let ep = format!("{}:{}", r.plan.endpoint, r.plan.ports().rp);
     let mut rp =
         keys::Exchange::start(&private(ACTIVE), &local, &pair.peer, "0.0.0.0:0", Some(&ep))?;
     drop(local);

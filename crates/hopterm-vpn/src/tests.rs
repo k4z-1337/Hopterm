@@ -53,3 +53,84 @@ fn public_identity_pairs_fit_bounded_channels_and_reject_swapped_roles() {
     setup.peer.rp.pop();
     assert!(setup.validate().is_err());
 }
+
+/// The exact pairing structure every helper up to 1.6.5 accepts.
+#[derive(serde::Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct OldPlan {
+    role: Role,
+    endpoint: std::net::Ipv4Addr,
+    routes: Vec<ipnet::Ipv4Net>,
+    dns: Option<std::net::Ipv4Addr>,
+}
+
+#[test]
+fn default_ports_keep_the_pairing_bytes_older_helpers_accept() {
+    let full = Plan::client("192.0.2.5", None, "192.0.2.1").unwrap();
+    let json = serde_json::to_string(&full).unwrap();
+    assert_eq!(
+        json,
+        r#"{"role":"Client","endpoint":"192.0.2.5","routes":[],"dns":"192.0.2.1"}"#
+    );
+    serde_json::from_str::<OldPlan>(&json).unwrap();
+    assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), full);
+    assert_eq!(full.ports(), Ports::DEFAULT);
+    let same = full.clone().with_ports(Ports::DEFAULT);
+    assert_eq!(serde_json::to_string(&same).unwrap(), json);
+    // Older helpers refuse any other ports, so the desktop must gate them.
+    let moved = full.with_ports(Ports::new(51830).unwrap());
+    moved.validate().unwrap();
+    let json = serde_json::to_string(&moved.gateway()).unwrap();
+    assert!(
+        json.ends_with(r#""ports":{"wg":51830,"rp":51831}}"#),
+        "{json}"
+    );
+    assert!(serde_json::from_str::<OldPlan>(&json).is_err());
+    assert_eq!(
+        serde_json::from_str::<Plan>(&json).unwrap().ports().rp,
+        51831
+    );
+}
+
+#[test]
+fn ports_are_unprivileged_adjacent_and_canonical() {
+    for wg in [0, 80, 1023, 65535] {
+        assert!(Ports::new(wg).is_err(), "{wg}");
+    }
+    assert_eq!(Ports::new(1024).unwrap().rp, 1025);
+    assert_eq!(Ports::new(65534).unwrap().rp, 65535);
+    let mut plan = Plan::client("192.0.2.5", Some("10.4.0.0/16"), "").unwrap();
+    for ports in [
+        Ports {
+            wg: 51830,
+            rp: 51830,
+        },
+        Ports {
+            wg: 51830,
+            rp: 51832,
+        },
+        Ports {
+            wg: 51831,
+            rp: 51830,
+        },
+        Ports::DEFAULT,
+    ] {
+        plan.ports = Some(ports);
+        assert!(plan.validate().is_err(), "{ports:?}");
+    }
+    let json = r#"{"role":"Client","endpoint":"192.0.2.5","routes":["10.4.0.0/16"],"dns":null,"ports":{"wg":5000,"rp":5001,"x":1}}"#;
+    assert!(serde_json::from_str::<Plan>(json).is_err());
+}
+
+#[test]
+fn automatic_ports_take_the_first_free_adjacent_pair_in_range() {
+    assert_eq!(Ports::first_free(&[]), Some(Ports::DEFAULT));
+    assert_eq!(Ports::first_free(&[51820]).unwrap().wg, 51821);
+    assert_eq!(Ports::first_free(&[51821, 51823]).unwrap().wg, 51824);
+    assert_eq!(Ports::first_free(&[1, 2, 51900]), Some(Ports::DEFAULT));
+    let all = Ports::SEARCH.collect::<Vec<_>>();
+    assert_eq!(Ports::first_free(&all), None);
+    let last = Ports::SEARCH.filter(|&p| p < 51898).collect::<Vec<_>>();
+    assert_eq!(Ports::first_free(&last).unwrap().wg, 51898);
+}

@@ -19,13 +19,16 @@ use uuid::Uuid;
 
 /// Add a private sublayer and its block rules in one transaction. Never
 /// overwrite an existing session. Activation must precede route installation.
+/// `ports` are the peer's WireGuard and Rosenpass UDP ports, in that order
+/// and adjacent.
 pub fn arm(
     session: Uuid,
     tunnel_luid: u64,
     endpoint: Ipv4Addr,
+    ports: (u16, u16),
     routes: &[Ipv4Net],
 ) -> Result<(), String> {
-    let policy = Policy::new(session, tunnel_luid, endpoint, routes)?;
+    let policy = Policy::new(session, tunnel_luid, endpoint, ports, routes)?;
     native::update(|tx| tx.install(&policy))
 }
 
@@ -34,9 +37,10 @@ pub fn armed(
     session: Uuid,
     tunnel_luid: u64,
     endpoint: Ipv4Addr,
+    ports: (u16, u16),
     routes: &[Ipv4Net],
 ) -> Result<bool, String> {
-    let policy = Policy::new(session, tunnel_luid, endpoint, routes)?;
+    let policy = Policy::new(session, tunnel_luid, endpoint, ports, routes)?;
     native::read(|tx| tx.installed(&policy))
 }
 
