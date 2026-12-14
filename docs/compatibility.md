@@ -34,7 +34,7 @@ If you disconnected sync on a release candidate and now see **Review**, open **T
 
 If 1.6.3 opens but becomes slow to respond on Remote Desktop, install 1.6.4 or later. The rendering changes apply automatically, including on a local tab. If the window is too slow to use the updater, run the installer under the same Windows account. Keep your existing settings.
 
-In a Remote Desktop session, 1.6.4 draws the window on the CPU and copies only the changed parts through Windows GDI. Remote Desktop then transmits a button highlight instead of the whole window. The same path is used when you force software rendering. Remote and software-rendered sessions also skip dialog dimming, shadows and animations. Separate terminal windows are unavailable with GDI drawing. The terminal stays in its tab.
+In a Remote Desktop session, 1.6.4 draws the window on the CPU and copies only the changed parts through Windows GDI. Remote Desktop then transmits a button highlight instead of the whole window. The same path is used when you force software rendering. Remote and software-rendered sessions also skip dialog dimming, shadows and animations. Separate terminal windows are drawn the same way, each with its own changed-pixel updates. In 1.6.4 to 1.6.10 they were unavailable with GDI drawing and the terminal stayed in its tab.
 
 Use Windows x64 with a graphical desktop. On Windows Server, choose **Desktop Experience**. HopTerm requires the Microsoft Visual C++ x64 runtime. If Windows reports a missing `VCRUNTIME140.dll`, install or repair the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe).
 
