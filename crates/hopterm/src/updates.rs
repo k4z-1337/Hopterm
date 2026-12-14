@@ -29,7 +29,7 @@ use std::{
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // The gateway installer is compatible with this specific helper build.
 // Its package stays pinned across desktop releases.
-const GATEWAY_VERSION: &str = "1.6.6";
+const GATEWAY_VERSION: &str = "1.6.9";
 const DAY: u64 = 24 * 3600;
 const SAVE_ERROR: &str =
     "Couldn’t save update preferences. Check the workspace folder permissions.";

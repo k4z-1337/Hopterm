@@ -35,7 +35,7 @@ rose=$root/rosenpass
 stamp=$root/helper.sha256
 # The helper inside the gateway package that Set up gateway installs. Also
 # accepted with a stale stamp, so an interrupted update can be repaired.
-current=002eeae1b25e1488febead712340bd2d849b69914702756a2beba94cff3c5c3e
+current=a5f238d4fa3ce3ab4fad62278f4c796b4f47e68bbde74e5e0add272f609f6376
 installed=0
 rp=0
 location=missing

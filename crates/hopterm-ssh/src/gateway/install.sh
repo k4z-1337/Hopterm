@@ -48,7 +48,7 @@ rose=$root/rosenpass
 stamp=$root/helper.sha256
 # The helper inside the pinned gateway package. An older private helper that
 # still matches its stamp is replaced by this one. Never any other file.
-current=002eeae1b25e1488febead712340bd2d849b69914702756a2beba94cff3c5c3e
+current=a5f238d4fa3ce3ab4fad62278f4c796b4f47e68bbde74e5e0add272f609f6376
 rose_hash=76eab37359084d11c4abd4f3ed9d0e1994db5b6b3bdf7b4744f082ec410a103b
 trusted() {
     local info
@@ -135,7 +135,7 @@ download() {
 scratch=$(mktemp -d /var/tmp/hopterm-install.XXXXXXXXXX)
 if [[ ! -e $helper || $update == 1 ]]; then
     download "$scratch/hopterm.deb" \
-        https://github.com/mclol0/Hopterm/releases/download/v1.6.6/hopterm-v1.6.6-x86_64-unknown-linux-gnu.deb \
+        https://github.com/mclol0/Hopterm/releases/download/v1.6.9/hopterm-v1.6.9-x86_64-unknown-linux-gnu.deb \
         33554432 "$deb_hash"
     dpkg-deb --fsys-tarfile "$scratch/hopterm.deb" |
         tar -xOf - ./usr/bin/hopterm-vpn > "$scratch/helper" || fail VERIFY
