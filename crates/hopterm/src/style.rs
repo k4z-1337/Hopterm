@@ -1,10 +1,17 @@
-use crate::{chrome, model::Theme};
+use crate::{
+    appearance::{Density, Look},
+    chrome,
+    model::Theme,
+};
 use egui::{Color32 as C, *};
 pub fn color(hex: u32) -> C {
     C::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
+/// The theme's signature color for success and live states.
 pub fn accent(ui: &Ui) -> C {
-    if ui.visuals().dark_mode {
+    if let Some(good) = ui.ctx().data(|d| d.get_temp(good_id())) {
+        good
+    } else if ui.visuals().dark_mode {
         color(0x67e9b0)
     } else {
         color(0x057050)
@@ -73,7 +80,18 @@ pub fn install_fonts(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 pub fn style(ctx: &Context, theme: Theme) {
-    let dark = theme != Theme::Paper;
+    apply(ctx, Look::legacy(theme));
+}
+
+fn good_id() -> Id {
+    Id::new("hopterm-good-color")
+}
+
+/// Apply a theme, accent and density. Plain fills only: no gradients,
+/// shadows or translucency beyond what [crate::lean] already trims.
+pub fn apply(ctx: &Context, look: Look) {
+    let c = look.colors();
+    let dark = c.dark;
     // egui keeps separate dark and light styles and follows the system theme
     // by default. Pin it to the chosen theme, or a light Windows desktop would
     // replace these visuals with egui's stock light style.
@@ -87,21 +105,10 @@ pub fn style(ctx: &Context, theme: Theme) {
     } else {
         Visuals::light()
     };
-    let palette = match theme {
-        Theme::Midnight => [
-            0x191f29, 0x10151d, 0x242e3b, 0x293546, 0x203f60, 0x364255, 0xe7ecf4, 0xb7c4d5,
-            0x87bbff,
-        ],
-        Theme::Classic => [
-            0x17263b, 0x101c30, 0x203857, 0x305285, 0x254b7c, 0x3b5882, 0xf2f5ff, 0xb7cae8,
-            0x76afff,
-        ],
-        Theme::Paper => [
-            0xebeff4, 0xffffff, 0xf8fbff, 0xe3effe, 0xdbeafe, 0xb9c3d1, 0x17253b, 0x384960,
-            0x1e5daa,
-        ],
-    };
-    let [panel, bg, base, hover, sel, border, ink, dim, blue] = palette.map(color);
+    let [panel, bg, base, hover, sel, border, ink, dim, blue] = [
+        c.panel, c.bg, c.base, c.hover, c.sel, c.border, c.ink, c.dim, c.link,
+    ]
+    .map(color);
     v.panel_fill = panel;
     v.window_fill = panel;
     v.extreme_bg_color = bg;
@@ -130,11 +137,12 @@ pub fn style(ctx: &Context, theme: Theme) {
         w.expansion = 0.;
     }
     ctx.set_visuals(v);
+    let compact = look.density == Density::Compact;
     ctx.style_mut(|s| {
         s.animation_time = 0.07;
-        s.spacing.item_spacing = vec2(6., 6.);
-        s.spacing.button_padding = vec2(9., 5.);
-        s.spacing.interact_size.y = 25.;
+        s.spacing.item_spacing = if compact { vec2(6., 4.) } else { vec2(6., 6.) };
+        s.spacing.button_padding = if compact { vec2(7., 3.) } else { vec2(9., 5.) };
+        s.spacing.interact_size.y = if compact { 21. } else { 25. };
         s.spacing.window_margin = 14.into();
         s.spacing.combo_width = 135.;
         s.spacing.menu_margin = 6.into();
@@ -144,6 +152,16 @@ pub fn style(ctx: &Context, theme: Theme) {
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(13.));
     });
+    hopterm_ui::set_skin(
+        ctx,
+        (!look.is_legacy()).then_some(hopterm_ui::Skin {
+            normal: c.normal,
+            selected: c.selected,
+            primary: c.primary,
+            compact,
+        }),
+    );
+    ctx.data_mut(|d| d.insert_temp(good_id(), color(c.good)));
     crate::lean::apply(ctx);
 }
 pub use hopterm_ui::{Button as ActionButton, Face, Icon, face};
@@ -354,6 +372,47 @@ mod tests {
                 assert_eq!(ctx.style().visuals.dark_mode, dark);
                 assert_eq!(ctx.style().visuals.panel_fill, color(panel));
             });
+        }
+    }
+
+    #[test]
+    fn every_theme_and_accent_survives_the_opposite_system_theme() {
+        use crate::appearance::{Accent, THEMES};
+        for (index, def) in THEMES.iter().enumerate() {
+            for accent in Accent::ALL {
+                for density in [Density::Comfortable, Density::Compact] {
+                    let mut look = Look::legacy(def.legacy).with_theme(index);
+                    look.accent = accent;
+                    look.density = density;
+                    let c = look.colors();
+                    let ctx = Context::default();
+                    apply(&ctx, look);
+                    let system = if def.dark {
+                        egui::Theme::Light
+                    } else {
+                        egui::Theme::Dark
+                    };
+                    let input = RawInput {
+                        system_theme: Some(system),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        let v = &ctx.style().visuals;
+                        assert_eq!(v.dark_mode, def.dark, "{}", def.id);
+                        assert_eq!(v.panel_fill, color(c.panel), "{}", def.id);
+                        assert_eq!(v.hyperlink_color, color(c.link), "{}", def.id);
+                        assert_ne!(v.text_color(), v.panel_fill, "{}", def.id);
+                        assert_eq!(
+                            hopterm_ui::skin(ctx).is_none(),
+                            look.is_legacy(),
+                            "{}",
+                            def.id
+                        );
+                        let compact = ctx.style().spacing.interact_size.y < 25.;
+                        assert_eq!(compact, density == Density::Compact);
+                    });
+                }
+            }
         }
     }
 }

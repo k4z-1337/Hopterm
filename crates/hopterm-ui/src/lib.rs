@@ -36,6 +36,32 @@ pub enum Icon {
     Windows,
 }
 
+/// Per-theme button colors as `[top, bottom, rim]`, plus a compact sizing flag.
+/// Without a skin the controls keep their built-in dark and light faces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Skin {
+    pub normal: [u32; 3],
+    pub selected: [u32; 3],
+    pub primary: [u32; 3],
+    pub compact: bool,
+}
+
+fn skin_id() -> Id {
+    Id::new("hopterm-ui-skin")
+}
+
+/// Install button colors for this context. Call again after every theme change.
+pub fn set_skin(ctx: &Context, skin: Option<Skin>) {
+    ctx.data_mut(|d| match skin {
+        Some(skin) => d.insert_temp(skin_id(), skin),
+        None => d.remove::<Skin>(skin_id()),
+    });
+}
+
+pub fn skin(ctx: &Context) -> Option<Skin> {
+    ctx.data(|d| d.get_temp(skin_id()))
+}
+
 fn rgb(c: u32) -> Color {
     Color::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
@@ -91,13 +117,17 @@ pub fn face(ui: &Ui, r: Rect, response: &Response, kind: Face, enabled: bool) ->
         );
         return r;
     }
-    let [mut top, mut bottom, mut rim] = match (kind, dark) {
-        (Face::Primary, _) => [0x3377c7, 0x1a5297, 0x76aff4],
-        (Face::Danger, _) => [0xbb4347, 0x8f222f, 0xea8c89],
-        (Face::Selected, true) => [0x1c3859, 0x285484, 0x689fdc],
-        (Face::Selected, false) => [0xb2d1f7, 0xe1eeff, 0x4478b7],
-        (_, true) => [0x364456, 0x242f3e, 0x526279],
-        (_, false) => [0xffffff, 0xdde4ee, 0x98a6b8],
+    let skin = skin(ui.ctx());
+    let [mut top, mut bottom, mut rim] = match (kind, dark, skin) {
+        (Face::Danger, _, _) => [0xbb4347, 0x8f222f, 0xea8c89],
+        (Face::Primary, _, Some(s)) => s.primary,
+        (Face::Selected, _, Some(s)) => s.selected,
+        (_, _, Some(s)) => s.normal,
+        (Face::Primary, _, None) => [0x3377c7, 0x1a5297, 0x76aff4],
+        (Face::Selected, true, None) => [0x1c3859, 0x285484, 0x689fdc],
+        (Face::Selected, false, None) => [0xb2d1f7, 0xe1eeff, 0x4478b7],
+        (_, true, None) => [0x364456, 0x242f3e, 0x526279],
+        (_, false, None) => [0xffffff, 0xdde4ee, 0x98a6b8],
     }
     .map(rgb);
     let down = pressed || kind == Face::Selected;
@@ -285,13 +315,15 @@ impl Widget for Button<'_> {
             0.
         };
         let width = text.as_ref().map_or(0., |t| t.size().x) + gap;
+        let compact = skin(ui.ctx()).is_some_and(|s| s.compact);
         let size = if let Some(t) = &text {
+            let (pad, min) = if compact { (6., 25.) } else { (10., 29.) };
             vec2(
-                (width.ceil() + 22.).max(if strong { 84. } else { 62. }),
-                (t.size().y + 10.).max(29.),
+                (width.ceil() + pad * 2. + 2.).max(if strong { 84. } else { 62. }),
+                (t.size().y + pad).max(min),
             )
         } else {
-            Vec2::splat(26.)
+            Vec2::splat(if compact { 23. } else { 26. })
         };
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         resp.widget_info(|| match self.choice {

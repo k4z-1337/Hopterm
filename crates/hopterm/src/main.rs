@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod appearance;
 mod backup;
 mod chrome;
 mod clients;
@@ -101,6 +102,7 @@ struct App {
     stacked: bool,
     grid: Option<[usize; 4]>,
     updates: updates::Controller,
+    appearance: appearance::Appearance,
     sync: sync::Controller,
     vault: Option<Vault>,
     unlocked: bool,
@@ -194,7 +196,11 @@ impl App {
                 }
             }
         });
-        style::style(ctx, work.settings.theme);
+        let appearance = appearance::Appearance::open(
+            dir.as_deref().filter(|_| fatal.is_none()),
+            work.settings.theme,
+        );
+        style::apply(ctx, appearance.look);
         let logo = image::load_from_memory(ICON)
             .unwrap()
             .thumbnail(64, 64)
@@ -211,6 +217,7 @@ impl App {
             productivity: productivity::Tools::open(dir.as_deref().filter(|_| fatal.is_none())),
             stacked: false,
             grid: None,
+            appearance,
             updates: updates::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             sync: sync::Controller::open(dir.as_deref().filter(|_| fatal.is_none())),
             store,
@@ -259,7 +266,7 @@ impl App {
             self.work.settings = previous;
             self.tell(e);
         }
-        style::style(ctx, self.work.settings.theme);
+        self.restyle(ctx);
     }
     fn tell(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
@@ -884,6 +891,10 @@ impl App {
         {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
             self.tell("Files on clipboard. Click the server file list, then paste.");
+        }
+        // A restored backup or sync can replace the theme behind Settings.
+        if self.appearance.look.theme().legacy != self.work.settings.theme {
+            self.restyle(ctx);
         }
         self.window(ctx, frame);
         self.sync_terminal_tools(ctx);

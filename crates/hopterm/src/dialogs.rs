@@ -14,6 +14,7 @@ mod keygen;
 mod login;
 mod recovery;
 mod rename;
+mod settings;
 pub(crate) use rename::RenameHost;
 use std::{sync::mpsc, time::Instant};
 use uuid::Uuid;
@@ -258,6 +259,8 @@ impl App {
                     tool.width(ctx)
                 } else if matches!(dialog, Dialog::Compare(_)) {
                     (ctx.content_rect().width() - 96.).clamp(595., 850.)
+                } else if matches!(dialog, Dialog::Settings) {
+                    (ctx.content_rect().width() - 96.).clamp(454., settings::WIDTH)
                 } else if matches!(
                     dialog,
                     Dialog::Transfers
@@ -1208,201 +1211,6 @@ impl App {
             Action::Stay
         })
         .inner
-    }
-    #[cfg(windows)]
-    fn explorer_settings(&mut self, ui: &mut Ui) {
-        use crate::explorer;
-
-        ui.strong("File Explorer");
-        let mut enabled = match *self.explorer_status.get_or_insert_with(explorer::installed) {
-            Ok(value) => value,
-            Err(message) => return warn(ui, message),
-        };
-        let toggle = check(ui, &mut enabled, "Open in HopTerm").on_hover_text(
-            "Add the desktop and folder right-click menu for this Windows account. \
-             Windows 11 may put it under Show more options.",
-        );
-        if !toggle.clicked() {
-            return;
-        }
-        let result = if enabled {
-            explorer::install().map(|()| "Open in HopTerm added to the right-click menu.")
-        } else {
-            explorer::remove().map(|()| "Open in HopTerm removed for this copy.")
-        };
-        self.explorer_status = Some(explorer::installed());
-        self.tell(result.unwrap_or_else(|message| message));
-    }
-
-    fn settings(&mut self, ui: &mut Ui) -> Action {
-        if ui.ctx().content_rect().height() < 650. {
-            ui.spacing_mut().item_spacing.y = 4.;
-        }
-        ui.heading("Settings");
-        let mut action = Action::Stay;
-        let previous = self.work.settings.clone();
-        let settings = &mut self.work.settings;
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Theme");
-            for (label, t, icon) in [
-                ("Dark", crate::model::Theme::Midnight, Icon::Moon),
-                ("Light", crate::model::Theme::Paper, Icon::Sun),
-                ("Classic blue", crate::model::Theme::Classic, Icon::Windows),
-            ] {
-                changed |= choice(ui, &mut settings.theme, t, label, icon).changed();
-            }
-        });
-        changed |= ui
-            .add(
-                Slider::new(&mut settings.font, 10.0..=26.0)
-                    .step_by(1.)
-                    .text("Terminal size"),
-            )
-            .changed();
-        if changed {
-            self.save_settings(ui.ctx(), previous);
-        }
-        rule(ui);
-        ui.horizontal(|ui| {
-            if action_button(ui, "Sync & backups", Icon::Refresh).clicked() {
-                action = Action::Show(Dialog::Sync(Box::default()));
-            }
-            ui.weak(self.sync.status());
-        });
-        rule(ui);
-        #[cfg(windows)]
-        {
-            ui.horizontal_wrapped(|ui| self.explorer_settings(ui));
-            rule(ui);
-        }
-        ui.horizontal_wrapped(|ui| {
-            self.updates.toggle(ui);
-            if action_button(ui, "Updates…", Icon::Download).clicked() {
-                action = Action::Show(Dialog::Updates);
-            }
-        });
-        self.updates.warning(ui);
-        rule(ui);
-        self.recovery_setting(ui);
-        rule(ui);
-        ui.strong("Master key");
-        if self.vault.is_some() {
-            let mut lock = self.work.vault_lock();
-            ui.horizontal_wrapped(|ui| {
-                choice(
-                    ui,
-                    &mut lock,
-                    VaultLock::Switch,
-                    "On app switch",
-                    Icon::Lock,
-                );
-                choice(ui, &mut lock, VaultLock::Idle, "5 min idle", Icon::Lock);
-                choice(
-                    ui,
-                    &mut lock,
-                    VaultLock::Session,
-                    "Once per session",
-                    Icon::Key,
-                );
-            });
-            if self.work.vault_lock() != lock
-                && let Err(e) = self.set_vault_lock(lock)
-            {
-                self.tell(e);
-            }
-            ui.weak(self.work.vault_lock().explanation());
-        } else {
-            ui.weak("No master password. Choose System keychain to save a login on this device.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            if self.unlocked {
-                if action_button(ui, "Lock vault", Icon::Lock).clicked() {
-                    self.lock()
-                }
-            } else if action_button(
-                ui,
-                if self.vault.is_some() {
-                    "Unlock vault"
-                } else {
-                    "Set up master key"
-                },
-                Icon::Key,
-            )
-            .clicked()
-            {
-                action = Action::Show(Dialog::Master(Master::default()))
-            }
-            if self.vault.is_some() && ui.add(ActionButton::new("Change passphrase")).clicked() {
-                action = Action::Show(Dialog::Master(Master {
-                    rotate: true,
-                    ..Default::default()
-                }))
-            }
-            if self.vault.is_some() && ui.add(ActionButton::new("No master password…")).clicked()
-            {
-                action = Action::Show(Dialog::NoMaster(Box::default()));
-            }
-        });
-        ui.collapsing("Trusted servers", |ui| {
-            if self.work.trust.is_empty() {
-                ui.weak("None yet");
-            }
-            for (endpoint, hash) in &self.work.trust {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(endpoint);
-                    if action_button(ui, "Forget…", Icon::Trash).clicked() {
-                        action = Action::Show(Dialog::Forget(endpoint.clone()))
-                    }
-                });
-                ui.monospace(hash);
-            }
-        });
-        ui.collapsing("Keyboard shortcuts", |ui| {
-            let mod_key = if cfg!(target_os = "macos") {
-                "Cmd"
-            } else {
-                "Ctrl"
-            };
-            Grid::new("settings-keys").num_columns(2).show(ui, |ui| {
-                for (key, action) in [
-                    ("Mod+K", "Commands and hosts"),
-                    ("Mod+Shift+N", "SSH connection"),
-                    ("Mod+Shift+T", "Local shell"),
-                    ("Mod+Shift+O", "Open a local folder"),
-                    ("Mod+Shift+D", "Split view"),
-                    ("Ctrl+Tab", "Next tab"),
-                    ("Ctrl+Shift+Tab", "Previous tab"),
-                    ("F6", "Switch between Files and the terminal"),
-                    ("Mod+Shift+F", "Find in terminal"),
-                    ("Mod+Shift+W", "Close tab"),
-                ] {
-                    ui.monospace(key.replace("Mod", mod_key));
-                    ui.label(action);
-                    ui.end_row();
-                }
-            });
-        });
-        ui.collapsing("Agent access", |ui| {
-            ui.label("MCP is off by default. The separate hopterm-mcp tool limits agents to a list of approved hosts and operations. Service restarts require local confirmation.");
-            ui.hyperlink_to("Open setup guide", "https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md");
-        });
-        rule(ui);
-        let done = ui
-            .horizontal(|ui| {
-                let clicked = confirm(ui, "Done", Icon::Check).clicked();
-                ui.add_space(6.);
-                ui.weak(format!(
-                    "HopTerm   ·   {}   ·   MIT or Apache-2.0",
-                    env!("CARGO_PKG_VERSION")
-                ));
-                clicked
-            })
-            .inner;
-        if done || ui.input(|i| i.key_pressed(Key::Escape)) {
-            return Action::Close;
-        }
-        action
     }
     fn transfers(&mut self, ui: &mut Ui) -> Action {
         ui.heading("Transfers");

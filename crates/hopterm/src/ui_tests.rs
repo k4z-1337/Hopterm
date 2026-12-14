@@ -398,6 +398,7 @@ fn modal_growth_keeps_controls_visible_and_theme_choices_clickable() {
         h.activate("Close");
         assert!(h.app.dialog.is_none());
         h.app.run(Cmd::Settings, &h.ctx);
+        h.activate("Appearance");
         for (label, theme) in [
             ("Classic blue", Theme::Classic),
             ("Light", Theme::Paper),
@@ -1140,6 +1141,7 @@ fn vault_session_choice_survives_restart_but_the_unlocked_key_does_not() {
     h.app.unlocked = true;
     assert_eq!(h.app.work.vault_lock(), VaultLock::Switch);
     h.app.dialog = Some(Dialog::Settings);
+    h.activate("Security");
     h.activate("Once per session");
     assert_eq!(h.app.work.vault_lock(), VaultLock::Session);
     h.app.last_activity = Instant::now() - hopterm_vault::IDLE_LIMIT * 2;
@@ -1203,6 +1205,7 @@ fn removing_master_password_keeps_login_across_restart_and_leaves_live_auth_alon
     h.app.vault = Some(vault);
     h.app.lock();
     h.app.dialog = Some(Dialog::Settings);
+    h.activate("Security");
     h.activate("No master password…");
     h.button("Current master password");
     h.draw(vec![Input::Text("sample-passphrase".into())]);
@@ -1629,4 +1632,80 @@ fn vpn_gateway_install_requires_consent_and_the_same_live_ssh_tab() {
     h.activate("Back");
     h.activate("Done");
     assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn settings_pages_are_reachable_at_minimum_size_and_remember_the_last_page() {
+    let mut h = Harness::new();
+    h.dimensions = [860., 560.];
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    for (page, probe) in [
+        ("General", "Automatically update from GitHub"),
+        ("Appearance", "High contrast"),
+        ("Terminal", "Highlight & scrolling…"),
+        ("Security", "Set up master key"),
+        ("Sync & backups", "Sync & backups…"),
+        ("Shortcuts", "Find in terminal"),
+    ] {
+        h.activate(page);
+        h.button(probe);
+        h.button("Done");
+    }
+    h.activate("Done");
+    assert!(h.app.dialog.is_none());
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    h.button("Find in terminal");
+    h.activate("Sync & backups");
+    h.activate("Sync & backups…");
+    assert!(matches!(h.app.dialog, Some(Dialog::Sync(_))));
+    h.app.dialog = Some(Dialog::Settings);
+    h.activate("Terminal");
+    h.activate("Highlight & scrolling…");
+    assert!(matches!(h.app.dialog, Some(Dialog::TerminalTools(_))));
+}
+
+#[test]
+fn new_themes_apply_live_persist_locally_and_keep_the_workspace_readable() {
+    let mut h = Harness::new();
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    h.activate("Appearance");
+    let workspace = |h: &Harness| -> Workspace {
+        serde_json::from_slice(&std::fs::read(h.dir.path().join("workspace.json")).unwrap())
+            .unwrap()
+    };
+    h.activate("Solarized light");
+    assert!(h.app.work.settings.theme == Theme::Paper);
+    assert!(workspace(&h).settings.theme == Theme::Paper);
+    assert!(!h.ctx.style().visuals.dark_mode);
+    assert_eq!(h.ctx.style().visuals.panel_fill, style::color(0xeee8d5));
+    h.activate("Polar");
+    assert!(workspace(&h).settings.theme == Theme::Midnight);
+    assert_eq!(h.ctx.style().visuals.panel_fill, style::color(0x2e3440));
+    h.activate("Purple");
+    assert_eq!(
+        h.ctx.style().visuals.hyperlink_color,
+        style::color(0xc2a5ff)
+    );
+    h.activate("Compact");
+    assert!(h.ctx.style().spacing.interact_size.y < 25.);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.dir.path().join("appearance.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["theme"], "polar");
+    assert_eq!(saved["accent"], "purple");
+    assert_eq!(saved["density"], "compact");
+    assert_eq!(saved["base"], "Midnight");
+    // The theme command still flips between light and dark.
+    h.activate("Done");
+    h.app.run(actions::CommandId::Theme, &h.ctx);
+    assert!(h.app.work.settings.theme == Theme::Paper);
+    assert_eq!(h.app.appearance.look.theme().id, "light");
+    h.app.run(actions::CommandId::Theme, &h.ctx);
+    h.app.run(actions::CommandId::Settings, &h.ctx);
+    h.activate("Polar");
+    let Harness { ctx, app, dir, .. } = h;
+    drop(app);
+    let reopened = App::open(&ctx, Some(dir.path().to_owned()));
+    assert_eq!(reopened.appearance.look.theme().id, "polar");
+    assert_eq!(ctx.style().visuals.panel_fill, style::color(0x2e3440));
 }
