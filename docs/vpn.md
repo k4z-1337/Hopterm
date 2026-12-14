@@ -108,7 +108,7 @@ Before each start, HopTerm runs a fixed script with sudo. It is idempotent and c
 
 - IPv4 forwarding is switched on until reboot when it is off.
 - When ufw is active: `ufw allow <WireGuard>:<Rosenpass>/udp comment 'HopTerm VPN'` and `ufw route allow in on ht-vpn0 from 10.203.74.2 comment 'HopTerm VPN'`. Default policies and other rules are never changed.
-- When AppArmor confines `wg` (Ubuntu 26.04), two marked lines in `/etc/apparmor.d/local/wg` let it read `/etc/hopterm-vpn/keys/wg.key`, and the profile is reloaded. Gateway helpers after 1.6.8 pass the key through a pipe and do not need this.
+- When AppArmor confines `wg` (Ubuntu 26.04), two marked lines in `/etc/apparmor.d/local/wg` let it read `/etc/hopterm-vpn/keys/wg.key`, and the profile is reloaded. Gateway helpers from 1.6.9 pass the key through a pipe and do not need this.
 - firewalld, or another firewall that drops forwarded traffic, is only reported.
 
 **Advanced → Remove HopTerm firewall rules from gateway** deletes the ufw rules commented `HopTerm VPN` and the marked AppArmor lines. Provider firewalls, such as OVH Network Firewall, are outside the server: allow UDP to the VPN ports there yourself.

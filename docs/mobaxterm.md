@@ -1,10 +1,10 @@
-# HopTerm 1.6.8 and MobaXterm
+# HopTerm 1.6.9 and MobaXterm
 
-**14 December 2026** · Compared the 1.6.8 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [planned improvements](roadmap.md#planned-improvements) and [open compatibility checks](roadmap.md#compatibility-and-release-checks).
+**14 December 2026** · Compared the 1.6.9 desktop source with Mobatek’s [feature list](https://mobaxterm.mobatek.net/features.html), [manual](https://mobaxterm.mobatek.net/documentation.html) and [MobaXterm 26.7 release notes](https://mobaxterm.mobatek.net/download-home-edition.html). This comparison covers built-in workflows. Programs you run yourself inside a shell are separate. See [planned improvements](roadmap.md#planned-improvements) and [open compatibility checks](roadmap.md#compatibility-and-release-checks).
 
 HopTerm includes SSH, SFTP, local shells, an editor, pane layouts and live Linux graphs. Additional programs open through an installed client picker.
 
-## Available in 1.6.8
+## Available in 1.6.9
 
 HopTerm also checks for [stable GitHub updates](compatibility.md#automatic-updates) and shows release notes in the app.
 
@@ -26,7 +26,7 @@ HopTerm also checks for [stable GitHub updates](compatibility.md#automatic-updat
 
 This table describes gaps in the released app. The [roadmap](roadmap.md) identifies which improvements are planned.
 
-| Workflow | Limit in HopTerm 1.6.8 |
+| Workflow | Limit in HopTerm 1.6.9 |
 | --- | --- |
 | Connections | No agent forwarding, GSSAPI/Kerberos, Windows Hello prompt or general outbound SSH proxy settings. Connect each jump host first. |
 | Shells and graphics | The [installed client picker](compatibility.md#shells-and-installed-clients) offers additional shells, OpenSSH X11, RDP, VNC and serial clients. Requires compatible external programs. No embedded X.Org, XDMCP, native RDP/VNC viewer or device redirection controls. |

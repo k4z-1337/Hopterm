@@ -1,11 +1,12 @@
 # HopTerm roadmap
 
-**Desktop 1.6.8** · Reviewed 14 December 2026 · [Latest release](https://github.com/mclol0/Hopterm/releases/latest) · [Build results](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) · [Feature comparison](mobaxterm.md)
+**Desktop 1.6.9** · Reviewed 14 December 2026 · [Latest release](https://github.com/mclol0/Hopterm/releases/latest) · [Build results](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) · [Feature comparison](mobaxterm.md)
 
 The next priority is testing VPN recovery, file transfers and saved logins on real desktops. The VPN is a preview on all three operating systems.
 
 ## Recent changes
 
+- [1.6.9](https://github.com/mclol0/Hopterm/releases/tag/v1.6.9) makes the VPN one Connect button. Connect refreshes this PC's tools, installs and updates the gateway, adds ufw rules commented HopTerm VPN for the VPN ports and forwarding when ufw is active, enables forwarding, trusts the gateway key on first use, verifies traffic through the tunnel and rolls both sides back on failure. The gateway helper passes its WireGuard key through a pipe so a confining AppArmor profile for wg needs no exception.
 - [1.6.8](https://github.com/mclol0/Hopterm/releases/tag/v1.6.8) lets the Windows VPN start when another product, such as Mullvad, holds the top Windows Filtering Platform priority. The kill switch records the priority Windows assigns and refuses to start, or reports incomplete protection, while a higher-priority hard permit or deciding callout could release its blocks. Windows VPN errors now show the helper's reason.
 - [1.6.7](https://github.com/mclol0/Hopterm/releases/tag/v1.6.7) pins the Linux gateway installer to the signed 1.6.6 package, so automatic VPN ports work end to end. Set up gateway updates an older private gateway helper in place when its stamp still matches and no VPN is running.
 - [1.6.6](https://github.com/mclol0/Hopterm/releases/tag/v1.6.6) checks for other programs on the gateway's VPN ports and, with updated tools on both sides, picks a free WireGuard/Rosenpass pair from 51820 to 51899. The Linux gateway installer stayed pinned to 1.6.2 in that release.
@@ -37,9 +38,9 @@ The next priority is testing VPN recovery, file transfers and saved logins on re
 
 | Platform | Automated coverage | Still open |
 | --- | --- | --- |
-| [Windows x64 client](vpn.md#set-up-a-windows-client) · 1.6.0 | [Hosted Windows tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/scripts/check-windows-vpn.ps1) exercise installation, upgrade rollback, WireGuardNT loopback peers, Rosenpass key delivery, selected routes and protection after adapter loss. Full-mode filters are checked inside a transaction and rolled back before activation. | Interactive administrator approval, a real Windows-to-Linux connection, full routing, live DNS and recovery after Wi-Fi or Ethernet loss. |
-| [Mac client](vpn.md#set-up-a-mac-client) · 1.5.0 | [Native tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/scripts/check-mac-vpn.py) exercise a loopback handshake, service startup, packet filter syntax, selected routes and reconnect on both architectures. | Graphical approval, full-mode DNS and packet filtering under active network traffic. |
-| [Linux client and gateway](vpn.md#set-up-a-linux-gateway-or-linux-client) · 1.4.0 | [Isolated network tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/scripts/vpn-smoke.py) cover routes, IPv6 blocking, interface loss and cleanup. A [two-guest test](https://github.com/mclol0/Hopterm/actions/runs/49083414018) exercised both modes on 1.5.0. | The [installer check](https://github.com/mclol0/Hopterm/blob/v1.6.8/scripts/check-gateway-install.py) covers a fresh Ubuntu server, repeat setup and key reuse. Test Debian, cloud firewalls, graphical approval and live DNS on physical networks. |
+| [Windows x64 client](vpn.md#set-up-a-windows-client) · 1.6.0 | [Hosted Windows tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/scripts/check-windows-vpn.ps1) exercise installation, upgrade rollback, WireGuardNT loopback peers, Rosenpass key delivery, selected routes and protection after adapter loss. Full-mode filters are checked inside a transaction and rolled back before activation. | Interactive administrator approval, a real Windows-to-Linux connection, full routing, live DNS and recovery after Wi-Fi or Ethernet loss. |
+| [Mac client](vpn.md#set-up-a-mac-client) · 1.5.0 | [Native tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/scripts/check-mac-vpn.py) exercise a loopback handshake, service startup, packet filter syntax, selected routes and reconnect on both architectures. | Graphical approval, full-mode DNS and packet filtering under active network traffic. |
+| [Linux client and gateway](vpn.md#set-up-a-linux-gateway-or-linux-client) · 1.4.0 | [Isolated network tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/scripts/vpn-smoke.py) cover routes, IPv6 blocking, interface loss and cleanup. A [two-guest test](https://github.com/mclol0/Hopterm/actions/runs/49083414018) exercised both modes on 1.5.0. | The [installer check](https://github.com/mclol0/Hopterm/blob/v1.6.9/scripts/check-gateway-install.py) covers a fresh Ubuntu server, repeat setup and key reuse. Test Debian, cloud firewalls, graphical approval and live DNS on physical networks. |
 
 On each platform, check key rotation under load, suspend, roaming and traffic after link failure. Use disposable hosts with console access. The kill switch applies to the active session. Do not rely on it across a reboot.
 
@@ -60,7 +61,7 @@ These are candidates without a target release. See the [full list of MobaXterm g
 
 ## Automated and manual verification
 
-[Crash recovery tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/crates/hopterm/src/recovery_tests.rs) exercise restart and consent across processes. [Loopback SSH tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/crates/hopterm-ssh/tests/loopback.rs) cover network loss, partial file corruption and destination conflicts. [Desktop tests](https://github.com/mclol0/Hopterm/blob/v1.6.8/crates/hopterm/src/model.rs) cover failed writes and keyring availability. [Direct PostgreSQL recovery](https://github.com/mclol0/Hopterm/blob/v1.6.8/scripts/sync-smoke.py) restores into a fresh workspace. Native gestures and clean-machine recovery still require manual testing.
+[Crash recovery tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/crates/hopterm/src/recovery_tests.rs) exercise restart and consent across processes. [Loopback SSH tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/crates/hopterm-ssh/tests/loopback.rs) cover network loss, partial file corruption and destination conflicts. [Desktop tests](https://github.com/mclol0/Hopterm/blob/v1.6.9/crates/hopterm/src/model.rs) cover failed writes and keyring availability. [Direct PostgreSQL recovery](https://github.com/mclol0/Hopterm/blob/v1.6.9/scripts/sync-smoke.py) restores into a fresh workspace. Native gestures and clean-machine recovery still require manual testing.
 
 The [release checklist](releases.md#publish-a-desktop-release) describes how to review this page, match downloads to a tested commit and verify release checksums.
 
