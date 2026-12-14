@@ -1242,6 +1242,21 @@ impl App {
         if paused.is_empty() && self.tabs.iter().all(|t| t.files.jobs.is_empty()) {
             ui.weak("No file transfers in this window.");
         }
+        let now = Instant::now();
+        if let Some(line) =
+            crate::transfer_view::overall(self.tabs.iter().flat_map(|t| t.files.jobs.iter()))
+        {
+            ui.strong(line);
+        }
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.files.jobs.iter().any(|j| !j.done))
+        {
+            // Speed and time left update a few times a second, not every frame.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let mut notice = None;
         let mut next = None;
         for t in &mut self.tabs {
@@ -1255,93 +1270,130 @@ impl App {
                 // A recovery banner or another row can appear between pointer
                 // down and up. Never reuse a live job's Cancel ID for its neighbor.
                 let row_id = ("transfer", t.id, j.id, j.done, j.token.is_some());
-                let row = |ui: &mut Ui| {
-                    ui.label(match j.direction {
-                        super::session::Direction::Upload => "Upload",
-                        super::session::Direction::Download => "Download",
-                        super::session::Direction::Stage => "Copy",
-                        super::session::Direction::Relay => "Server copy",
-                    });
-                    ui.add_sized([170., 20.], Label::new(j.name()).truncate())
-                        .on_hover_text(if let Some(to) = &j.destination {
-                            format!("{}\n→ {}  ·  {}", j.remote, to.title, to.path)
-                        } else {
-                            format!("{}\n{}", j.remote, j.local.display())
-                        });
-                    if let Some(to) = &j.destination {
-                        ui.add(Label::new(format!("→ #{}", to.tab)).truncate())
-                            .on_hover_text(&to.title);
-                    }
-                    if !j.done && j.checking_partial {
-                        ui.weak("Checking partial…");
-                    } else {
-                        ui.weak(size(j.bytes));
-                    }
-                    if !j.done {
-                        if j.token.is_some()
-                            && ui
-                                .add_enabled(!j.cancelling, ActionButton::new("Pause"))
-                                .on_hover_text("Keep the partial file and resume it after review.")
-                                .clicked()
-                        {
-                            j.cancelling = true;
-                            stop = Some(Command::Pause(j.id));
-                        }
-                        if ui
-                            .add_enabled(!j.cancelling, ActionButton::new("Cancel"))
-                            .clicked()
-                        {
-                            j.cancelling = true;
-                            stop = Some(Command::Cancel(j.id));
-                        }
-                    } else if let Some(reason) = &j.error {
-                        let pending = j
-                            .token
-                            .is_some_and(|token| paused.iter().any(|p| p.token == token));
-                        if reason == hopterm_ssh::TRANSFER_PAUSED {
-                            if pending {
-                                if action_button(ui, "Resume…", Icon::Play).clicked() {
+                let paused_here = j.error.as_deref() == Some(hopterm_ssh::TRANSFER_PAUSED);
+                let pending = j
+                    .token
+                    .is_some_and(|token| paused.iter().any(|p| p.token == token));
+                ui.push_id(row_id, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !j.done {
+                                if ui
+                                    .add_enabled(!j.cancelling, ActionButton::new("Cancel"))
+                                    .clicked()
+                                {
+                                    j.cancelling = true;
+                                    stop = Some(Command::Cancel(j.id));
+                                }
+                                if j.token.is_some()
+                                    && ui
+                                        .add_enabled(!j.cancelling, ActionButton::new("Pause"))
+                                        .on_hover_text(
+                                            "Keep the partial file and resume it after review.",
+                                        )
+                                        .clicked()
+                                {
+                                    j.cancelling = true;
+                                    stop = Some(Command::Pause(j.id));
+                                }
+                            } else if paused_here {
+                                if pending && action_button(ui, "Resume…", Icon::Play).clicked() {
                                     next = Some(Dialog::Recover(None));
                                 }
-                                ui.weak("Paused");
-                            } else {
-                                ui.weak("Stopped");
+                            } else if j.error.is_some() {
+                                if pending {
+                                    if ui.add(ActionButton::new("Review…")).clicked() {
+                                        next = Some(Dialog::Recover(None));
+                                    }
+                                } else if j.token.is_none()
+                                    && j.destination.is_none()
+                                    && t.state == State::Live
+                                    && action_button(ui, "Retry…", Icon::Refresh).clicked()
+                                {
+                                    next = Some(Dialog::Retry {
+                                        tab: t.id,
+                                        job: j.id,
+                                    });
+                                }
+                            } else if matches!(
+                                j.direction,
+                                super::session::Direction::Download
+                                    | super::session::Direction::Stage
+                            ) && action_button(ui, "Copy file", Icon::Copy).clicked()
+                                && let Some(files::Request::Notice(n)) = files::copy_local(&j.local)
+                            {
+                                notice = Some(n);
                             }
-                            return;
-                        }
-                        if pending {
-                            if ui.add(ActionButton::new("Review…")).clicked() {
-                                next = Some(Dialog::Recover(None));
-                            }
-                        } else if j.token.is_none()
-                            && j.destination.is_none()
-                            && t.state == State::Live
-                            && action_button(ui, "Retry…", Icon::Refresh).clicked()
-                        {
-                            next = Some(Dialog::Retry {
-                                tab: t.id,
-                                job: j.id,
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.weak(match j.direction {
+                                    super::session::Direction::Upload => "Upload",
+                                    super::session::Direction::Download => "Download",
+                                    super::session::Direction::Stage => "Copy",
+                                    super::session::Direction::Relay => "Server copy",
+                                });
+                                ui.add(Label::new(RichText::new(j.name()).strong()).truncate())
+                                    .on_hover_text(if let Some(to) = &j.destination {
+                                        format!("{}\n→ {}  ·  {}", j.remote, to.title, to.path)
+                                    } else {
+                                        format!("{}\n{}", j.remote, j.local.display())
+                                    });
+                                if let Some(to) = &j.destination {
+                                    ui.add(Label::new(format!("→ #{}", to.tab)).truncate())
+                                        .on_hover_text(&to.title);
+                                }
                             });
-                        }
+                        });
+                    });
+                    let failed = j.done && j.error.is_some() && !paused_here;
+                    let fill = if j.done && j.error.is_none() {
+                        accent(ui)
+                    } else if failed {
+                        ui.visuals().warn_fg_color
+                    } else if paused_here || j.cancelling {
+                        muted(ui)
+                    } else {
+                        ui.visuals().hyperlink_color
+                    };
+                    let progress = if j.done && j.error.is_none() {
+                        Some(1.)
+                    } else {
+                        crate::transfer_view::fraction(j)
+                    };
+                    crate::transfer_view::bar(ui, progress, fill);
+                    let small = |text: String| RichText::new(text).size(12.);
+                    if j.done && j.error.is_none() {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(accent(ui), small("Complete".into()));
+                            ui.weak(small(size(j.total.unwrap_or(j.bytes))));
+                        });
+                    } else if paused_here {
+                        ui.weak(small(format!(
+                            "{}  ·  {}",
+                            if pending { "Paused" } else { "Stopped" },
+                            crate::transfer_view::detail(j, now)
+                        )));
+                    } else if let Some(reason) = &j.error {
+                        let label = if reason == "Transfer cancelled" {
+                            "Cancelled".to_owned()
+                        } else {
+                            reason.clone()
+                        };
                         ui.add(
-                            Label::new(RichText::new(reason).color(ui.visuals().warn_fg_color))
-                                .truncate(),
+                            Label::new(small(label).color(ui.visuals().warn_fg_color)).truncate(),
                         )
                         .on_hover_text(reason);
-                    } else if matches!(
-                        j.direction,
-                        super::session::Direction::Download | super::session::Direction::Stage
-                    ) {
-                        if action_button(ui, "Copy file", Icon::Copy).clicked()
-                            && let Some(files::Request::Notice(n)) = files::copy_local(&j.local)
-                        {
-                            notice = Some(n);
-                        }
+                    } else if j.cancelling {
+                        ui.weak(small("Stopping…".into()));
+                    } else if j.checking_partial {
+                        ui.weak(small("Checking partial…".into()));
+                    } else if j.bytes == 0 {
+                        ui.weak(small("Queued".into()));
                     } else {
-                        ui.colored_label(accent(ui), "Complete");
+                        ui.weak(small(crate::transfer_view::detail(j, now)));
                     }
-                };
-                ui.push_id(row_id, |ui| ui.horizontal_wrapped(row));
+                });
                 if let Some(message) = j.recovery_warning {
                     warn(ui, message);
                 }

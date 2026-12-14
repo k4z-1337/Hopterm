@@ -1730,3 +1730,64 @@ fn smart_colors_toggle_in_settings_shares_the_highlight_preference() {
             .smart_colors()
     );
 }
+
+#[test]
+fn transfers_show_progress_bytes_speed_and_state() {
+    use session::{Direction, Job};
+    let mut h = Harness::new();
+    const MIB: u64 = 1024 * 1024;
+    let start = Instant::now() - std::time::Duration::from_secs(3);
+    let job = |id, name: &str, bytes, total, done, error: Option<&str>| {
+        let mut rate = crate::transfer_view::Rate::default();
+        rate.update(0, start);
+        rate.update(bytes / 2, start + std::time::Duration::from_secs(1));
+        rate.update(bytes, Instant::now());
+        Job {
+            id,
+            token: None,
+            recovery_requested: false,
+            cancelling: false,
+            checking_partial: false,
+            recovery_warning: None,
+            direction: Direction::Upload,
+            destination: None,
+            remote: format!("/srv/{name}"),
+            local: name.into(),
+            bytes,
+            total,
+            rate,
+            done,
+            error: error.map(str::to_owned),
+        }
+    };
+    h.app.tabs[0].files.jobs = vec![
+        job(1, "done.bin", 3 * MIB, Some(3 * MIB), true, None),
+        job(
+            2,
+            "failed.bin",
+            MIB,
+            Some(4 * MIB),
+            true,
+            Some("Permission denied"),
+        ),
+        job(3, "queued.bin", 0, Some(MIB), false, None),
+        job(4, "big.iso", 512 * MIB, Some(2048 * MIB), false, None),
+    ];
+    h.app.dialog = Some(Dialog::Transfers);
+    h.button("big.iso");
+    h.button("Complete");
+    h.button("Permission denied");
+    h.button("Queued");
+    h.button("2 files  ·  512 MiB / 2 GiB  ·  25%");
+    let detail = h
+        .visible
+        .iter()
+        .find(|(t, _)| t.starts_with("512 MiB / 2 GiB  ·  25%  ·  "))
+        .map(|(t, _)| t.clone())
+        .expect("detail line");
+    assert!(
+        detail.contains("MiB/s") && detail.ends_with(" left"),
+        "{detail}"
+    );
+    h.activate("Close");
+}

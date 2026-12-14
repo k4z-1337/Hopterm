@@ -71,7 +71,7 @@ impl Tab {
     }
 }
 
-fn size(mut amount: f64, decimal: bool) -> String {
+pub(crate) fn size(mut amount: f64, decimal: bool) -> String {
     let mut unit = "B";
     for next in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
         if amount < 1024. {
@@ -108,7 +108,7 @@ fn number(amount: f64, unit: &str) -> String {
 }
 
 /// "664 / 935 GiB", or "512 MiB / 16 GiB" when the units differ.
-fn used_of(used: f64, total: f64) -> String {
+pub(crate) fn used_of(used: f64, total: f64) -> String {
     let (t, total_unit) = unit(total);
     let (u, used_unit) = unit(used.clamp(0., total.max(0.)));
     if used_unit == total_unit {

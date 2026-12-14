@@ -59,6 +59,9 @@ pub struct Job {
     pub remote: String,
     pub local: PathBuf,
     pub bytes: u64,
+    /// File size when known: local uploads, listed downloads, resumes and server copies.
+    pub total: Option<u64>,
+    pub rate: crate::transfer_view::Rate,
     pub done: bool,
     pub error: Option<String>,
 }
@@ -127,6 +130,13 @@ impl Files {
             .iter()
             .find(|e| e.name == name && !e.is_dir && !e.is_link)?;
         Some((entry.size, entry.modified?))
+    }
+    /// Size of a regular file in the current listing, for progress.
+    pub fn listed_size(&self, remote: &str) -> Option<u64> {
+        let name = remote.rsplit_once('/')?.1;
+        (self.child(name) == remote)
+            .then(|| self.entries.iter().find(|e| e.name == name && !e.is_dir))?
+            .map(|e| e.size)
     }
     pub fn child(&self, name: &str) -> String {
         format!("{}/{}", self.path.trim_end_matches('/'), name)
@@ -513,6 +523,14 @@ impl Tab {
                 Err(msg) => failure = Some(msg.to_owned()),
             }
         }
+        let total = match (&receipt, direction) {
+            (Some(item), _) => Some(item.total),
+            (None, Direction::Upload) => std::fs::metadata(&local)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| m.len()),
+            (None, _) => self.files.listed_size(&remote),
+        };
         let f = &mut self.files;
         f.next_job += 1;
         let id = f.next_job;
@@ -528,6 +546,8 @@ impl Tab {
             remote: remote.clone(),
             local: local.clone(),
             bytes: 0,
+            total,
+            rate: Default::default(),
             done: failure.is_some(),
             error: failure.clone(),
         });
@@ -681,6 +701,7 @@ impl Tab {
                         j.checking_partial = false;
                     }
                     j.bytes = bytes;
+                    j.rate.update(bytes, std::time::Instant::now());
                     j.done = done || error.is_some();
                     j.error = error;
                     if let (Some(token), Some(journal)) = (j.token, &self.journal) {
@@ -879,6 +900,8 @@ impl crate::App {
                 remote: path,
                 local: PathBuf::new(),
                 bytes: 0,
+                total: Some(size),
+                rate: Default::default(),
                 done: result.is_err(),
                 error: result.err().map(str::to_owned),
             });

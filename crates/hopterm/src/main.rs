@@ -29,6 +29,7 @@ mod software;
 mod startup;
 mod style;
 mod sync;
+mod transfer_view;
 mod tunnels;
 mod updates;
 mod uploads;

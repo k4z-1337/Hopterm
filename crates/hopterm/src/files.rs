@@ -525,12 +525,16 @@ fn footnote(ui: &Ui, rect: Rect, f: &Files) -> Option<Request> {
         } else {
             "Complete"
         };
-        (
-            format!(
-                "Transfers ({})   ·   {status}   {}",
-                f.jobs.len(),
-                size(job.bytes)
+        let amount = match (job.done, job.total.filter(|t| *t > 0)) {
+            (false, Some(total)) => format!(
+                "{}  ·  {:.0}%",
+                crate::metrics::used_of(job.bytes as f64, total as f64),
+                (job.bytes as f64 * 100. / total as f64).min(100.)
             ),
+            _ => size(job.bytes),
+        };
+        (
+            format!("Transfers ({})   ·   {status}   {amount}", f.jobs.len()),
             dim,
         )
     } else {
