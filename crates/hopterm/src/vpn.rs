@@ -31,7 +31,7 @@ use std::{
 use windows::Installation;
 
 const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
-const SETUP: &str = "https://github.com/mclol0/Hopterm/blob/main/docs/vpn.md";
+const SETUP: &str = "https://github.com/k4z-1337/Hopterm/blob/main/docs/vpn.md";
 type Reply = Result<Vec<u8>, String>;
 const LOST: &str = "Result unknown. Check the client and gateway before trying again.";
 /// How long Connect waits for traffic to pass the tunnel.

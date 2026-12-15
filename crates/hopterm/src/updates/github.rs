@@ -13,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-const API: &str = "https://api.github.com/repos/mclol0/Hopterm/releases/latest";
-const RELEASES: &str = "https://github.com/mclol0/Hopterm/releases";
-const SIGNATURES: &str = "https://raw.githubusercontent.com/mclol0/Hopterm/main/updates";
+const API: &str = "https://api.github.com/repos/k4z-1337/Hopterm/releases/latest";
+const RELEASES: &str = "https://github.com/k4z-1337/Hopterm/releases";
+const SIGNATURES: &str = "https://raw.githubusercontent.com/k4z-1337/Hopterm/main/updates";
 const PUBLIC_KEY: &str = include_str!("public-key.b64");
 const MAX_PACKAGE: u64 = 150 * 1024 * 1024;
 const NETWORK: &str = "Couldn’t reach GitHub. Check your connection and try again.";
@@ -300,7 +300,7 @@ pub(super) fn download(
 }
 
 pub(super) fn pinned_release(agent: &ureq::Agent, version: &str) -> Result<Release> {
-    let url = format!("https://api.github.com/repos/mclol0/Hopterm/releases/tags/v{version}");
+    let url = format!("https://api.github.com/repos/k4z-1337/Hopterm/releases/tags/v{version}");
     parse_pinned(&bytes(agent, &url, 1024 * 1024)?, version)
 }
 

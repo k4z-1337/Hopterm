@@ -352,7 +352,7 @@ impl App {
                 ui.label("Use Ctrl+K for commands and Ctrl+Shift+F to search scrollback. On Mac use Command instead of Ctrl.");
                 ui.hyperlink_to(
                     "Documentation and keyboard shortcuts",
-                    "https://github.com/mclol0/Hopterm#readme",
+                    "https://github.com/k4z-1337/Hopterm#readme",
                 );
                 ui.weak(format!(
                     "HopTerm {}   ·   MIT or Apache-2.0",

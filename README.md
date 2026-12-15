@@ -5,28 +5,28 @@
 <h1 align="center">HopTerm</h1>
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
-  <a href="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/mclol0/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="https://github.com/mclol0/Hopterm/releases/tag/v1.6.11">Download 1.6.11</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
+  <a href="https://github.com/k4z-1337/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/k4z-1337/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
+  &nbsp; <a href="https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11">Download 1.6.11</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
 HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
 
-**Everyone is welcome to contribute.** Try a build, [report a bug](https://github.com/mclol0/Hopterm/issues/new), suggest a feature or open a pull request. See [how to get started](#contributing) and the [roadmap](docs/roadmap.md).
+**Everyone is welcome to contribute.** Try a build, [report a bug](https://github.com/k4z-1337/Hopterm/issues/new), suggest a feature or open a pull request. See [how to get started](#contributing) and the [roadmap](docs/roadmap.md).
 
 ![HopTerm on Windows with an SSH terminal, the server’s current folder and live resource charts](design/desktop.png)
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.6.11](https://github.com/mclol0/Hopterm/releases/tag/v1.6.11)
+## [Download HopTerm 1.6.11](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/mclol0/Hopterm/releases/download/v1.6.11/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
@@ -37,9 +37,9 @@ The [security model](docs/security.md) still needs independent review. Test reco
 - **Exact disk meter.** The disk meter shows the exact used space instead of estimating it from the percentage.
 - Also in 1.6.10: Connect installs the 1.6.9 VPN gateway helper and updates an older one in place, keeping its keys.
 
-**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.11](https://github.com/mclol0/Hopterm/releases/tag/v1.6.11) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
+**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.11](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
 
-**Upgrading from 1.2 through 1.6.10?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.6.11 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/mclol0/Hopterm/releases)
+**Upgrading from 1.2 through 1.6.10?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.6.11 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/k4z-1337/Hopterm/releases)
 
 ## Planned work
 
@@ -104,7 +104,7 @@ The separate [MCP server](docs/mcp.md) starts with an empty host list. You can a
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.11 source ZIP](https://github.com/mclol0/Hopterm/archive/refs/tags/v1.6.11.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.11 source ZIP](https://github.com/k4z-1337/Hopterm/archive/refs/tags/v1.6.11.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
@@ -118,7 +118,7 @@ The separate [browser prototype](design/index.html) runs offline from an extract
 
 ## Contributing
 
-First contribution? A reproducible bug report, a clearer setup step or a test on your OS is a good place to start. For code changes, fork the repository, make a branch and [open a pull request](https://github.com/mclol0/Hopterm/compare). Describe what changed, how you tested it and which operating system you used. Include a screenshot with sample data for visible UI changes.
+First contribution? A reproducible bug report, a clearer setup step or a test on your OS is a good place to start. For code changes, fork the repository, make a branch and [open a pull request](https://github.com/k4z-1337/Hopterm/compare). Describe what changed, how you tested it and which operating system you used. Include a screenshot with sample data for visible UI changes.
 
 Start with the [build and test guide](docs/releases.md). The [architecture](docs/architecture.md) maps the native app to its Rust crates. The [roadmap](docs/roadmap.md) lists planned improvements and manual checks you can help with.
 
@@ -129,7 +129,7 @@ cargo run --release --locked -p hopterm-resources --example measure
 
 The benchmark measures parsing and calculations in [hopterm-resources](crates/hopterm-resources). [hopterm-transfers](crates/hopterm-transfers) checks the active session and folder before upload. The [SSH client](crates/hopterm-ssh) and [backup service](crates/hopterm-backup) have separate integration tests.
 
-[Open an issue](https://github.com/mclol0/Hopterm/issues/new) with your OS, steps to reproduce, expected result and actual result. Use sample hostnames and files. Remove credentials, private keys, terminal history and identifying server details before posting.
+[Open an issue](https://github.com/k4z-1337/Hopterm/issues/new) with your OS, steps to reproduce, expected result and actual result. Use sample hostnames and files. Remove credentials, private keys, terminal history and identifying server details before posting.
 
 ## License
 

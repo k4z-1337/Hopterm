@@ -313,7 +313,7 @@ impl App {
             if action_button(ui, "What’s new", Icon::Next).clicked() {
                 action = Action::Show(Dialog::Changelog);
             }
-            ui.hyperlink_to("Source on GitHub", "https://github.com/mclol0/Hopterm");
+            ui.hyperlink_to("Source on GitHub", "https://github.com/k4z-1337/Hopterm");
         });
         action
     }
@@ -549,7 +549,7 @@ impl App {
         ui.label("MCP is off by default. The separate hopterm-mcp tool limits agents to a list of approved hosts and operations. Service restarts require local confirmation.");
         ui.hyperlink_to(
             "Open setup guide",
-            "https://github.com/mclol0/Hopterm/blob/main/docs/mcp.md",
+            "https://github.com/k4z-1337/Hopterm/blob/main/docs/mcp.md",
         );
         action
     }

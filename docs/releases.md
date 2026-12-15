@@ -2,11 +2,11 @@
 
 ## Install the stable version
 
-Use the [1.6.11 release](https://github.com/mclol0/Hopterm/releases/tag/v1.6.11) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.6.11 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
+Use the [1.6.11 release](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11) for permanent downloads. Check the exact filename against `SHA256SUMS` as described in [Installation and upgrades](compatibility.md). Desktop 1.6.11 has no publisher signature. The Mac app has an ad hoc signature only, without notarization.
 
 ## Try a CI build
 
-Sign into GitHub and open a successful [CI run](https://github.com/mclol0/Hopterm/actions/workflows/ci.yml) for a trusted commit on the main branch. Under [Artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts), download the entry for your system. Extract the GitHub download. Choose the installer or unpack the inner portable archive. See [Installation and upgrades](compatibility.md). CI artifacts expire after seven days.
+Sign into GitHub and open a successful [CI run](https://github.com/k4z-1337/Hopterm/actions/workflows/ci.yml) for a trusted commit on the main branch. Under [Artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts), download the entry for your system. Extract the GitHub download. Choose the installer or unpack the inner portable archive. See [Installation and upgrades](compatibility.md). CI artifacts expire after seven days.
 
 | CI runner | Artifact | Open after extraction |
 | --- | --- | --- |

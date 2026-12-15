@@ -56,7 +56,10 @@ pub(crate) fn installed(ui: &mut egui::Ui) -> bool {
     ui.heading("HopTerm");
     rule(ui);
     show(ui, VERSION, &entries(INSTALLED));
-    ui.hyperlink_to("All releases", "https://github.com/mclol0/Hopterm/releases");
+    ui.hyperlink_to(
+        "All releases",
+        "https://github.com/k4z-1337/Hopterm/releases",
+    );
     rule(ui);
     confirm(ui, "Done", Icon::Check).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
 }

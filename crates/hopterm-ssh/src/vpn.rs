@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(pin(CHECK), pin(INSTALL));
         assert_eq!(
             INSTALL
-                .matches("mclol0/Hopterm/releases/download/v")
+                .matches("k4z-1337/Hopterm/releases/download/v")
                 .count(),
             1
         );

@@ -135,7 +135,7 @@ download() {
 scratch=$(mktemp -d /var/tmp/hopterm-install.XXXXXXXXXX)
 if [[ ! -e $helper || $update == 1 ]]; then
     download "$scratch/hopterm.deb" \
-        https://github.com/mclol0/Hopterm/releases/download/v1.6.9/hopterm-v1.6.9-x86_64-unknown-linux-gnu.deb \
+        https://github.com/k4z-1337/Hopterm/releases/download/v1.6.9/hopterm-v1.6.9-x86_64-unknown-linux-gnu.deb \
         33554432 "$deb_hash"
     dpkg-deb --fsys-tarfile "$scratch/hopterm.deb" |
         tar -xOf - ./usr/bin/hopterm-vpn > "$scratch/helper" || fail VERIFY

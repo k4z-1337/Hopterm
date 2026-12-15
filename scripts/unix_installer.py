@@ -144,7 +144,7 @@ def _deb(stage, image, version, tmp):
     control.write_text(
         f"Package: hopterm\nVersion: {deb_version}\nArchitecture: amd64\n"
         "Maintainer: HopTerm contributors <noreply@github.com>\n"
-        "Section: utils\nPriority: optional\nHomepage: https://github.com/mclol0/Hopterm\n"
+        "Section: utils\nPriority: optional\nHomepage: https://github.com/k4z-1337/Hopterm\n"
         f"Depends: {dependencies}\nRecommends: openssh-client, xdg-desktop-portal, xdg-utils\n"
         "Description: Desktop SSH terminal and SFTP file browser\n"
         " HopTerm includes a local terminal, remote monitoring and an optional MCP server.\n",

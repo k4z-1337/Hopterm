@@ -574,7 +574,7 @@ impl Backup {
         });
         ui.horizontal_wrapped(|ui|{
             ui.weak("Remote storage via PostgreSQL, MySQL or MongoDB");
-            ui.hyperlink_to("Server setup", "https://github.com/mclol0/Hopterm/blob/main/docs/backup.md#set-up-a-private-backup-server");
+            ui.hyperlink_to("Server setup", "https://github.com/k4z-1337/Hopterm/blob/main/docs/backup.md#set-up-a-private-backup-server");
         });
         let target = match self.destination {
             Destination::Ssh => Target::verified(w, active),

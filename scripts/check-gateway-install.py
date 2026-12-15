@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "crates/hopterm-ssh/src/gateway"
-PACKAGE_URL = ("https://github.com/mclol0/Hopterm/releases/download/v1.6.9/"
+PACKAGE_URL = ("https://github.com/k4z-1337/Hopterm/releases/download/v1.6.9/"
                "hopterm-v1.6.9-x86_64-unknown-linux-gnu.deb")
 PRIVATE = Path("/usr/lib/hopterm/gateway")
 HELPER = PRIVATE / "hopterm-vpn"
