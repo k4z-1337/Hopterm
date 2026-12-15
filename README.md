@@ -6,7 +6,7 @@
 <p align="center"><strong>Many hosts. One terminal.</strong><br>Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/k4z-1337/Hopterm/actions/workflows/ci.yml"><img src="https://github.com/k4z-1337/Hopterm/actions/workflows/ci.yml/badge.svg" alt="Build and test status"></a>
-  &nbsp; <a href="https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11">Download 1.6.11</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
+  &nbsp; <a href="https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.12">Download 1.6.12</a> · <a href="#planned-work">Planned work</a> · <a href="docs/mobaxterm.md">MobaXterm comparison</a> · <a href="#contributing">Contributing</a>
 </p>
 
 HopTerm is an open-source terminal built with Rust and egui. Run local shells and multiple SSH sessions side by side. Each SSH tab has its own SFTP explorer. Switch tabs to see that server’s files and, on Linux hosts, live CPU, memory, disk and network graphs.
@@ -17,35 +17,34 @@ HopTerm is an open-source terminal built with Rust and egui. Run local shells an
 
 *Native Windows app connected to a disposable SSH test server with sample files and metrics.* [Light theme](design/light.png) · [Split view](design/split.png) · [New connection](design/editor.png)
 
-## [Download HopTerm 1.6.11](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11)
+## [Download HopTerm 1.6.12](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.12)
 
 | System | Install | Portable |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-pc-windows-msvc.zip) |
-| Ubuntu 24.04 x64 | [Debian package](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-unknown-linux-gnu.tar.gz) |
-| Mac with Apple silicon | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-aarch64-apple-darwin.tar.gz) |
-| Intel Mac | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/hopterm-v1.6.11-x86_64-apple-darwin.tar.gz) |
+| Windows x64 | [Setup](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-pc-windows-msvc-setup.exe) | [ZIP](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-pc-windows-msvc.zip) |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-unknown-linux-gnu.deb) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-unknown-linux-gnu.tar.gz) |
+| Mac with Apple silicon | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-aarch64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-aarch64-apple-darwin.tar.gz) |
+| Intel Mac | [Disk image](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-apple-darwin.dmg) | [tar.gz](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/hopterm-v1.6.12-x86_64-apple-darwin.tar.gz) |
 
-**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.11/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
+**Unsigned downloads.** The packages have no publisher signature. The Mac app has an ad hoc signature and lacks notarization. Your system may block it. [Check the SHA-256 hashes](https://github.com/k4z-1337/Hopterm/releases/download/v1.6.12/SHA256SUMS) and read [installation, upgrades and known limits](docs/compatibility.md). A checksum alone cannot prove who published a file.
 
 The [security model](docs/security.md) still needs independent review. Test recovery with disposable accounts and keep a separate encrypted backup before relying on sync.
 
-## What’s new in 1.6.11
+## What’s new in 1.6.12
 
-- **Terminal colors follow the theme.** Each of the ten themes now has its own terminal background, text colors, cursor and selection. Dark and Light look the same as before.
-- **Separate terminal windows over Remote Desktop.** View → Detach or return terminal now works over Remote Desktop and with software drawing.
-- **Exact disk meter.** The disk meter shows the exact used space instead of estimating it from the percentage.
-- Also in 1.6.10: Connect installs the 1.6.9 VPN gateway helper and updates an older one in place, keeping its keys.
+- **HopTerm has moved.** The project is now at [github.com/k4z-1337/Hopterm](https://github.com/k4z-1337/Hopterm). Updates and the VPN gateway check use the new address.
+- **Install 1.6.12 by hand, once.** HopTerm 1.6.11 and older look for updates at the old address and report that they couldn’t reach GitHub. Your profiles and settings stay in place, and automatic updates work again from 1.6.12.
+- Also in 1.6.11: terminal colors that follow the theme, separate terminal windows over Remote Desktop and an exact disk meter.
 
-**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.11](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.11) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
+**Can’t open 1.6.1 or 1.6.2?** Download [HopTerm 1.6.12](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.12) and run Windows Setup or extract the ZIP to a fresh folder. Your profiles and settings stay in place.
 
-**Upgrading from 1.2 through 1.6.10?** Use **Help → Check for updates** or let the daily check run. Supported installations apply verified updates on normal quit. For a system `.deb`, use your package manager. For older versions, install 1.6.11 manually. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/k4z-1337/Hopterm/releases)
+**Upgrading from 1.6.11 or older?** [Download 1.6.12](https://github.com/k4z-1337/Hopterm/releases/tag/v1.6.12) once and install it yourself. **Help → Check for updates** can’t find it from those versions. Quit HopTerm, then run Windows Setup as the same user, install the `.deb` with your package manager, replace the Mac app or extract the portable archive to a fresh folder. [Update behavior by platform](docs/compatibility.md#automatic-updates) · [All release notes](https://github.com/k4z-1337/Hopterm/releases)
 
 ## Planned work
 
 [Roadmap and testing priorities](docs/roadmap.md) · [VPN coverage by platform](docs/roadmap.md#vpn-preview) · [Unscheduled features](docs/roadmap.md#unscheduled-features)
 
-| Area | Available in 1.6.11 | Remaining work |
+| Area | Available in 1.6.12 | Remaining work |
 | --- | --- | --- |
 | Distribution | Automatic updates on supported installations, with signed checksums. | Publisher signing, Mac notarization and clean-machine validation. |
 | Connections and recovery | Use jump hosts, interactive login, local, reverse or SOCKS5 tunnels and optional tmux reattachment. | Test recovery after sleep, VPN changes and expired SSH agent keys. |
@@ -104,7 +103,7 @@ The separate [MCP server](docs/mcp.md) starts with an empty host list. You can a
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.11 source ZIP](https://github.com/k4z-1337/Hopterm/archive/refs/tags/v1.6.11.zip). From the project root, run
+Install [stable Rust](https://rustup.rs/) and the [native build dependencies](docs/releases.md#build-the-desktop). Clone this repository or extract the [1.6.12 source ZIP](https://github.com/k4z-1337/Hopterm/archive/refs/tags/v1.6.12.zip). From the project root, run
 
 ```sh
 cargo run --locked -p hopterm
